@@ -1,0 +1,39 @@
+# Aurum — Product Requirements
+Version 0.1 | 2026-11-27 | Private, single-user application
+
+## Purpose
+A beautiful, practical, secure personal wealth management app that makes financial position and long-term progress immediately understandable. Reduce manual entry and duplicate work. Encourage disciplined saving and long-term accumulation, not compulsive checking or trading. The owner supplies business requirements and feedback; AI handles engineering.
+
+## Product priorities
+Usability and financial correctness first; visual excellence is a mandatory acceptance criterion, as are security and recoverability. Keep the interface calm and sparse. No feature exists solely to demonstrate technology.
+
+## Platforms and navigation
+Start with a responsive, installable PWA for iPhone and desktop; evaluate native Apple clients only if the web experience demonstrably falls short. Five top-level destinations: Overview, Assets, Capture, Markets, Settings. Private login precedes real data access. Desktop navigation may adapt without changing the conceptual hierarchy.
+
+- Overview: net worth in selected base currency, change over selected period, one primary interactive trend chart, key asset categories and concise monthly financial performance. Default to long-term perspective; clearly distinguish contributions from market returns. Details on demand.
+- Assets: bank accounts (two initially, details supplied later), cash, investments, receivables and liabilities; account balances, historical snapshots, transactions, income and expenses; create/read/update/delete, filters, search and correction history. Receivables are not available cash. Support partial repayments and due dates. Income includes salary, overtime, allowances and bonuses. Expense categories and account types configurable. No assumptions about actual balances or bank names.
+- Capture: one entry point for quick manual entry, bulk balance updates, CSV/XLSX/PDF statements and images/screenshots (bank, payslip and broker); structured parsing first, optional AI recognition for unstructured documents. Preview/edit/confirm, duplicate detection, source provenance, reconciliation, undo or correction. Never silently post uncertain data. No AI cost for ordinary deterministic entry.
+- Markets: combined Moomoo and Tiger positions, account equity/cash and market changes; official read-only broker APIs where supported, quotes, FX, watchlist, last update and stale/delayed indicators. Do not implement trading, order management or withdrawals. Verify Singapore account eligibility, least-privilege access, data licensing, connectivity and fees before production integration. If read-only authorization cannot be enforced, require a safer alternative (manual import, etc.). Disconnected sources retain last known values with timestamps; never imply bank balances are live.
+- Settings: system/light/dark/Aurum gold appearance, system/Chinese/English language, user-selectable SGD/USD/CNY base currency (extensible), balance privacy, account connections, sync preferences, security/session controls, backup and data export, simple feedback and app version.
+
+## Financial model
+One authoritative ledger/account model; reuse proven bookkeeping logic where appropriate. Store original currency, exact decimal amounts, source timestamps, FX rates and valuation provenance; base currency changes presentation, never original records. Distinguish balances/snapshots from transactions; avoid double counting broker equity and its component holdings, transfers, deposits and withdrawals. Handle fees, dividends, realized/unrealized P&L, liabilities and missing FX. Explain net worth changes and savings without confusing cash flow with investment gains. Historical valuation policy and performance formulas must be documented and tested. Use timezone-aware dates (default Asia/Singapore, user configurable where needed). Never fabricate missing prices.
+
+## Security and portability
+Single private user; disable public signup. Mature authentication, strong password handling, MFA/passkey where supported; HTTPS, server-side authorization on every data access, least privilege, private storage and database, server-only credentials. No real financial data or secrets in GitHub, development, tests, logs or public previews. Encrypt backups, verify restore, support complete portable export (structured data plus relevant attachments and schema version). Soft deletion or auditable correction, migration safety, session revocation. AI recognition is opt-in and sends minimum necessary content; review provider retention/privacy before enabling. Protect against malicious documents and untrusted model output.
+
+## Explicit exclusions
+No embedded AI financial analyst or investment recommendations; use ChatGPT externally if desired. No PDF report generator, separate database admin dashboard, automated trading, multi-agent autonomous development platform, public/multi-tenant product, or unnecessary dashboards. Retain data export for portability, not report production. Simple feedback is sufficient; automatic code repair/release is optional later.
+
+## Milestones
+0.0: compare Sure, Ghostfolio, Actual Budget, Securo and suitable libraries; inspect source, licenses, data models and tests, run a small feasibility spike; decide whether to extend one base or reuse modules/libraries. Do not combine full stacks blindly.
+0.1: polished running prototype with mock data, all six screens including login, functional navigation, chart drill-down, basic CRUD, capture preview, persisted preferences and accurate currency switching using labeled fixture rates. Validate iPhone and desktop layout. Mock authentication/data explicitly labeled, no real credentials.
+0.2: reliable financial core, secure authentication/storage, import/reconciliation, backup/restore and integration tests.
+0.3: authorized broker/FX/market connectors and optional intelligent import, with clear fallback behavior.
+1.0: private deployed PWA, cross-device sync, security and recovery tested, visual/user acceptance. Refine feedback-driven updates without overengineering.
+
+## Acceptance
+Home answers: how much do I have, what changed, where is it? No clutter or clipped labels. Essential actions easy to find and quick to complete. All settings actually work, including locale and theme. Manual entry target ~10 seconds for common cases; typical actions within three taps where practical. Accurate ledger, transfers, FX and snapshot calculations verified against fixtures. No unauthorized data access, duplicated imports or silent data loss. Restore drill succeeds before real data. Browser, mobile, accessibility, performance and failure-path evidence required. Real iPhone testing by owner remains necessary for final approval.
+
+## Budget
+Maximum additional development AI/token spend US$500, not a target or authorization to spend it. Use included subscription capacity first; no paid service, API key, domain, hosting or extra usage without owner approval. Track spend separately for development and operation. Prefer bounded tasks. First milestone no incremental paid spend. Production service/data costs separately approved.
