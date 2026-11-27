@@ -383,6 +383,19 @@ export function UnifiedImportPanel({revision,refresh,zh,format,chart,newAccount,
         {item.reason==='duplicate'&&item.row&&<p className="muted">
           {tr('Possible duplicate · ','可能重复 · ')}{item.row.posted} · {format(BigInt(item.row.amount),item.row.currency)}
         </p>}
+        {!!item.matches?.length&&<form className="form" onSubmit={event=>{
+          event.preventDefault();
+          const target=new FormData(event.currentTarget).get('target');
+          if(target) action({action:'match-overlap',id:item.id,target});
+        }}>
+          <label>{tr('Match to an existing manual entry','匹配到已有手工记录')}<select name="target" required defaultValue="">
+            <option value="">{tr('Choose the matching entry','选择对应的记录')}</option>
+            {item.matches.map(match=><option value={match.id} key={match.id}>{match.memo||match.kind}</option>)}
+          </select></label>
+          <button className="secondary compact" disabled={busy}>{tr('Link to entry','关联记录')}</button>
+        </form>}
+        {item.separate&&<button className="secondary compact" disabled={busy}
+          onClick={()=>action({action:'keep-overlap',id:item.id})}>{tr('Confirm as a separate entry','确认为独立交易')}</button>}
         {(item.reason==='unknown'||item.reason==='transfer')&&item.row&&<>
           {suggestion&&<p className="muted">{suggestion.action==='expense'?tr('Saved rule: expense','已保存的规则：支出'):tr('Saved rule: income','已保存的规则：收入')}</p>}
           {item.row.type==='unknown'&&item.row.description.trim()&&!suggestion&&<label className="reset-agreement">
@@ -424,7 +437,8 @@ export function UnifiedImportPanel({revision,refresh,zh,format,chart,newAccount,
       <div className="form">{decisions.filter(item=>item.event&&item.action!=='undo'&&!undoneDecisions.has(item.id)).slice(-20).reverse().map(item=><div key={item.id}>
         <p dir="auto">{previousRows.find(row=>bankSource(row)===item.item)?.description??tr('Reviewed transaction','已核对流水')}</p>
         <button className="secondary compact" disabled={busy} onClick={()=>action({action:'undo',id:item.item})}>
-          {tr('Undo classification','撤销分类')}</button>
+          {item.action==='match'?tr('Unlink statement row','取消流水关联'):item.action==='keep'?tr('Reverse separate entry','冲销独立交易'):
+            tr('Undo classification','撤销分类')}</button>
       </div>)}</div>
     </details>}
     {deleting&&<WorkspaceSheet tr={tr} close={()=>{if(!busy)setDeleting(undefined);}} title={tr('Delete this statement?','确认删除账单？')}>

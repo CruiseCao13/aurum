@@ -42,12 +42,16 @@ test('static private workspace reopens, works offline and restores ledger plus o
     await expect(page.getByText('Entry posted.',{exact:true})).toBeVisible();
 
     const posted=new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Singapore',dateStyle:'short'}).format(new Date());
-    const source=bankHeader+'\nPOSB,device-test,LOCAL-001,'+posted+','+posted+',,SGD,5.21,income,Synthetic file entry,,';
+    const source=bankHeader+'\nPOSB,device-test,LOCAL-001,'+posted+','+posted+',,SGD,5.21,income,Synthetic file entry,,\n'+
+      'POSB,device-test,LOCAL-002,'+posted+','+posted+',,SGD,-2.00,expense,Synthetic overlapping expense,,';
     const doc={name:'local-synthetic.csv',mimeType:'text/csv',buffer:Buffer.from(source)};
     await page.getByLabel('Choose files').setInputFiles(doc);
     await page.getByLabel('Statement account').selectOption({label:'Synthetic device account · SGD'});
     await page.getByRole('button',{name:'Confirm import'}).click();
     await expect(page.getByText('Confirmed statements: 1',{exact:true})).toBeVisible();
+    await page.getByLabel('Match to an existing manual entry').selectOption({index:1});
+    await page.getByRole('button',{name:'Link to entry'}).click();
+    await expect(page.getByText('Ledger updated.',{exact:true})).toBeVisible();
     await nav(page,'Overview');
     await expect(page.locator('.net-number')).toContainText('23.21');
     await nav(page,'Settings');

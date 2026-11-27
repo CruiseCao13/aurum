@@ -50,3 +50,4 @@ The V0.8 staging gate uses `@sparticuz/chromium` 158.0.0 (MIT) as a test-only de
 - Dexie 4.4.4 · Apache-2.0 · [notice](public/licenses/dexie.txt).
 - sql.js 1.17.0 · MIT · [notice](public/licenses/sql-js.txt). Bundles SQLite as WebAssembly. SQLite itself is public domain.
 - fast-check and fake-indexeddb are development-only packages. Their licenses are shipped with their packages; they are outside the static runtime.
+- Beancount · GPL-2.0. Balance assertions and explicit accumulated-versus-observed differences used as a design reference. The Aurum implementation uses its existing exact-minor-unit journal and checks each printed balance as well as the period total. The distribution contains no Beancount code. [Pinned balance checks](https://github.com/beancount/beancount/blob/9747213802acb733ce53acc6e963f5961f47d6cd/beancount/ops/balance.py)

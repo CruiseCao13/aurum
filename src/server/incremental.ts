@@ -268,16 +268,23 @@ export class IncrementalLedger {
     const identities=distinct([...evidence.links.map(link=>link.event),
       ...evidence.batches.flatMap(batch=>batch.events),
       ...evidence.decisions.flatMap(item=>item.event?[item.event]:[])]);
+    const scopes=distinct(evidence.documents.flatMap(doc=>doc.rows?.map(row=>json([row.account,row.posted,row.amount]))??[]));
     const selected=this.db.prepare(`WITH picked AS (
       SELECT value AS id FROM json_each(?)
       UNION SELECT s.event_id AS id FROM json_each(?) k JOIN ledger_source s ON s.id=k.value
+      UNION SELECT e.id FROM json_each(?) k
+        JOIN ledger_event e ON e.posted=k.value->>'$[1]'
+        JOIN ledger_line l ON l.seq=e.seq AND l.account='account/'||(k.value->>'$[0]')
+        WHERE e.payload->>'$.sourceKeys[0]' LIKE 'manual/%'
+          AND EXISTS(SELECT 1 FROM json_each(e.payload,'$.postings') p
+            WHERE p.value->>'$.account'=l.account AND p.value->>'$.units'=k.value->>'$[2]')
     ), context AS (
       SELECT id FROM picked
       UNION SELECT e.id FROM picked JOIN ledger_event e ON e.reverses=picked.id
       UNION SELECT e.reverses FROM picked JOIN ledger_event e ON e.id=picked.id WHERE e.reverses IS NOT NULL
     )
     SELECT e.seq,e.payload FROM context JOIN ledger_event e ON e.id=context.id ORDER BY e.seq`)
-      .bind(json(identities),json(keys));
+      .bind(json(identities),json(keys),json(scopes));
     const [chart,matching]=await this.db.batch<Row&{seq?:number}>([
       this.db.prepare('SELECT payload FROM ledger_chart ORDER BY id'),selected
     ]);

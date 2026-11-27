@@ -62,7 +62,7 @@ export const evidenceSchema = z.strictObject({
   links:z.array(z.strictObject({document:hash,locator:location,event:relationId})),
   rules:z.array(rule).optional(),
   decisions:z.array(z.strictObject({
-    id:relationId, item:relationId, at:timestamp, action:z.enum(['expense','income','transfer','loan','defer','undo']),
+    id:relationId, item:relationId, at:timestamp, action:z.enum(['expense','income','transfer','loan','defer','match','keep','undo']),
     event:relationId.optional(), reverses:relationId.optional()
   }))
 });
@@ -268,9 +268,15 @@ export function validateEvidence(raw:unknown,book:Book): Evidence {
     const decision=data.decisions.find(decision => decision.id === item.decision);
     return !decision || decision.action !== item.action || !decision.event || events.get(decision.event)?.kind !== 'classify' ||
       !data.documents.some(doc => doc.rows?.some(row => bankSource(row) === decision.item &&
+  const rowsByLocator=new Map(data.documents.flatMap(doc=>doc.rows?.map((row,index)=>[doc.id+'/'+rowLocator(row,index),row] as const)??[]));
         row.institution === item.institution && row.account === item.account && row.currency === item.currency &&
         ruleDescription(row.description) === item.description && (BigInt(row.amount) < 0n) === (item.action === 'expense')));
   })) throw new Error('invalidEvidence');
+    if(decision.action==='match'||decision.action==='keep') {
+      const row=rowsByLocator.get(decision.item),event=decision.event?events.get(decision.event):undefined;
+      if(!row||!event||event.posted!==row.posted||!event.postings.some(line=>line.account==='account/'+row.account&&line.units===row.amount)||
+         !event.sourceKeys[0]?.startsWith(decision.action==='match'?'manual/':'review/')) throw new Error('invalidEvidence');
+    }
   return data;
 }
 

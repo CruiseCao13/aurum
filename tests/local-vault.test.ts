@@ -118,3 +118,55 @@ test('exact postings, transfer invariance and historical correction survive a SQ
     } finally {copy.close();}
   }),{numRuns:18});
 });
+
+test('review links a bank row to one manual posting and its payslip, and keeps a proven separate payment',async()=>{
+  const db=new LocalDatabase('aurum-matching-'+crypto.randomUUID());
+  try {
+    const vault=await LocalVault.open(db,sql,migrations,phrase,true);
+    const income=systemAccount('income','SGD','income/salary');
+    const received=pair({id:'manual-wage',posted,recordedAt:at,sourceKeys:['manual/wage'],memo:'Manually recorded wages'},'income',account,income,50000n);
+    const opened=await send(vault,'/commands',{accounts:[account,income],events:[received]},0);
+    assert.equal(opened.status,200,await opened.text());
+    let rev=1;
+    async function file(name:string,content:string,kind:string,batch:string) {
+      const {bytes,document}=await prepareEvidenceFile(new File([content],name),at);
+      const staged=await send(vault,'/evidence/stage',{document,batch,mime:kind,bytes:base64(new Uint8Array(bytes)),account:kind==='text/csv'?account.id:undefined},rev++);
+      assert.equal(staged.status,200,await staged.text());
+      const done=await send(vault,'/evidence/action',{action:'confirm',id:batch},rev++);
+      assert.equal(done.status,200,await done.text());
+    }
+    const baseRow='POSB,test,';
+    const row=(id:string)=>baseRow+id+','+posted+','+posted+',,SGD,500.00,salary,Synthetic payroll,,';
+    await file('payslip.json',JSON.stringify({format:'aurum-payroll-v1',institution:'SMRT',account:'test',slip:{
+      id:'payref',currency:'SGD',paidOn:{date:posted},bankReference:'WAGE-1',gross:'50000',net:'50000',
+      lines:[{type:'base',workMonth:posted.slice(0,7),paid:'50000'}]
+    }}),'application/json','payroll');
+    await file('bank.csv',bankHeader+'\n'+row('WAGE-1'),'text/csv','bank');
+    const overview=async()=> (await send(vault,'/overview?month='+posted.slice(0,7))).json();
+    const proof=async()=> (await send(vault,'/evidence')).json();
+    assert.equal((await overview()).sequence,1);
+    const held=(await proof()).exceptions.find((item:{reason:string})=>item.reason==='duplicate');
+    assert.equal(held.matches[0].id,received.id);
+    const rejected=await send(vault,'/evidence/action',{action:'match-overlap',id:held.id,target:'arbitrary'},rev);
+    assert.equal(rejected.status,422);
+    const confirmed=await send(vault,'/evidence/action',{action:'match-overlap',id:held.id,target:received.id},rev++);
+    assert.equal(confirmed.status,200,await confirmed.text());
+    assert.equal((await overview()).sequence,1);
+    assert.equal((await proof()).evidence.links.filter((link:{event:string})=>link.event===received.id).length,2);
+    await file('overlap.csv',bankHeader+'\n'+row('WAGE-1')+'\n'+row('WAGE-2'),'text/csv','overlap');
+    assert.equal((await overview()).sequence,1);
+    const second=(await proof()).exceptions.find((item:{reason:string})=>item.reason==='duplicate');
+    assert.equal(second.row.reference,'WAGE-2');
+    assert.deepEqual(second.matches,[]);
+    const separate=await send(vault,'/evidence/action',{action:'keep-overlap',id:second.id},rev++);
+    assert.equal(separate.status,200,await separate.text());
+    assert.equal((await overview()).monthly[0].units,'100000');
+    const reversed=await send(vault,'/evidence/action',{action:'undo',id:second.id},rev++);
+    assert.equal(reversed.status,200,await reversed.text());
+    assert.equal((await overview()).monthly[0].units,'50000');
+    const unlinked=await send(vault,'/evidence/action',{action:'undo',id:held.id},rev++);
+    assert.equal(unlinked.status,200,await unlinked.text());
+    assert.equal((await overview()).monthly[0].units,'50000');
+    assert.equal((await proof()).evidence.links.length,0);
+  } finally {await db.delete();}
+});

@@ -6,7 +6,7 @@ import {type OriginalFiles,maxUnifiedFileBytes,supportedFile} from './archive.ts
 import {decode,sha256} from './crypto.ts';
 import {HttpError} from './state.ts';
 import {bankRows,documentSchema,geometryBankParser,emptyEvidence,evidenceSchema,rowLocator,stageBatch,validateEvidence,type Evidence} from '../finance/evidence.ts';
-import {confirmBatch,decide,exceptions,undoBatch,undoDecision} from '../finance/reconciliation.ts';
+import {confirmBatch,decide,exceptions,resolveOverlap,undoBatch,undoDecision} from '../finance/reconciliation.ts';
 import {disableRule,rememberRule} from '../finance/review.ts';
 import {bankOverlap} from '../finance/bank-overlap.ts';
 import {acceptAnchor,canAnchor,cleanStatement} from '../finance/history.ts';
@@ -28,6 +28,7 @@ export const stageSchema=z.strictObject({document:documentSchema,batch:z.string(
   mime,account:z.string().min(1).max(100).optional(),bytes:z.string().max(Math.ceil(maxUnifiedFileBytes/3)*4)});
 const actionSchema=z.discriminatedUnion('action',[
   z.strictObject({action:z.enum(['confirm','reverse','anchor','undo','delete','disable-rule']),id}),
+  z.strictObject({action:z.enum(['match-overlap','keep-overlap']),id,target:id.optional()}),
   z.strictObject({action:z.literal('resolve'),id,choice:z.enum(['expense','income','transfer','loan','defer']),counter:id.optional(),
     remember:z.boolean().optional()})
 ]);
@@ -218,6 +219,8 @@ export class UnifiedEvidence {
       else if(item.action==='confirm') result=confirmBatch(book,evidence,item.id,at,false);
       else if(item.action==='anchor') result=acceptAnchor(book,evidence,item.id,at);
       else if(item.action==='disable-rule') result=disableRule(book,evidence,item.id,at);
+      else if(item.action==='match-overlap'||item.action==='keep-overlap') result=resolveOverlap(
+        book,evidence,item.id,item.action==='match-overlap'?'match':'keep','review/'+crypto.randomUUID(),at,item.target);
       else if(item.action==='delete'&&batch?.status==='pending') result={book,evidence:{...evidence,
         batches:evidence.batches.map(entry=>entry.id===item.id?{...entry,status:'reversed',reversedAt:at}:entry)}};
       else if(item.action==='reverse'||item.action==='delete') result=undoBatch(book,evidence,item.id,at,false);
