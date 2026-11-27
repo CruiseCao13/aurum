@@ -13,7 +13,12 @@ export default defineConfig({
   },
   projects:[
     {name:'desktop',use:{viewport:{width:1440,height:1000}}},
-    {name:'iphone',use:{viewport:{width:390,height:844},deviceScaleFactor:2,isMobile:true,hasTouch:true}}
+    {name:'iphone',use:{viewport:{width:390,height:844},deviceScaleFactor:2,isMobile:true,hasTouch:true}},
+    ...(process.env.AURUM_WEBKIT ? [{
+      name:'webkit-iphone',
+      use:{browserName:'webkit' as const,viewport:{width:390,height:844},deviceScaleFactor:2,isMobile:true,hasTouch:true,
+        launchOptions:process.env.WEBKIT_PATH ? {executablePath:process.env.WEBKIT_PATH} : {}}
+    }] : [])
   ],
   webServer:{command:'npm run preview -- --host 0.0.0.0 --port 3000 --strictPort',url:'http://localhost:3000',reuseExistingServer:!process.env.CI}
 });

@@ -142,3 +142,100 @@ test('narrow and tablet layouts reflow at increased font size', async ({page}) =
     }
   }
 });
+
+test('category, CSV review and duplicate detection are local and reversible across reload', async ({page}) => {
+  await enter(page);
+  await go(page,'Capture');
+  await page.getByLabel('Category').selectOption('overtime');
+  await expect(page.getByLabel('Category')).toHaveValue('overtime');
+  const buffer = Buffer.from('date,account_id,type,amount,note,category\n2026-11-25,everyday,income,25.75,CSV synthetic overtime,overtime\n2026-11-25,everyday,expense,4.25,CSV synthetic commute,transport');
+  const file = {name:'synthetic.csv',mimeType:'text/csv',buffer};
+  await page.getByLabel('Choose CSV').setInputFiles(file);
+  const review = page.getByRole('dialog');
+  await expect(review).toContainText('Overtime');
+  await expect(review).toContainText('25.75');
+  await review.getByRole('button',{name:'Confirm and post'}).click();
+  await page.reload();
+  await page.getByLabel('Choose CSV').setInputFiles(file);
+  await expect(page.getByRole('alert')).toContainText('matching entry');
+  await page.getByRole('button',{name:'Undo latest posting'}).click();
+  await page.getByLabel('Choose CSV').setInputFiles(file);
+  await expect(review).toBeVisible();
+  await review.getByRole('button',{name:'Cancel',exact:true}).click();
+  await go(page,'Overview');
+  await expect(page.locator('.net-number')).toHaveText(/SGD\s+132,460/);
+});
+
+test('dated balance entry and snapshot survive backup export and confirmed recovery', async ({page}) => {
+  await enter(page);
+  await go(page,'Assets');
+  await page.getByRole('button',{name:/Everyday account/}).click();
+  await page.getByRole('button',{name:'Update balance'}).click();
+  await page.getByLabel('New balance').fill('30000');
+  await page.getByRole('button',{name:'Review entry'}).click();
+  await expect(page.getByRole('dialog')).toContainText('30,000.00');
+  await page.getByRole('button',{name:'Confirm and post'}).click();
+  await go(page,'Assets');
+  await page.getByRole('button',{name:'Save snapshot'}).click();
+  await page.getByRole('button',{name:/Everyday account/}).click();
+  await expect(page.getByRole('dialog')).toContainText('Balance snapshots');
+  await page.getByRole('button',{name:'Close'}).click();
+  await go(page,'Settings');
+  const downloadPromise = page.waitForEvent('download');
+  await page.getByRole('button',{name:/Export demo data/}).click();
+  const download = await downloadPromise;
+  const backup = await download.path();
+  expect(backup).toBeTruthy();
+  await page.getByLabel('Base currency').selectOption('USD');
+  await page.getByLabel('Restore demo backup').setInputFiles(backup!);
+  await page.getByRole('dialog').getByRole('button',{name:'Replace and restore'}).click();
+  await expect(page.getByRole('status')).toHaveText('Backup restored');
+  await expect(page.getByLabel('Base currency')).toHaveValue('SGD');
+  await page.reload();
+  await go(page,'Assets');
+  await expect(page.getByRole('button',{name:/Everyday account/})).toContainText('30,000.00');
+});
+
+test('brand icon and standalone manifest load, and long records stay accessible', async ({page,request}) => {
+  await enter(page);
+  const manifest = await (await request.get('/manifest.webmanifest')).json();
+  expect(manifest.name).toBe('Aurum');
+  expect(manifest.display).toBe('standalone');
+  await expect(page.locator('link[rel=apple-touch-icon]')).toHaveAttribute('href','/icon-180.png');
+  expect((await request.get('/icon-180.png')).ok()).toBeTruthy();
+  await page.setViewportSize({width:320,height:680});
+  await page.addStyleTag({content:'html {font-size:125% !important;}'});
+  await go(page,'Assets');
+  await page.getByRole('button',{name:'Add account'}).click();
+  await page.getByLabel('Account name').fill('跨境长期资产配置备用账户用于压力测试的长账户名称');
+  await page.getByLabel('Opening balance').fill('9999999999.99');
+  await page.getByRole('button',{name:'Save',exact:true}).click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog).toContainText('9,999,999,999.99');
+  await dialog.getByRole('button',{name:'Close'}).click();
+  await go(page,'Overview');
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(321);
+  await go(page,'Settings');
+  const save = page.getByRole('button',{name:'Save',exact:true});
+  await save.scrollIntoViewIfNeeded();
+  await expect(save).toBeInViewport();
+  const rect = await save.boundingBox();
+  const nav = await page.getByRole('navigation').boundingBox();
+  expect(rect!.y + rect!.height).toBeLessThan(nav!.y);
+});
+
+test('chart pointer scrubbing moves between real points and changes the date', async ({page}) => {
+  await enter(page);
+  await page.getByRole('button',{name:'3M'}).click();
+  const input = page.getByRole('slider');
+  await input.scrollIntoViewIfNeeded();
+  const rect = (await input.boundingBox())!;
+  const y = rect.y+rect.height/2;
+  await page.mouse.move(rect.x+4,y);
+  await page.mouse.down();
+  const initial = await input.getAttribute('aria-valuetext');
+  await page.mouse.move(rect.x+rect.width-4,y,{steps:6});
+  await page.mouse.up();
+  await expect(input).not.toHaveAttribute('aria-valuetext',initial!);
+  await expect(page.locator('.chart-meta')).toContainText('Current');
+});

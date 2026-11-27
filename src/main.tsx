@@ -1,10 +1,12 @@
 import {useEffect, useRef, useState, type FormEvent, type ReactNode} from 'react';
 import {createRoot} from 'react-dom/client';
-import {ArrowDownLeft, ArrowRight, ArrowUpRight, Building2, ChartNoAxesCombined, ChevronRight, CirclePlus, Coins, Eye, EyeOff, Layers3, Landmark, Search, Settings2, Wallet, X} from 'lucide-react';
-import {asOf, asDecimal, balance, convert, currencies, duplicate, fixtureFx, kinds, parseAmount, singaporeDate, transfer, valuation, type Account, type Currency, type Entry, type Kind} from './core.ts';
+import {ArrowDownLeft, ArrowRight, ArrowUpRight, Building2, ChartNoAxesCombined, ChevronRight, CirclePlus, Coins, Eye, EyeOff, Layers3, Landmark, Search, Settings2, Upload, Wallet, X} from 'lucide-react';
+import {asOf, balance, convert, currencies, expenseCategories, fixtureFx, incomeCategories, kinds, parseAmount, singaporeDate, valuation, type Account, type Currency, type Entry, type Kind} from './core.ts';
 import {accountNames, holdings, indexFixtures} from './fixtures.ts';
 import {copy, type Key} from './labels.ts';
-import {initial, load, save, type State} from './store.ts';
+import {initial, maxBackupSize, parseBackup, save, storageKey, type State} from './store.ts';
+import {assertPosting, balanceAt, captureAccounts, captureDestinations, captureTypes, draftEntries, monthlyFlows, reversePosting, takeSnapshot, type CaptureType} from './ledger.ts';
+import {maxCsvSize, parseStatement} from './import.ts';
 import {Trend, type Range} from './Trend.tsx';
 import {BrandIcon, HomeScreenStudy, isHomeScreenStudy} from './Brand.tsx';
 import './style.css';
@@ -19,8 +21,13 @@ function locationPage(): Page {
   return Object.hasOwn(destinations,hash) ? hash as Page : 'overview';
 }
 function readState() {
-  try { return {state:load(localStorage), failed:false}; }
-  catch { return {state:initial(),failed:true}; }
+  let raw: string | null = null;
+  try {
+    raw = localStorage.getItem(storageKey);
+    return {state:raw === null ? initial() : parseBackup(raw),failed:false,raw};
+  } catch {
+    return {state:initial(),failed:true,raw};
+  }
 }
 function Modal({title, close, children}: {title:string; close:()=>void; children:ReactNode}) {
   const ref = useRef<HTMLDialogElement>(null);
@@ -43,6 +50,12 @@ function Row({icon, title, subtitle, value, action}: {icon?:ReactNode;title:stri
 function App() {
   const [boot] = useState(readState);
   const [state, setState] = useState(boot.state);
+  const [loadFailed, setLoadFailed] = useState(boot.failed);
+  const stored = useRef(boot.raw);
+  const [backup, setBackup] = useState<State | null>(null);
+  const [captureAccount, setCaptureAccount] = useState('');
+  const [csvPending, setCsvPending] = useState(false);
+  const [backupPending, setBackupPending] = useState(false);
   const [logged, setLogged] = useState(() => {
     try { return sessionStorage.getItem('aurum.demo') === 'yes'; }
     catch { return false; }
@@ -56,9 +69,15 @@ function App() {
   const [editor, setEditor] = useState<Account | 'new' | null>(null);
   const [editorKind, setEditorKind] = useState<Kind>('bank');
   const [archive, setArchive] = useState(false);
-  const [draftType, setDraftType] = useState('income');
+  const [draftType, setDraftType] = useState<CaptureType>('income');
   const [draft, setDraft] = useState<Entry[] | null>(null);
-  const [lastPost, setLastPost] = useState<Entry[]>([]);
+  const reversedPostingIds = new Set(state.history.filter(item => item.action === 'undo').map(item => item.id));
+  const recent = state.history.findLast(item => item.action === 'post');
+  const recentEntry = recent && !reversedPostingIds.has(recent.id) ? state.entries.find(entry => entry.id === recent.id) : undefined;
+  const postedIds = new Set(recent && Array.isArray(recent.before) ? recent.before.map(entry => entry.id) : []);
+  const lastPost = recentEntry ? state.entries.filter(entry => !entry.reverses &&
+    (recentEntry.link ? entry.link === recentEntry.link : entry.id === recentEntry.id ||
+      (recentEntry.source === 'csv' && entry.source === 'csv' && postedIds.has(entry.id)))) : [];
   const [error, setError] = useState<Key | null>(boot.failed ? 'unreadable' : null);
   const [notice, setNotice] = useState<Key | null>(null);
   const [online, setOnline] = useState(navigator.onLine);
@@ -92,15 +111,12 @@ function App() {
   const formatAccount = (account: Account) => money(balance(account,entries),account.currency,true);
   const groupValue = (items: Account[]) => valuation(items.map(account => ({...account,opening:String(balance(account,entries))})),prefs.currency).total;
   const cash = active.filter(account => account.kind === 'bank' || account.kind === 'cash');
-  const eligible = draftType === 'repayment' ? active.filter(account => account.kind === 'receivable' || account.kind === 'liability') : draftType === 'adjustment' ? active : cash;
+  const eligible = captureAccounts(accounts,draftType);
+  const destinationsForDraft = captureDestinations(accounts,draftType);
   const today = singaporeDate();
   const reportingDate = today < asOf ? asOf : today;
   const monthlyLabel = new Intl.DateTimeFormat(locale,{month:'long',timeZone:'UTC'}).format(new Date(reportingDate));
-  const cashFlow = (kind: 'income' | 'expense') => entries.filter(entry => entry.kind === kind && entry.date.startsWith(reportingDate.slice(0,7))).reduce((sum,entry) => {
-    const account = accounts.find(a => a.id === entry.account);
-    return sum + (account ? convert(BigInt(entry.amount),account.currency,prefs.currency) ?? 0n : 0n);
-  },0n);
-
+  const flows = monthlyFlows(accounts,entries,reportingDate.slice(0,7),prefs.currency);
   useEffect(() => {
     document.documentElement.lang = lang;
     document.documentElement.dataset.theme = prefs.theme;
@@ -108,7 +124,7 @@ function App() {
   useEffect(() => {
     const onHash = () => {
       setPage(locationPage());
-      setError(boot.failed ? 'unreadable' : null);
+      setError(loadFailed ? 'unreadable' : null);
       setNotice(null);
       window.scrollTo(0,0);
     };
@@ -121,11 +137,21 @@ function App() {
       window.removeEventListener('online',connectivity);
       window.removeEventListener('offline',connectivity);
     };
-  },[boot.failed]);
-  function commit(next: State) {
-    if (boot.failed) {setError('unreadable');return false;}
-    try {save(localStorage,next);setState(next);setError(null);return true;}
-    catch {setError('dataError');return false;}
+  },[loadFailed]);
+  function commit(next: State, restoring = false) {
+    if (loadFailed && !restoring) {setError('unreadable');return false;}
+    try {
+      if (localStorage.getItem(storageKey) !== stored.current) {setError('storageChanged');return false;}
+      stored.current = save(localStorage,next);
+      setState(next);
+      if (restoring) setLoadFailed(false);
+      setError(null);
+      return true;
+    } catch {setError('dataError');return false;}
+  }
+  function reportError(issue: unknown, fallback: Key) {
+    const message = issue instanceof Error ? issue.message : fallback;
+    setError(Object.hasOwn(copy,message) ? message as Key : fallback);
   }
   function preference<K extends keyof State['prefs']>(key: K, value: State['prefs'][K]) {
     commit({...state,prefs:{...prefs,[key]:value}});
@@ -150,7 +176,7 @@ function App() {
     try {
       const previous = editor === 'new' ? undefined : editor ?? undefined;
       const name = String(data.get('name')).trim();
-      const opening = parseAmount(String(data.get('opening')));
+      const opening = previous ? BigInt(previous.opening) : parseAmount(String(data.get('opening')));
       if (!name || (['liability','receivable'].includes(editorKind) && opening < 0n)) throw new Error('invalidAccount');
       const account: Account = {id:previous?.id ?? crypto.randomUUID(),name,kind:editorKind,
         currency:previous?.currency ?? String(data.get('currency')) as Currency,opening:String(opening),due:String(data.get('due') ?? '') || undefined};
@@ -170,51 +196,69 @@ function App() {
   function review(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setError(null);
-    const values = new FormData(event.currentTarget);
+    const data = new FormData(event.currentTarget);
     try {
-      const account = eligible.find(item => item.id === values.get('account'));
-      const amount = parseAmount(String(values.get('amount')));
-      const destination = cash.find(item => item.id === values.get('destination'));
-      if (!account || amount === 0n || (draftType !== 'adjustment' && amount < 0n)) throw new Error('invalidAccount');
-      const date = String(values.get('date'));
-      const note = String(values.get('note')).trim();
-      const id = crypto.randomUUID();
-      let proposed: Entry[];
-      if (draftType === 'transfer') {
-        if (!destination) throw new Error('invalidTransfer');
-        proposed = transfer(id,account,destination,amount,date,note);
-      } else if (draftType === 'repayment') {
-        if (!destination || account.currency !== destination.currency || amount > balance(account,entries)) throw new Error('invalidAccount');
-        proposed = [
-          {id:id+'-0', account:account.id,amount:String(-amount),note,date,kind:'transfer',source:'manual',link:id},
-          {id:id+'-1', account:destination.id,amount:String(account.kind === 'receivable' ? amount : -amount),note,date,kind:'transfer',source:'manual',link:id}
-        ];
-      } else {
-        if (['receivable','liability'].includes(account.kind) && balance(account,entries) + amount < 0n) throw new Error('invalidAccount');
-        proposed = [{id,account:account.id,amount:String(draftType === 'expense' ? -amount : amount),note,date,kind:draftType as Entry['kind'],source:'manual'}];
-      }
-      if (proposed.some(entry => duplicate(entries,entry))) throw new Error('duplicate');
+      const proposed = draftEntries(accounts,entries,{
+        id:crypto.randomUUID(),type:draftType,account:String(data.get('account')),
+        destination:String(data.get('destination') ?? ''),amount:parseAmount(String(data.get('amount'))),
+        date:String(data.get('date')),note:String(data.get('note')),
+        category:String(data.get('category') ?? ''),direction:String(data.get('direction') ?? '')
+      },today);
+      assertPosting(accounts,entries,proposed);
       setDraft(proposed);
-    } catch (issue) {
-      const message = issue instanceof Error ? issue.message : 'invalidAmount';
-      setError(Object.hasOwn(copy,message) ? message as Key : 'invalidAmount');
-    }
+    } catch (issue) {reportError(issue,'invalidAmount');}
+  }
+  async function loadStatement(file: File | undefined) {
+    if (!file) return;
+    setError(null);
+    if (!/\.csv$/i.test(file.name) || file.size > maxCsvSize) {setError('invalidCsv');return;}
+    setCsvPending(true);
+    try {
+      const text = await file.text();
+      setDraft(parseStatement(text,accounts,entries,today,() => crypto.randomUUID()));
+    } catch (issue) {reportError(issue,'invalidCsv');}
+    finally {setCsvPending(false);}
   }
   function post() {
     if (!draft) return;
-    if (draft.some(entry => duplicate(entries,entry))) {setError('duplicate');return;}
-    if (commit({...state,entries:[...entries,...draft],history:[...state.history,{at:new Date().toISOString(),action:'post',id:draft[0].id,before:draft}]})) {
-      setLastPost(draft);setDraft(null);setNotice('posted');
-    }
+    try {
+      assertPosting(accounts,entries,draft);
+      if (commit({...state,entries:[...entries,...draft],history:[...state.history,{at:new Date().toISOString(),action:'post',id:draft[0].id,before:draft}]})) {
+        setDraft(null);setNotice('posted');
+      }
+    } catch (issue) {reportError(issue,'invalidAccount');}
   }
   function undo() {
     if (!lastPost.length) return;
-    const reversalId = crypto.randomUUID();
-    const reversed: Entry[] = lastPost.map((entry,index) => ({
-      ...entry,id:reversalId+'-'+index,amount:String(-BigInt(entry.amount)),link:entry.link ? reversalId : undefined
-    }));
-    if (commit({...state,entries:[...entries,...reversed],history:[...state.history,{at:new Date().toISOString(),action:'undo',id:lastPost[0].id,before:lastPost}]})) {
-      setLastPost([]);setNotice('undone');
+    try {
+      const reversed = reversePosting(entries,lastPost,crypto.randomUUID());
+      assertPosting(accounts,entries,reversed,false);
+      if (commit({...state,entries:[...entries,...reversed],history:[...state.history,{at:new Date().toISOString(),action:'undo',id:lastPost[0].id,before:lastPost}]})) {
+        setNotice('undone');
+      }
+    } catch (issue) {reportError(issue,'invalidAccount');}
+  }
+  function snapshotNow() {
+    const snapshot = takeSnapshot(crypto.randomUUID(),reportingDate,new Date().toISOString(),accounts,entries);
+    if (commit({...state,snapshots:[...state.snapshots,snapshot],history:[...state.history,{at:snapshot.recordedAt,action:'snapshot',id:snapshot.id}]})) {
+      setNotice('snapshotSaved');
+    }
+  }
+  async function loadBackup(file: File | undefined) {
+    if (!file) return;
+    setError(null);
+    if (file.size > maxBackupSize) {setError('unreadable');return;}
+    setBackupPending(true);
+    try {setBackup(parseBackup(await file.text()));}
+    catch {setError('unreadable');}
+    finally {setBackupPending(false);}
+  }
+  function restoreBackup() {
+    if (backup && commit(backup,true)) {
+      setBackup(null);
+      setDraft(null);
+      setCaptureAccount('');
+      setNotice('restored');
     }
   }
   function exportData() {
@@ -224,11 +268,18 @@ function App() {
     setTimeout(() => URL.revokeObjectURL(href),1000);
   }
   const version = t('version')+' '+__APP_VERSION__;
-  const chooseDraft = (type: string) => {setDraftType(type);setError(null);};
-  const trend = {t,total,endDate:reportingDate,currency:prefs.currency,locale,hidden:prefs.privacy,format:money,range,setRange};
+  const chooseDraft = (type: CaptureType) => {setDraftType(type);setCaptureAccount('');setError(null);};
+  const captureLabel = (type: CaptureType): Key => type === 'adjustment' ? 'updateBalance' : type;
+  const updatesBalance = draftType === 'adjustment';
+  const needsDestination = ['transfer','repayment','loan','investmentMove'].includes(draftType);
+  const netLabel = missing.length ? t('noRate') : money(total);
+  const trend = {t,total,endDate:reportingDate,currency:prefs.currency,locale,hidden:prefs.privacy,format:money,range,setRange,saved:state.snapshots};
   const errorBox = error && <p className="message error" role="alert">{t(error)}</p>;
   const entryLabel = (entry: Entry) => entry.source === 'fixture' && ['salary','rent','living'].includes(entry.id) ? t(entry.id as Key) :
-    entry.note || t(entry.kind === 'adjustment' ? 'adjustments' : entry.kind);
+    entry.note || t(entry.category ?? (entry.kind === 'adjustment' ? 'adjustments' : entry.kind));
+  const entryDetail = (entry: Entry) => [
+    dateLabel(entry.date), entry.source === 'csv' && t('csvSource'), entry.reverses && t('reversal'), entry.category && t(entry.category)
+  ].filter(Boolean).join(' · ');
   const section = (title: Key, children: ReactNode) => <section className="panel"><h2 className="section-title">{title === 'monthly' ? (zh ? monthlyLabel+t(title) : monthlyLabel+' '+t(title)) : t(title)}</h2>{children}</section>;
   const optAccounts = (list: Account[]) => list.map(account => <option key={account.id} value={account.id}>{accountName(account)} · {account.currency}</option>);
 
@@ -254,11 +305,11 @@ function App() {
       <div className="content">
         {!online && <p className="message" role="status">{t('offline')}</p>}
         <div className="page-header"><h1>{t(page)}</h1>{page === 'overview' && <time dateTime={reportingDate}>{dateLabel(reportingDate)}</time>}{page === 'assets' && <button className="primary compact" onClick={() => edit('new')}><CirclePlus size={17}/>{t('add')}</button>}</div>
-        {!editor && !draft && !archive && errorBox}
+        {!editor && !draft && !archive && !backup && errorBox}
         {notice && <p className="message" role="status">{t(notice)} {notice === 'posted' && lastPost.length > 0 && <button className="link-btn" onClick={undo}>{t('undo')}</button>}</p>}
         {page === 'overview' && <>
           <section className="hero" aria-label={t('net')}>
-            <div className="hero-amount"><p className="eyebrow">{t('net')}</p><div className="net-number">{missing.length ? t('noRate') : money(total)}</div></div>
+            <div className="hero-amount"><p className="eyebrow">{t('net')}</p><div className={'net-number'+(netLabel.length > 16 ? ' wide-amount' : '')}>{netLabel}</div></div>
             <dl className="hero-metrics">
               <div><dt>{t('grossAssets')}</dt><dd>{money(groupValue(active.filter(account => account.kind !== 'liability')))}</dd></div>
               <div><dt>{t('liability')}</dt><dd>{money(-groupValue(active.filter(account => account.kind === 'liability')))}</dd></div>
@@ -272,15 +323,16 @@ function App() {
               return <Row key={kind} icon={<span className="dot" style={{background:palette[i]}}/>} title={t(kind)} value={money(value)} action={() => {setFilter(kind);location.hash = 'assets';}}/>;
             }))}
             {section('monthly',<>
-              <Row icon={<ArrowDownLeft size={17}/>} title={t('income')} value={money(cashFlow('income'))}/>
-              <Row icon={<ArrowUpRight size={17}/>} title={t('expense')} value={money(cashFlow('expense'))}/>
-              <Row icon={<Coins size={17}/>} title={t('saved')} value={money(cashFlow('income')+cashFlow('expense'))}/>
+              <Row icon={<ArrowDownLeft size={17}/>} title={t('income')} value={money(flows.income)}/>
+              <Row icon={<ArrowUpRight size={17}/>} title={t('expense')} value={money(flows.expense)}/>
+              <Row icon={<Coins size={17}/>} title={t('saved')} value={money(flows.income+flows.expense)}/>
+              {flows.investment !== 0n && <Row title={t('investmentCashFlow')} value={money(flows.investment)}/>}
             </>)}
           </div>
           <p className="muted footnote">{t('fixtureRates')} · {t('actualValue')}</p>
         </>}
         {page === 'assets' && <>
-          <div className="assets-summary"><div><p className="eyebrow">{t('grossAssets')}</p><div className="assets-number">{money(groupValue(active.filter(account => account.kind !== 'liability')))}</div></div><div><p className="eyebrow">{t('base')}</p><strong>{prefs.currency}</strong></div></div>
+          <div className="assets-summary"><div><p className="eyebrow">{t('grossAssets')}</p><div className="assets-number">{money(groupValue(active.filter(account => account.kind !== 'liability')))}</div></div><button className="secondary compact" onClick={snapshotNow}>{t('saveSnapshot')}</button></div>
           <div className="toolbar"><div className="search-field"><Search size={18}/><input aria-label={t('search')} placeholder={t('search')} value={search} onChange={event => setSearch(event.target.value)}/></div><select aria-label={t('kind')} value={filter} onChange={event => setFilter(event.target.value as Kind | '')}><option value="">{t('all')}</option>{kinds.map(kind => <option key={kind} value={kind}>{t(kind)}</option>)}</select></div>
           <div className="asset-groups">
           {kinds.filter(kind => !filter || kind === filter).map(kind => {
@@ -306,16 +358,28 @@ function App() {
           {section('manual',<form onSubmit={review} className="form">
             <div className="quick-choices" role="group" aria-label={t('quick')}>{quickTypes.map(type =>
               <button key={type} type="button" className="choice" aria-pressed={draftType === type} onClick={() => chooseDraft(type)}>{t(type)}</button>)}</div>
-            <label>{t('draftType')}<select aria-label={t('draftType')} value={draftType} onChange={event => chooseDraft(event.target.value)}>
-              {(['income','expense','transfer','adjustment','repayment'] as const).map(type => <option key={type} value={type}>{t(type === 'adjustment' ? 'adjustments' : type)}</option>)}
+            <label>{t('draftType')}<select aria-label={t('draftType')} value={draftType} onChange={event => chooseDraft(event.target.value as CaptureType)}>
+              {captureTypes.map(type => <option key={type} value={type}>{t(captureLabel(type))}</option>)}
             </select></label>
-            <label>{t('account')}<select aria-label={t('account')} key={draftType} name="account" required defaultValue={eligible[0]?.id ?? ''}><option value="" disabled>{t('account')}</option>{optAccounts(eligible)}</select></label>
-            {['transfer','repayment'].includes(draftType) && <label>{t('destination')}<select aria-label={t('destination')} name="destination" required>{optAccounts(cash)}</select></label>}
-            <div className="form-grid"><label>{t('amount')}<input name="amount" inputMode="decimal" required placeholder="0.00" maxLength={14}/></label><label>{t('date')}<input name="date" type="date" required defaultValue={today} max={today}/></label></div>
+            <label>{draftType === 'investmentMove' ? t('brokerAccount') : t('account')}<select aria-label={draftType === 'investmentMove' ? t('brokerAccount') : t('account')} key={draftType+captureAccount} name="account" required defaultValue={eligible.some(account => account.id === captureAccount) ? captureAccount : eligible[0]?.id ?? ''}><option value="" disabled>{t('account')}</option>{optAccounts(eligible)}</select></label>
+            {needsDestination && <label>{t(draftType === 'investmentMove' ? 'cashAccount' : 'destination')}<select aria-label={t(draftType === 'investmentMove' ? 'cashAccount' : 'destination')} name="destination" required defaultValue=""><option value="" disabled>{t('account')}</option>{optAccounts(destinationsForDraft)}</select></label>}
+            {draftType === 'investmentMove' && <label>{t('direction')}<select aria-label={t('direction')} name="direction"><option value="in">{t('fundInvestment')}</option><option value="out">{t('withdrawInvestment')}</option></select></label>}
+            {(draftType === 'income' || draftType === 'expense') && <label>{t('category')}<select key={draftType} name="category" aria-label={t('category')} defaultValue=""><option value="">{t('uncategorized')}</option>{(draftType === 'income' ? incomeCategories : expenseCategories).map(item => <option key={item} value={item}>{t(item)}</option>)}</select></label>}
+            <div className="form-grid"><label>{t(updatesBalance ? 'newBalance' : 'amount')}<input key={draftType} name="amount" inputMode="decimal" required placeholder="0.00" maxLength={14}/></label>
+            <label>{t('date')}<input name="date" type="date" required defaultValue={today} max={today}/></label></div>
             <label>{t('note')}<input name="note" maxLength={120}/></label>
             <button className="primary" type="submit">{t('review')} <ArrowRight size={17}/></button>
           </form>)}
-          {section('imports',<div className="form"><p className="muted">{t('mockImport')}</p><small className="demo-badge"><span/>{t('disconnected')}</small></div>)}
+          <div className="settings-stack">
+            {section('imports',<div className="form">
+              <p className="muted">{t('csvInstructions')}</p>
+              <div className="file-actions"><label className="file-trigger secondary compact"><Upload size={16}/>{t(csvPending ? 'readingFile' : 'chooseCsv')}<input aria-label={t('chooseCsv')} type="file" accept=".csv,text/csv" disabled={csvPending}
+                onChange={event => {const file = event.currentTarget.files?.[0];event.currentTarget.value='';void loadStatement(file);}}/></label>
+              <a className="secondary compact" href="/statement-template.csv" download>{t('csvTemplate')}</a></div>
+              <small>{t('mockImport')}</small>
+            </div>)}
+            {lastPost.length > 0 && notice !== 'posted' && section('activity',<Row title={t('undoLast')} action={undo}/>)}
+          </div>
         </div>}
         {page === 'markets' && <>
           <div className="message market-status"><Building2 size={19}/><div><strong>{t('noMarket')}</strong><small>{t('outdated')} · {dateLabel(asOf)}</small></div></div>
@@ -345,9 +409,12 @@ function App() {
             <label className="setting-row">{t('language')}<select aria-label={t('language')} value={prefs.language} onChange={event => preference('language',event.target.value as State['prefs']['language'])}>{(['system','en','zh'] as const).map(value => <option key={value} value={value}>{t(value)}</option>)}</select></label>
             <label className="setting-row">{t('base')}<select aria-label={t('base')} value={prefs.currency} onChange={event => preference('currency',event.target.value as Currency)}>{currencies.map(currency => <option key={currency}>{currency}</option>)}</select></label>
           </>)}
-          {section('local',<><label className="setting-row">{t('privacy')}<input className="switch" type="checkbox" checked={prefs.privacy} onChange={event => preference('privacy',event.target.checked)}/></label><Row title={t('export')} action={exportData}/></>)}
+          {section('local',<label className="setting-row">{t('privacy')}<input className="switch" type="checkbox" checked={prefs.privacy} onChange={event => preference('privacy',event.target.checked)}/></label>)}
+          {section('dataBackup',<><Row title={t('export')} subtitle={t('demoBackupHint')} action={exportData}/>
+            <label className="row file-trigger"><span className="row-label"><strong>{t(backupPending ? 'readingFile' : 'restore')}</strong></span><ChevronRight className="chevron" size={17}/><input aria-label={t('restore')} type="file" accept=".json,application/json" disabled={backupPending}
+              onChange={event => {const file = event.currentTarget.files?.[0];event.currentTarget.value='';void loadBackup(file);}}/></label></>)}
           {section('connections',<Row title="Moomoo / Tiger" subtitle={t('disconnected')}/>)}
-          {section('security',<Row title={t('signOut')} action={() => session(false)}/>)}
+          {section('security',<Row title={t('signOut')} subtitle={t('mockSession')} action={() => session(false)}/>)}
           {section('feedback',<form className="form feedback-form" onSubmit={event => {
             event.preventDefault();
             const form = event.currentTarget;
@@ -363,24 +430,38 @@ function App() {
       {archive ? <div className="form"><p>{t('archiveQuestion')}</p>{errorBox}<button className="danger" onClick={() => archiveAccount(selected)}>{t('archive')}</button><button className="secondary" onClick={() => setArchive(false)}>{t('cancel')}</button></div> :
       <><Row title={t('balance')} value={formatAccount(selected)}/>{selected.due && <Row title={t('due')} value={dateLabel(selected.due)}/>}
       <h3 className="section-title">{t('activity')}</h3>
-      {entries.filter(entry => entry.account === selected.id).slice().reverse().map(entry => <Row key={entry.id} title={entryLabel(entry)} subtitle={dateLabel(entry.date)} value={money(BigInt(entry.amount),selected.currency,true)}/>)}
+      {entries.filter(entry => entry.account === selected.id).slice().reverse().map(entry => <Row key={entry.id} title={entryLabel(entry)} subtitle={entryDetail(entry)} value={money(BigInt(entry.amount),selected.currency,true)}/>)}
       {!entries.some(entry => entry.account === selected.id) && <p className="muted section-title">{t('noEntries')}</p>}
-      <div className="modal-actions"><button className="secondary" onClick={() => edit(selected)}>{t('edit')}</button><button className="link-btn" onClick={() => setArchive(true)}>{t('archive')}</button></div></>}
+      {state.snapshots.some(snapshot => snapshot.balances.some(item => item.account === selected.id)) && <><h3 className="section-title">{t('snapshotHistory')}</h3>
+        {state.snapshots.slice().reverse().map(snapshot => {
+          const item = snapshot.balances.find(record => record.account === selected.id);
+          return item && <Row key={snapshot.id} title={dateLabel(snapshot.date)} value={money(BigInt(item.opening),item.currency,true)}/>;
+        })}</>}
+      <div className="modal-actions"><button className="primary" onClick={() => {chooseDraft('adjustment');setCaptureAccount(selected.id);setSelected(null);location.hash='capture';}}>{t('updateBalance')}</button><button className="secondary" onClick={() => edit(selected)}>{t('edit')}</button><button className="link-btn" onClick={() => setArchive(true)}>{t('archive')}</button></div></>}
     </Modal>}
     {editor && <Modal title={t(editor === 'new' ? 'add' : 'edit')} close={() => {setEditor(null);setError(null);}}>
       <form className="form" onSubmit={saveAccount}>
         {errorBox}<label>{t('name')}<input name="name" required maxLength={48} defaultValue={editor === 'new' ? '' : editor.name}/></label>
         <label>{t('kind')}<select aria-label={t('kind')} value={editorKind} disabled={editor !== 'new'} onChange={event => setEditorKind(event.target.value as Kind)}>{kinds.map(kind => <option key={kind} value={kind}>{t(kind)}</option>)}</select></label>
         <div className="form-grid"><label>{t('currency')}<select aria-label={t('currency')} name="currency" disabled={editor !== 'new'} defaultValue={editor === 'new' ? prefs.currency : editor.currency}>{currencies.map(currency => <option key={currency}>{currency}</option>)}</select></label>
-        {!prefs.privacy && <label>{t('opening')}<input name="opening" inputMode="decimal" required maxLength={14} defaultValue={editor === 'new' ? '0' : asDecimal(BigInt(editor.opening))}/></label>}
-        {prefs.privacy && <input name="opening" type="hidden" value={editor === 'new' ? '0' : asDecimal(BigInt(editor.opening))}/>}</div>
+        {editor === 'new' && !prefs.privacy && <label>{t('opening')}<input name="opening" inputMode="decimal" required maxLength={14} defaultValue="0"/></label>}
+        {editor === 'new' && prefs.privacy && <input name="opening" type="hidden" value="0"/>}</div>
         {['receivable','liability'].includes(editorKind) && <label>{t('due')}<input name="due" type="date" defaultValue={editor === 'new' ? '' : editor.due}/></label>}
         <button className="primary">{t('save')}</button>
       </form>
     </Modal>}
+    {backup && <Modal title={t('restore')} close={() => {setBackup(null);setError(null);}}>
+      <div className="form"><p>{t('restoreQuestion')}</p>{errorBox}</div>
+      <Row title={t('assets')} value={backup.accounts.length}/><Row title={t('activity')} value={backup.entries.length}/>
+      <div className="modal-actions"><button className="danger" onClick={restoreBackup}>{t('confirmRestore')}</button><button className="secondary" onClick={() => {setBackup(null);setError(null);}}>{t('cancel')}</button></div>
+    </Modal>}
     {draft && <Modal title={t('review')} close={() => {setDraft(null);setError(null);}}>
       {errorBox}
-      {draft.map(entry => <Row key={entry.id} title={nameOf(entry.account)} subtitle={dateLabel(entry.date)+' · '+entryLabel(entry)} value={money(BigInt(entry.amount),accounts.find(account => account.id === entry.account)?.currency,true)}/>)}
+      {draft[0].kind === 'adjustment' && (() => {
+        const account = accounts.find(item => item.id === draft[0].account)!;
+        return <Row title={t('newBalance')} value={money(balanceAt(account,[...entries,...draft],draft[0].date),account.currency,true)}/>;
+      })()}
+      {draft.map(entry => <Row key={entry.id} title={nameOf(entry.account)} subtitle={entryDetail(entry)+' · '+entryLabel(entry)} value={money(BigInt(entry.amount),accounts.find(account => account.id === entry.account)?.currency,true)}/>)}
       <div className="modal-actions"><button className="primary" onClick={post}>{t('confirm')}</button><button className="secondary" onClick={() => {setDraft(null);setError(null);}}>{t('cancel')}</button></div>
     </Modal>}
   </div>;

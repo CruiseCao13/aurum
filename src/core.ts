@@ -11,6 +11,9 @@ export interface Account {
   due?: string;
   archived?: boolean;
 }
+export const incomeCategories = ['salary','overtime','allowance','bonus','dividend','otherIncome'] as const;
+export const expenseCategories = ['housing','living','transport','investmentFee','otherExpense'] as const;
+export type Category = typeof incomeCategories[number] | typeof expenseCategories[number];
 export interface Entry {
   id: string;
   account: string;
@@ -18,7 +21,9 @@ export interface Entry {
   note: string;
   date: string;
   kind: 'income' | 'expense' | 'transfer' | 'adjustment';
-  source: 'manual' | 'fixture';
+  source: 'manual' | 'fixture' | 'csv';
+  category?: Category;
+  reverses?: string;
   link?: string;
 }
 export interface Snapshot {
@@ -78,8 +83,22 @@ export function transfer(id: string, from: Account, to: Account, amount: bigint,
     source: 'manual', kind: 'transfer', link: id
   }));
 }
+export function effectiveEntries(entries: Entry[]) {
+  const reversed = new Set(entries.flatMap(existing => existing.reverses ?? []));
+  return entries.filter(existing => !existing.reverses && !reversed.has(existing.id));
+}
+export function sameEntry(first: Entry, second: Entry) {
+  return first.account === second.account && first.date === second.date &&
+    first.amount === second.amount && first.kind === second.kind &&
+    (first.category === second.category || !first.category || !second.category) &&
+    first.note.trim().toLowerCase() === second.note.trim().toLowerCase();
+}
 export function duplicate(entries: Entry[], entry: Entry) {
-  return entries.some(existing => existing.account === entry.account && existing.date === entry.date &&
-    existing.amount === entry.amount && existing.kind === entry.kind &&
-    existing.note.trim().toLowerCase() === entry.note.trim().toLowerCase());
+  return effectiveEntries(entries).some(existing => sameEntry(existing,entry));
+}
+
+export function isDate(value: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const date = new Date(value);
+  return Number.isFinite(date.valueOf()) && date.toISOString().slice(0,10) === value;
 }

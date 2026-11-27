@@ -13,9 +13,9 @@ export const accountNames: Record<string, string> = {
   everyday: '日常账户', reserve: '储蓄账户', wallet: '现金钱包', receivable: '旅行费用待收款', card: '信用卡待还'
 };
 export const entries: Entry[] = [
-  {id:'salary', account:'everyday', amount:'540000', note:'Salary', date:'2026-11-24', kind:'income', source:'fixture'},
-  {id:'rent', account:'everyday', amount:'-185000', note:'Rent', date:'2026-11-03', kind:'expense', source:'fixture'},
-  {id:'living', account:'everyday', amount:'-68000', note:'Living expenses', date:'2026-11-18', kind:'expense', source:'fixture'}
+  {id:'salary', account:'everyday', amount:'540000', note:'Salary', date:'2026-11-24', kind:'income', source:'fixture', category:'salary'},
+  {id:'rent', account:'everyday', amount:'-185000', note:'Rent', date:'2026-11-03', kind:'expense', source:'fixture', category:'housing'},
+  {id:'living', account:'everyday', amount:'-68000', note:'Living expenses', date:'2026-11-18', kind:'expense', source:'fixture', category:'living'}
 ];
 const values = [89840, 92700, 91900, 96300, 97700, 96800, 102300, 101100, 105500, 108000, 106250, 111400, 110250, 115500, 116800, 115400, 120720, 119600, 125200, 123300];
 export const snapshots: Snapshot[] = values.map((value, i) => {

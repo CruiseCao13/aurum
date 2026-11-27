@@ -37,3 +37,13 @@ Home answers: how much do I have, what changed, where is it? No clutter or clipp
 
 ## Budget
 Maximum additional development AI/token spend US$500, not a target or authorization to spend it. Use included subscription capacity first; no paid service, API key, domain, hosting or extra usage without owner approval. Track spend separately for development and operation. Prefer bounded tasks. First milestone no incremental paid spend. Production service/data costs separately approved.
+
+## V0.1.1 / V0.2 priorities
+
+Aurum serves one private user accumulating wealth over time. Product acceptance starts with an interactive owner-only HTTPS preview that opens in iPhone Safari and installs as a standalone PWA. Keep all preview data synthetic. The owner verifies install and daily workflows before production release.
+
+Replace the diamond with an original coin or monogram. Present Meridian, Hallmark and Bearing in app context before fixing the identity. Light uses white and neutral gray. Dark and Aurum use neutral graphite. Keep metallic gold an accent and reserve material effects for the icon.
+
+Overview prioritizes net worth, asset/liability totals, available cash and a single long-term chart. Separate cash savings, sample market movement and transfers. Assets prioritizes categories, original currency, balance updates and dated history. Capture prioritizes common income/expense, transfers, loans and repayment, then predictable import with explicit review. Market fixtures label costs, unrealized gains, index moves and stale status. Settings groups preferences, connections, backup, restore, feedback and version.
+
+V0.2 can ship in independent slices. Alpha.1 implements local synthetic ledger improvements, bounded CSV review and schema-checked restoration. Real authentication, private database, reliable wider import, encrypted backup and operational deployment remain separate milestones with independent tests and review.

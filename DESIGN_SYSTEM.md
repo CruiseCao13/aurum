@@ -1,26 +1,31 @@
-# Aurum — Design System
-Status: initial requirements, visual tokens provisional. Less, but better.
+# Aurum design system
+
+Status: V0.1.1 and V0.2 demo direction. Final identity and visual acceptance remain with the owner.
 
 ## Brand
-Aurum means gold. Clarity. Discipline. Growth. Apple Human Interface Guidelines (https://developer.apple.com/design/human-interface-guidelines/) are the reference for hierarchy, navigation, motion, typography, accessible controls and responsiveness; learn principles, do not impersonate Apple or copy proprietary assets. Primary reference patterns: Stocks (charts), Health (progressive disclosure), Wallet (accounts), Settings (grouped rows). No generic admin-dashboard aesthetic.
 
-## Themes
-Appearance options: System (follows OS light/dark), Light, Dark, Aurum. Three complete palettes, not just an accent toggle. Aurum uses restrained champagne gold (initial accent #C8AC76 on dark surfaces), dark neutral backgrounds, warm highlights. Avoid large shiny gold areas. Light: clean whites and subtle neutral separators. Dark: near-black, legible neutral surfaces. Use semantic colors for gains/losses/errors, with text/signs so color is never sole cue. Derive accessible contrast variants and test every theme. Theme applies instantly across charts, dialogs, inputs, menus and navigation, persists per user and avoids initial flash.
+Aurum evokes gold, long-term accumulation, order and control. Use a confident title-case wordmark treatment and composed layouts. The original diamond is retired. Meridian is the provisional app icon. It uses a die-struck A with a shallow reeded rim. Hallmark is a flat rectangular Au assay stamp. Bearing is a circular instrument dial with a rising asymmetric needle. Metallic depth is restricted to the original icon artwork. Avoid decorative maritime symbols, game or crypto motifs. [Brand studies](docs/BRAND.md)
 
-## Layout and hierarchy
-Mobile first, respect safe areas and viewport changes. Five destinations, with Capture easy to reach. One primary headline and visualization per overview; secondary sections use clean lists, subtle separators and generous breathing room. Show details only when requested. No grid of redundant KPI cards, unnecessary gradients, stacked charts, decorative charts, dense homepage tables or verbose copy. Desktop can use sidebar and more space without adding clutter. Maintain consistent baseline and alignment. Never clip currency values or Chinese/English labels. Use responsive reflow rather than shrinking text.
+## Appearance
 
-## Typography and numbers
-Prefer system font stacks; do not bundle restricted Apple fonts. Large prominent net worth, restrained metadata, tabular numeric alignment. Format original and converted currencies with locale-aware Intl APIs; distinguish SGD/USD/CNY where ambiguous. Use concise labels and signed changes. Avoid fake precision and unnecessary decimals for summaries; detailed values remain available.
+| Theme | Background | Surface | Text | Accent |
+| --- | --- | --- | --- | --- |
+| Light | #F4F4F5 | #FFFFFF | #17181B | #2B52AD |
+| Dark | #101113 | #1B1C20 | #F3F3F5 | #A8BFFF |
+| Aurum | #101113 | #1B1C20 | #F4F3F1 | #D7BD88 |
 
-## Interaction
-Native-feeling navigation, predictable back behavior, visible focus, 44 CSS px target minimum for key controls, accessible labels, keyboard navigation and reduced-motion preference. Clear press/hover/focus/disabled/loading states, avoid needless animations. Confirm destructive actions, provide undo when appropriate. Data refresh must not flash entire screen, move controls or block input. Preserve navigation, filters and scroll position where practical. Charts support range changes, touch exploration and full-screen detail; don't depend on iOS browser fullscreen API. Provide accessible text summary.
+System follows OS appearance. Aurum shares the graphite surfaces of Dark. Champagne gold highlights the main trend and selected controls. Gain/loss uses signed text with independent semantic color. Preferences apply to charts, controls, panels and dialogs. First paint reads the stored theme.
 
-## Localization and preferences
-System locale plus explicit Simplified Chinese and English; complete localization including errors, empty states and date/number formatting. User-selectable base currency independently of language/theme. Persist preferences; no untranslated keys, overflowing labels or confusing currency conversion. Privacy mode conceals financial amounts throughout, including previews where possible.
+## Type and amount hierarchy
 
-## Screen-specific guidance
-Overview: date or concise heading, net worth, change, one trend chart, simple asset breakdown and monthly summary. Assets: clear account rows and drill-down. Capture: one prominent entry point, upload/quick entry, minimal fields, review before posting. Markets: concise watchlist and combined holdings, timestamps and data status, no gamified notifications. Settings: grouped list rows for appearance, language, currency, privacy, connectors, security, backup/export, feedback. Login: calm branded screen, no unnecessary fields or marketing.
+Use the platform system stack with PingFang SC available on iOS and Noto SC where present. Start from one bold net-worth figure with tabular numerals and a responsive large-amount variant. Currency codes are explicit. Display amounts at two decimals for individual original-currency balances and round summaries at the presentation layer. Show estimated base-currency equivalents below original values. Allow long translatable and user-authored labels to reflow.
+
+## Layout and interaction
+
+Use one main chart, paired with one primary figure and a small set of secondary financial totals. Group account rows by category and place softer surfaces behind groups, using separators inside lists only. Overview links into the matching asset category. Monthly cash savings and investment cash income have distinct labels. Local and sample chart points have explicit provenance. Data without a supported attribution uses an unavailable state.
+
+Desktop uses a quiet sidebar. Mobile uses a fixed five-tab bar with a safe-area inset and matching content clearance. Keep Capture within thumb reach. Primary controls have at least 44 CSS px touch targets. Use large platform-native form controls and clear focus. Mobile native dialogs are styled as bottom sheets, desktop dialogs remain centered. Short opening motion honors reduced-motion preferences. Chart supports tap, drag, keyboard steps and a detailed view. Settings uses grouped label/value rows with real actions and explicit demo status.
 
 ## Quality gates
-Targets (not measured results): visible input feedback within 100 ms; ordinary local interactions ~200 ms; cached navigation ~300 ms; cold startup usable ~2 s on defined test device/network; smooth scrolling and reduced-motion support. Measure under documented conditions, distinguish local feedback from remote response. Test narrow mobile, modern iPhone viewport, tablet and desktop, light/dark/gold, Chinese/English, large text and no-data/error/offline/stale cases. Visual snapshots and manual review of actual renders; automated tests cannot alone certify subjective quality. Use real user acceptance before locking visual direction.
+
+Review actual Safari-family and Chromium renders, 320 px layouts, iPhone-style viewports, tablet and desktop, English/Chinese, all appearances, large type and long values. Check parsing and recovery failures, offline entry, safe area and modal scrolling. Cold and interaction latency measurements must name the browser and test conditions. Device-level Safari and standalone PWA acceptance remains a separate check.

@@ -18,3 +18,11 @@ Requires the owner's approval to authorize Tailscale and an existing computer th
 [Tailscale Serve](https://tailscale.com/kb/1312/serve) · [HTTPS certificate visibility](https://tailscale.com/kb/1153/enabling-https) · [Pricing](https://tailscale.com/pricing)
 
 An always-on hosted option would need authorization for a private hosting service and an access policy protecting the complete origin, including static assets and alternate hostnames, before upload. No third-party deployment or authorization was performed. Keep the GitHub repository private. Use the run commands in the README for a Codex or developer environment.
+
+## Hosted iPhone option — Workers Static Assets and Cloudflare Access
+
+Consider this only after the owner authorizes the service. A Workers Free static-assets deployment can use a `workers.dev` HTTPS address with an owner-only Cloudflare Access policy. Static-asset requests are free under the published terms. Access has a free tier for eligible small teams. No custom domain or GitHub OAuth connection is needed. Upload only `dist/` and exclude sourcemaps, archives and real data. Cloudflare receives the deployed bundle and access/authentication metadata. Demo records remain on the iPhone.
+
+Configure the owner-only Access application and disable alternate version-preview URLs before assets become externally reachable. Use direct upload with a narrowly scoped credential in the owner's Cloudflare session. Verify that signed-out requests for HTML, JS, manifest and icons are rejected, then verify the signed-in install flow. If the account cannot enforce Access before exposing every URL, keep the deployment disabled. The account, identity allowlist and authorization are currently outstanding.
+
+[Access on workers.dev](https://developers.cloudflare.com/workers/configuration/cloudflare-access/) · [Static asset pricing](https://developers.cloudflare.com/workers/static-assets/billing-and-limitations/) · [Access plans](https://www.cloudflare.com/plans/zero-trust-services/)
