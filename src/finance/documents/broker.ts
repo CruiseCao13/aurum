@@ -1,18 +1,25 @@
-import {amount,cellsFor,columns,documentMoment,field,lineText,period,timeZone} from './layout.ts';
+import {amount,cellsFor,namedColumns,documentMoment,field,lineText,period,timeZone} from './layout.ts';
 import {UnsupportedLayout,type TextLine} from './pdf-text.ts';
 import {brokerageSchema,type BrokerageStatement} from '../broker.ts';
 import type {Currency} from '../../core.ts';
 
-const dialects=[
-  {name:'Tiger',title:/^Tiger Brokers (?:Monthly |Account )Statement$/i,
-    fills:['Trade Date','Symbol','Side','Quantity','Price','Fees','Currency','Trade ID']},
-  {name:'Moomoo',title:/^Moomoo (?:Monthly |Account )Statement$/i,
-    fills:['Transaction Date','Stock Code','Direction','Quantity','Trade Price','Commission','Currency','Deal ID']}
+const fillsHeader=[
+  ['trade date','transaction date','trade time'],['symbol','stock code','ticker'],['side','direction','action'],
+  ['quantity','filled quantity','executed quantity'],['price','trade price','execution price'],
+  ['fees','commission','total fees'],['currency','settlement currency'],['trade id','deal id','execution id']
 ] as const;
-const holdings=['Symbol','Currency','Opening Quantity','Closing Quantity','Market Value'];
+const holdings=[
+  ['symbol','stock code'],['currency'],['opening quantity','beginning quantity'],
+  ['closing quantity','ending quantity'],['market value','closing market value']
+] as const;
+
 export function brokerStatement(lines:TextLine[]) {
-  const dialect=dialects.find(item=>lines.some(line=>item.title.test(lineText(line))));
-  if(!dialect) throw new UnsupportedLayout();
+  const imprint=lines.filter(line=>line.page===1).slice(0,32).map(lineText);
+  const tiger=imprint.some(text=>/^Tiger(?: Brokers)?\b/i.test(text));
+  const moomoo=imprint.some(text=>/^Moomoo\b/i.test(text));
+  if(tiger===moomoo||!imprint.some(text=>/\b(?:statement|trade confirmation|monthly report)\b/i.test(text))||
+    !lines.some(line=>namedColumns(line,fillsHeader)||namedColumns(line,holdings))) throw new UnsupportedLayout();
+  const broker=tiger?'Tiger':'Moomoo';
   const range=period(field(lines,'Statement Period:'));
   const zone=timeZone(lines);
   const fills:BrokerageStatement['fills']=[],positions:BrokerageStatement['positions']=[];
@@ -21,7 +28,7 @@ export function brokerStatement(lines:TextLine[]) {
   for(const line of lines) {
     if(currentPage!==line.page) {currentPage=line.page;lineIndex=0;table=null;}
     lineIndex++;
-    const order=columns(line,dialect.fills),marks=columns(line,holdings);
+    const order=namedColumns(line,fillsHeader),marks=namedColumns(line,holdings);
     if(order) {table={kind:'fills',edges:order};fillHeader=true;continue;}
     if(marks) {table={kind:'positions',edges:marks};holdingsHeader=true;continue;}
     if(/^(?:Page \d|End of|Totals|Holdings|Transactions|Cash Activity)\b/i.test(lineText(line))) {table=null;continue;}
@@ -39,6 +46,6 @@ export function brokerStatement(lines:TextLine[]) {
     }
   }
   if(!fillHeader||!holdingsHeader||(!fills.length&&!positions.length)) throw new UnsupportedLayout();
-  return {parser:dialect.name.toLowerCase()+'-statement-text-v1',
-    brokerage:brokerageSchema.parse({broker:dialect.name,account:field(lines,'Account ID:'),...range,fills,positions})};
+  return {parser:broker.toLowerCase()+'-statement-text-v1',
+    brokerage:brokerageSchema.parse({broker,account:field(lines,'Account ID:'),...range,fills,positions})};
 }

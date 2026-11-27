@@ -76,6 +76,7 @@ export function describeLedgerError(error:unknown,zh:boolean) {
   if(error.code==='invalid_account') return text('This account change is not allowed. Check the name and account type.','无法保存此账户更改。请核对名称和账户类型。');
   if(error.code==='invalid_posting') return text('The ledger could not verify this entry. Check the date, amount and accounts.','无法核对这笔交易。请检查日期、金额和账户。');
   if(error.code==='statement_account_mismatch') return text('Choose an active account with the same currency as the statement.','请选择与账单币种相同的未归档账户。');
+  if(error.code==='scan_review_required') return text('Verify the scanned rows and printed balances before confirming.','入账前请核对扫描流水和原件余额。');
   if(error.code==='local_locked') return text('Unlock your on-device ledger first.','请先解锁本机账本。');
   if(error.code==='local_storage_limit') return text('This device could not save the change. The ledger is unchanged.','设备存储空间不足，账本未变更。');
   if(error.code==='local_storage_failed') return text('This device could not read or save the ledger.','此设备无法读取或写入账本。');

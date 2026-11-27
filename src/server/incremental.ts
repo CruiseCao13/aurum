@@ -268,7 +268,9 @@ export class IncrementalLedger {
     const identities=distinct([...evidence.links.map(link=>link.event),
       ...evidence.batches.flatMap(batch=>batch.events),
       ...evidence.decisions.flatMap(item=>item.event?[item.event]:[])]);
-    const scopes=distinct(evidence.documents.flatMap(doc=>doc.rows?.map(row=>json([row.account,row.posted,row.amount]))??[]));
+    const pending=new Set(evidence.batches.filter(batch=>batch.status==='pending').flatMap(batch=>batch.documents));
+    const scopes=distinct(evidence.documents.flatMap(doc=>doc.rows?.filter(row=>row.review||pending.has(doc.id))
+      .map(row=>json([row.account,row.posted,row.amount]))??[]));
     const selected=this.db.prepare(`WITH picked AS (
       SELECT value AS id FROM json_each(?)
       UNION SELECT s.event_id AS id FROM json_each(?) k JOIN ledger_source s ON s.id=k.value

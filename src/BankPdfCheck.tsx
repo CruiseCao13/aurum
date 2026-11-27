@@ -1,5 +1,6 @@
+import {scanInBrowser} from './evidence-scans.ts';
 import {useRef,useState,type ChangeEvent} from 'react';
-import {prepareEvidenceFile,rowLocator,type EvidenceDocument} from './finance/evidence.ts';
+import {EvidenceReadError,prepareEvidenceFile,rowLocator,type EvidenceDocument} from './finance/evidence.ts';
 import {parseAmount,type Currency} from './core.ts';
 
 export function BankPdfCheck({zh,format}:{zh:boolean;format:(value:bigint,currency:Currency)=>string}) {
@@ -20,24 +21,26 @@ export function BankPdfCheck({zh,format}:{zh:boolean;format:(value:bigint,curren
       for(const file of files) {
         let result:{name:string;document?:EvidenceDocument;problem?:string};
         try {
-          const {document}=await prepareEvidenceFile(file,new Date().toISOString());
-          result=document?.report&&document.rows?{name:file.name,document}:
-            {name:file.name,problem:tr('No readable bank transaction table found. If this PDF is image-only, the text parser cannot read its rows.',
-              '未找到可读的银行流水表。纯图像 PDF 的流水无法由文字解析器读取。')};
-        } catch {
-          result={name:file.name,problem:tr('This PDF could not be read or did not contain a complete statement table.',
-            '无法读取此 PDF，或未找到完整的流水表。')};
+          const {document,scan}=await prepareEvidenceFile(file,new Date().toISOString(),undefined,new Set(),scanInBrowser);
+          result=document?.status==='parsed'?{name:file.name,document}:
+            {name:file.name,problem:scan?.status==='failed'?tr('This scan could not be read wholly on this device.','此设备未能完整识别扫描件。'):
+              tr('These tables did not provide enough verifiable data for import. Keep the original and check its printed fields.',
+                '没有找到足以入账的数据。请保留原件并核对原件所列字段。')};
+        } catch(error) {
+          result={name:file.name,problem:error instanceof EvidenceReadError&&error.message==='pdf_password'?
+            tr('Open the password-protected PDF first.','请先解锁受密码保护的 PDF。'):
+            tr('The PDF or its statement fields could not be verified.','无法核验 PDF 或账单字段。')};
         }
         setChecks(previous=>[...previous,result]);
       }
     } finally {running.current=false;setBusy(false);}
   }
-  const identified=checks.filter(item=>item.document).length;
+  const identified=checks.filter(item=>item.document?.report).length;
   return <details className="unified-evidence-row">
     <summary>{tr('Verify bank PDFs on this device','在此设备核验银行 PDF')}</summary>
     <div className="form">
-      <p className="muted">{tr('Choose statements from different months to compare extraction with the printed totals. Files stay on this device.',
-        '可选择不同月份的账单，将提取结果与原账单核对。文件留在此设备。')}</p>
+      <p className="muted">{tr('Check bank statements, payslips and brokerage reports against the original. Files stay on this device.',
+        '可用银行账单、工资单和券商报告对照原件。文件留在此设备。')}</p>
       <input className="file-choice" type="file" accept=".pdf,application/pdf" aria-label={tr('Choose PDFs for local verification','选择本地核验 PDF')}
         multiple disabled={busy} onChange={event=>void read(event)}/>
       {busy&&<p role="status">{tr('Reading PDFs on this device…','正在此设备读取 PDF…')}</p>}
@@ -52,6 +55,18 @@ export function BankPdfCheck({zh,format}:{zh:boolean;format:(value:bigint,curren
         return <div className="form" key={index}>
           <strong dir="auto">{name}</strong>
           {problem&&<p className="message error">{problem}</p>}
+          {document?.payroll&&<div className="form">
+            <p>{document.payroll.institution} · {document.payroll.slip.paidOn.date}</p>
+            <p>{tr('Gross pay','税前金额')} · {format(BigInt(document.payroll.slip.gross),document.payroll.slip.currency)}</p>
+            <p>{tr('Net pay','实发金额')} · {format(BigInt(document.payroll.slip.net),document.payroll.slip.currency)}</p>
+            <p>{tr('Extracted payroll items','提取工资明细')} · {document.payroll.slip.lines.length}</p>
+          </div>}
+          {document?.brokerage&&<div className="form">
+            <p>{document.brokerage.broker} · {document.brokerage.from} → {document.brokerage.to}</p>
+            <p>{tr('Extracted trades','提取成交')} · {document.brokerage.fills.length}</p>
+            <p>{tr('Reported positions','报告持仓')} · {document.brokerage.positions.length}</p>
+          </div>}
+          {document?.wealth&&<p>OCBC · {document.wealth.asOf} · {document.wealth.positions.length} {tr('reported balances','项报告余额')}</p>}
           {document?.report&&currency&&<>
             <p>{document.report.institution} · {document.report.from} → {document.report.to}</p>
             <p>{tr('Extracted rows','提取流水')} · {count}</p>

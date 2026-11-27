@@ -1,5 +1,6 @@
 import {z} from 'zod';
 import {append,bookSchema,emptyBook} from '../finance/journal.ts';
+import {cleanStatement} from '../finance/history.ts';
 import {emptyEvidence,evidenceSchema,validateEvidence} from '../finance/evidence.ts';
 import {base64,decode,sha256} from '../server/crypto.ts';
 import {maxUnifiedFileBytes,supportedFile} from '../server/archive.ts';
@@ -44,6 +45,7 @@ export async function readPacket(raw:unknown) {
     new Set(data.book.events.map(event=>event.id)).size!==data.book.events.length) throw new Error('local_backup_data');
   append(emptyBook(),data.book.accounts,data.book.events);
   validateEvidence(data.evidence,data.book);
+  if(data.evidence.documents.some(doc=>doc.extraction==='ocr'&&!cleanStatement(doc))) throw new Error('local_backup_data');
   const seen=new Set<string>(),documents=new Set(data.evidence.documents.map(doc=>doc.id));
   const originals=[];
   for(const {bytes:encoded,...record} of data.files) {

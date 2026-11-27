@@ -170,3 +170,36 @@ test('review links a bank row to one manual posting and its payslip, and keeps a
     assert.equal((await proof()).evidence.links.length,0);
   } finally {await db.delete();}
 });
+
+test('OCR uses the bank balance gate and requires a printed-count and balance review before posting',async()=>{
+  const db=new LocalDatabase('aurum-ocr-'+crypto.randomUUID());
+  try {
+    const vault=await LocalVault.open(db,sql,migrations,phrase,true);
+    const {pdfLines}=await import('../src/finance/documents/pdf-text.ts');
+    const lines=(await pdfLines(Uint8Array.from(readFileSync('tests/fixtures/bank-layout/ocbc-2026-10.pdf')).buffer))
+      .map(line=>({...line,cells:line.cells.map(cell=>({...cell,confidence:98}))}));
+    const image=new File([readFileSync('tests/fixtures/round4/receipt.png')],'ocr-scan.png');
+    const intake=await prepareEvidenceFile(image,at,undefined,new Set(),async()=>({text:'Synthetic regression',pages:1,lines}));
+    const draft=intake.document!;
+    assert.equal(draft.extraction,'ocr');
+    assert.equal(draft.report?.opening,'1750');
+    assert.equal(draft.report?.closing,'3000');
+    const said={count:1,opening:'1750',closing:'3000'};
+    await send(vault,'/commands',{accounts:[account],events:[]},0);
+    const input={document:draft,batch:'scan',mime:'image/png',bytes:base64(new Uint8Array(intake.bytes)),account:account.id};
+    assert.equal((await send(vault,'/evidence/stage',input,1)).status,422);
+    assert.equal((await send(vault,'/evidence/stage',{...input,scanReview:{...said,count:2}},1)).status,422);
+    const wrong=structuredClone(draft);
+    wrong.rows![0].observedBalance='3001';
+    assert.equal((await send(vault,'/evidence/stage',{...input,document:wrong,scanReview:said},1)).status,422);
+    const accepted=await send(vault,'/evidence/stage',{...input,scanReview:said},1);
+    assert.equal(accepted.status,200,await accepted.text());
+    const postedResult=await send(vault,'/evidence/action',{action:'confirm',id:'scan'},2);
+    assert.equal(postedResult.status,200,await postedResult.text());
+    const backup=await vault.exportPacket();
+    assert.equal(backup.book.events.length,1);
+    assert.equal(backup.evidence.links.length,1);
+    assert.equal(backup.evidence.documents[0].scanReview?.count,1);
+    assert.ok(backup.files.some(file=>file.id===draft.id));
+  } finally {await db.delete();}
+});

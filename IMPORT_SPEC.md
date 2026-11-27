@@ -44,3 +44,7 @@ Parsing remains client-side through the same bounded adapters and is confirmed t
 按发行机构标记、表头语义和列位置识别存款流水表。源文件指纹用于找到同一份原件，结构化数据另有确认指纹。新证据与已有流水逐笔核对。按版本公开真实版式、提取和对账分母。 [验证记录](docs/BANK-PDF-VALIDATION.md)
 
 当前浏览器通过同源资源运行 PDF.js 和 Tesseract.js。在选择 PDF、CSV 或图片时，本地生成预览。图片和扫描 PDF 的英文识别文字仅在预览中显示。用户确认后，私人工作区仍使用既有 Worker 权限、账本版本校验和加密原件库。静态构建可独立托管演示和本机核验入口。普通凭证文件上限 4 MiB，图像 PDF 的本机 OCR 上限四页。 [开发状态与边界](docs/IMPORT-PROGRESS.md)
+
+## 扫描件核验
+
+Tesseract 的词框在设备内转换为银行解析器的行列坐标。可入账候选需要可信数字、原件币种、日期与方向、完整的每笔原件余额及期初期末对账。独立输入的原件流水笔数和期初、期末余额必须一致，核对记录随原件保存。识别不足的扫描保留文字参考和原件。OCR 不创建独立账本。

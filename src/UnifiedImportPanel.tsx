@@ -3,7 +3,7 @@ import {CheckCircle2,FileText,Upload} from 'lucide-react';
 import {useEffect,useRef,useState,type ChangeEvent} from 'react';
 import {BankPdfCheck} from './BankPdfCheck.tsx';
 import {momentInstant,type JournalAccount} from './finance/journal.ts';
-import type {Currency} from './core.ts';
+import {parseAmount,type Currency} from './core.ts';
 import {bankSource,EvidenceReadError,prepareEvidenceFile,rowLocator,type BankRow,type Evidence,type EvidenceDocument,type ScanPreview} from './finance/evidence.ts';
 import {scanInBrowser} from './evidence-scans.ts';
 import type {Exception} from './finance/reconciliation.ts';
@@ -30,6 +30,7 @@ export function UnifiedImportPanel({revision,refresh,zh,format,chart,newAccount,
   const [context,setContext]=useState<ReviewView|null>(null);
   const [exchange,setExchange]=useState<SelectedExchange>();
   const [drafts,setDrafts]=useState<Draft[]>([]);
+  const [scanChecks,setScanChecks]=useState<Record<string,{count:string;opening:string;closing:string}>>({});
   const [assigned,setAssigned]=useState<Record<string,string>>({});
   const [remember,setRemember]=useState<Record<string,boolean>>({});
   const [failed,setFailed]=useState('');
@@ -106,6 +107,14 @@ export function UnifiedImportPanel({revision,refresh,zh,format,chart,newAccount,
   const candidates=(doc:EvidenceDocument)=>chart.filter(item=>item.role==='asset'&&!item.componentOf&&!item.profile?.archived&&
     !!doc.rows?.length&&doc.rows.every(row=>row.currency===item.currency));
   const single=(doc:EvidenceDocument)=>!!doc.rows?.length&&new Set(doc.rows.map(row=>row.account)).size===1;
+  function checkedScan(draft:Draft) {
+    const fields=scanChecks[draft.id];
+    if(!fields||!draft.doc.report||!/^[1-9][0-9]{0,3}$/.test(fields.count)) return undefined;
+    try {
+      const values={count:Number(fields.count),opening:String(parseAmount(fields.opening)),closing:String(parseAmount(fields.closing))};
+      if(values.count===draft.doc.rows?.length&&values.opening===draft.doc.report.opening&&values.closing===draft.doc.report.closing) return values;
+    } catch { /* Incomplete numeric inputs remain pending. */ }
+  }
   const previousRows=context?.evidence.documents.flatMap(doc=>doc.rows??[])??[];
   const decisions=context?.evidence.decisions??[];
   const undoneDecisions=new Set(decisions.flatMap(item=>item.reverses?[item.reverses]:[]));
@@ -219,10 +228,12 @@ export function UnifiedImportPanel({revision,refresh,zh,format,chart,newAccount,
           if(!prior) {
             const account=single(draft.doc)?selection(draft):undefined;
             if(single(draft.doc)&&!account&&!knownSource(draft)) throw new LedgerHttpError(422,'statement_account_mismatch');
+            const scanReview=checkedScan(draft);
+            if(draft.doc.extraction&&!scanReview) throw new LedgerHttpError(422,'scan_review_required');
             setMessage(tr('Encrypting and uploading…','正在加密上传…')+' '+draft.doc.name);
             try {
               const result=await unifiedWrite('evidence/stage',nextRevision,{batch:draft.id,mime:draft.mime,account:account||undefined,
-                document:draft.doc,bytes:encode(draft.bytes)});
+                document:draft.doc,scanReview,bytes:encode(draft.bytes)});
               nextRevision=result.revision;
               if(result.attached||knownSource(draft)) {stored++;done.add(draft.id);continue;}
             } catch(error) {
@@ -310,6 +321,22 @@ export function UnifiedImportPanel({revision,refresh,zh,format,chart,newAccount,
           tr('Images must be within 25 megapixels and scanned PDFs within four pages.','图片最多 2500 万像素，扫描 PDF 最多四页。'):
           draft.scan.code==='ocr_timeout'?tr('Image recognition timed out.','图片文字识别超时。'):
             tr('Image recognition could not start on this device. The original can still be saved.','此设备暂无法识别图片文字，仍可保留原件。')}</p>}
+        {draft.doc.extraction==='ocr'&&<>
+          <p>{tr('Compare every extracted row against the original. Enter the printed transaction count and balances to confirm.',
+            '请逐笔对照原件，再输入实际流水笔数和账单期初、期末余额。')}</p>
+          {([
+            ['count',tr('Printed transaction count','原件流水笔数')],
+            ['opening',tr('Printed opening balance','原件期初余额')],
+            ['closing',tr('Printed closing balance','原件期末余额')]
+          ] as const).map(([field,label])=><label key={field}>{label}
+            <input inputMode={field==='count'?'numeric':'decimal'} required value={scanChecks[draft.id]?.[field]??''}
+              onChange={event=>setScanChecks({...scanChecks,[draft.id]:{...(scanChecks[draft.id]??{count:'',opening:'',closing:''}),[field]:event.target.value}})}/>
+          </label>)}
+          {checkedScan(draft)&&<p className="verified-note">{tr('Printed count and balances match.','流水笔数和余额一致。')}</p>}
+          <button className="secondary compact" type="button" onClick={()=>setDrafts(drafts.map(item=>item.id===draft.id?
+            {...item,doc:{id:draft.doc.id,name:draft.doc.name,importedAt:draft.doc.importedAt,format:draft.doc.format,
+              status:'unsupported',parser:'none'}}:item))}>{tr('Keep original only','仅保留原件')}</button>
+        </>}
         {rows(draft.doc,3)}
         {(draft.doc.rows?.length??0)>3&&<details className="unified-evidence-row">
           <summary>{tr('Show more transactions','查看更多流水')}</summary>
@@ -317,7 +344,7 @@ export function UnifiedImportPanel({revision,refresh,zh,format,chart,newAccount,
           {(draft.doc.rows?.length??0)>103&&<p className="muted">{tr('Showing the first 103 transactions.','预览显示前 103 笔流水。')}</p>}
         </details>}
       </div>)}
-      <button className="primary" onClick={confirmDrafts} disabled={busy||drafts.some(draft=>single(draft.doc)&&!knownSource(draft)&&!selection(draft)&&
+      <button className="primary" onClick={confirmDrafts} disabled={busy||drafts.some(draft=>draft.doc.extraction&&!checkedScan(draft))||drafts.some(draft=>single(draft.doc)&&!knownSource(draft)&&!selection(draft)&&
         !context?.evidence.batches.some(batch=>batch.id===draft.id))}>{drafts.every(draft=>draft.doc.status==='unsupported')?
           tr('Save originals','保存原件'):tr('Confirm import','确认导入')}</button>
     </div>}

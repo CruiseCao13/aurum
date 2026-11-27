@@ -16,3 +16,13 @@ export async function extractPdf(bytes:ArrayBuffer,workerUrl?:string,ready?:()=>
   }
   return null;
 }
+
+export async function extractScan(lines:import('./pdf-text.ts').TextLine[]) {
+  if(!lines.length||lines.some(line=>line.cells.some(cell=>/\d/.test(cell.text)&&(cell.confidence??0)<70))) return null;
+  try {
+    const extracted=await protectBankAccount(geometryBankStatement(lines));
+    if(!extracted.rows?.length||!extracted.report||extracted.statementCheck?.discrepancy!=='0'||
+       extracted.statementCheck.mismatch.length||extracted.rows.some(row=>row.observedBalance===undefined)) return null;
+    return extracted;
+  } catch {return null;}
+}

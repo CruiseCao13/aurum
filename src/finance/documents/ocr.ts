@@ -3,7 +3,10 @@ import workerAsset from 'tesseract.js/dist/worker.min.js?url';
 import coreAsset from 'tesseract.js-core/tesseract-core-lstm.wasm.js?url';
 import englishModel from '@tesseract.js-data/eng/4.0.0_best_int/eng.traineddata.gz?url';
 
-export type ScanSummary={text:string;pages:number};
+import {ocrLines} from './ocr-layout.ts';
+import type {TextLine} from './pdf-text.ts';
+
+export type ScanSummary={text:string;pages:number;lines:TextLine[]};
 const maxPixels=25_000_000;
 const outputLimit=5000;
 
@@ -27,17 +30,19 @@ export async function recognizePages(pages:AsyncIterable<HTMLCanvasElement>):Pro
     timer=setTimeout(()=>reject(new Error('ocr_timeout')),40_000);
   });
   let worker:Worker|undefined;
-  const results:string[]=[];
+  const results:string[]=[],lines:TextLine[]=[];
   try {
     worker=await Promise.race([initialization,fault,timeLimit]);
     await Promise.race([worker.setParameters({tessedit_pageseg_mode:PSM.AUTO}),fault,timeLimit]);
     for await(const page of pages) {
       try {
-        const result=await Promise.race([worker.recognize(page),fault,timeLimit]);
+        const result=await Promise.race([worker.recognize(page,{},{text:true,blocks:true}),fault,timeLimit]);
         results.push(result.data.text.trim());
+        lines.push(...ocrLines(result.data.blocks?.flatMap(block=>block.paragraphs.flatMap(paragraph=>
+          paragraph.lines.flatMap(line=>line.words)))??[],results.length,page.width));
       } finally {page.width=page.height=0;}
     }
-    return {text:results.join('\n\n').slice(0,outputLimit),pages:results.length};
+    return {text:results.join('\n\n').slice(0,outputLimit),pages:results.length,lines};
   } finally {
     clearTimeout(timer);
     if(worker) await worker.terminate();

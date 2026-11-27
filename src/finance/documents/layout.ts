@@ -55,6 +55,12 @@ export function columns(line:TextLine,header:readonly string[]) {
   return line.cells.map(item => item.x-3);
 }
 
+export function namedColumns(line:TextLine,header:ReadonlyArray<readonly string[]>) {
+  if(line.cells.length!==header.length||line.cells.some((cell,index)=>
+    !header[index].includes(cell.text.toLowerCase().normalize('NFKC').trim().replace(/\s+/g,' ')))) return null;
+  return line.cells.map(cell=>cell.x-3);
+}
+
 export function cellsFor(line:TextLine,edges:number[]) {
   const result = Array<string>(edges.length).fill('');
   for (const cell of line.cells) {

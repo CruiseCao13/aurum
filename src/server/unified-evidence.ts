@@ -5,7 +5,7 @@ import type {FileRecord} from './repository.ts';
 import {type OriginalFiles,maxUnifiedFileBytes,supportedFile} from './archive.ts';
 import {decode,sha256} from './crypto.ts';
 import {HttpError} from './state.ts';
-import {bankRows,documentSchema,geometryBankParser,emptyEvidence,evidenceSchema,rowLocator,stageBatch,validateEvidence,type Evidence} from '../finance/evidence.ts';
+import {bankRows,documentSchema,geometryBankParser,emptyEvidence,evidenceSchema,rowLocator,scanReviewSchema,stageBatch,validateEvidence,type Evidence,type EvidenceDocument} from '../finance/evidence.ts';
 import {confirmBatch,decide,exceptions,resolveOverlap,undoBatch,undoDecision} from '../finance/reconciliation.ts';
 import {disableRule,rememberRule} from '../finance/review.ts';
 import {bankOverlap} from '../finance/bank-overlap.ts';
@@ -25,7 +25,7 @@ export const originalRecord=z.strictObject({
 });
 export const legacySchema=stateSchema.omit({journal:true,evidence:true});
 export const stageSchema=z.strictObject({document:documentSchema,batch:z.string().min(1).max(100),
-  mime,account:z.string().min(1).max(100).optional(),bytes:z.string().max(Math.ceil(maxUnifiedFileBytes/3)*4)});
+  mime,account:z.string().min(1).max(100).optional(),scanReview:scanReviewSchema.optional(),bytes:z.string().max(Math.ceil(maxUnifiedFileBytes/3)*4)});
 const actionSchema=z.discriminatedUnion('action',[
   z.strictObject({action:z.enum(['confirm','reverse','anchor','undo','delete','disable-rule']),id}),
   z.strictObject({action:z.enum(['match-overlap','keep-overlap']),id,target:id.optional()}),
@@ -111,10 +111,13 @@ export class UnifiedEvidence {
     if(prior) return prior;
     const input=stageSchema.safeParse(raw);
     if(!input.success) throw new HttpError(422,'invalid_evidence');
-    const {batch,mime,account}=input.data;
+    const {batch,mime,account,scanReview}=input.data;
     const draft=input.data.document;
-    if(draft.exchange||draft.rows?.some(row=>row.review||row.category||
+    if(draft.exchange||draft.scanReview||draft.rows?.some(row=>row.review||row.category||
       draft.parser!==geometryBankParser&&(row.observedBalance!==undefined||row.referenceKind))) throw new HttpError(422,'invalid_evidence');
+    if(draft.extraction==='ocr'&&(!scanReview||!['application/pdf','image/png','image/jpeg'].includes(mime)||
+      scanReview.count!==draft.rows?.length||scanReview.opening!==draft.report?.opening||scanReview.closing!==draft.report?.closing||
+      !draft.rows||draft.rows.some(row=>row.observedBalance===undefined)||!cleanStatement(draft))) throw new HttpError(422,'scan_review_required');
     let bytes:Uint8Array<ArrayBuffer>;
     try {bytes=decode(input.data.bytes);} catch {throw new HttpError(422,'invalid_original');}
     if(!supportedFile(bytes,mime,maxUnifiedFileBytes)||await sha256(bytes)!==draft.id) throw new HttpError(422,'invalid_original');
@@ -131,7 +134,7 @@ export class UnifiedEvidence {
       return {...await this.ledger.commit(move,{},undefined,{writes:[this.fileWrite(record,move.revision+1)]}),attached:true};
     }
     const at=new Date().toISOString();
-    let document={...draft,importedAt:at};
+    let document:EvidenceDocument={...draft,importedAt:at,scanReview:draft.extraction&&scanReview?{...scanReview,at}:undefined};
     try {
       if(mime==='text/csv') {
         // The authoritative rows for normalized CSV come from the original bytes.
@@ -140,7 +143,7 @@ export class UnifiedEvidence {
         const reparsed=await stageBatch(emptyEvidence(),[new File([bytes],'evidence.json')],batch,at,()=>{});
         if(!reparsed.documents.length||reparsed.documents[0].id!==draft.id) throw new Error('invalid_evidence');
         document={...reparsed.documents[0],name:draft.name};
-      } else if(mime.startsWith('image/')) {
+      } else if(mime.startsWith('image/')&&draft.extraction!=='ocr') {
         document={id:draft.id,name:draft.name,importedAt:at,format:'image',status:'unsupported',parser:'none'};
       }
     } catch {throw new HttpError(422,'invalid_evidence');}
@@ -216,11 +219,11 @@ export class UnifiedEvidence {
         result=decide(book,evidence,item.id,item.choice,decisionId,at,item.counter,false);
         if(item.remember) result=rememberRule(result.book,result.evidence,decisionId,'rule/'+crypto.randomUUID(),at);
       }
+      else if(item.action==='match-overlap'||item.action==='keep-overlap') result=resolveOverlap(
+        book,evidence,item.id,item.action==='match-overlap'?'match':'keep','review/'+crypto.randomUUID(),at,item.target);
       else if(item.action==='confirm') result=confirmBatch(book,evidence,item.id,at,false);
       else if(item.action==='anchor') result=acceptAnchor(book,evidence,item.id,at);
       else if(item.action==='disable-rule') result=disableRule(book,evidence,item.id,at);
-      else if(item.action==='match-overlap'||item.action==='keep-overlap') result=resolveOverlap(
-        book,evidence,item.id,item.action==='match-overlap'?'match':'keep','review/'+crypto.randomUUID(),at,item.target);
       else if(item.action==='delete'&&batch?.status==='pending') result={book,evidence:{...evidence,
         batches:evidence.batches.map(entry=>entry.id===item.id?{...entry,status:'reversed',reversedAt:at}:entry)}};
       else if(item.action==='reverse'||item.action==='delete') result=undoBatch(book,evidence,item.id,at,false);

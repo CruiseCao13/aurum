@@ -34,11 +34,13 @@ const imageExtract=z.strictObject({format:z.literal('aurum-image-observation-v1'
   observations:z.array(observation).length(1)});
 export type Observation = z.infer<typeof observation>;
 const fileName = z.string().min(1).max(200);
+export const scanReviewSchema=z.strictObject({count:z.number().int().positive().max(1000),opening:minor,closing:minor});
 export const documentSchema = z.strictObject({
   id:hash, name:fileName, importedAt:timestamp,
   format:z.enum(['csv','payroll','balance','pdf','image','image-note','unsupported','exchange']),
   brokerage:brokerageSchema.optional(),exchange:exchangeDocument.optional(),
-  parser:identifier, status:z.enum(['parsed','unsupported']),
+  parser:identifier, status:z.enum(['parsed','unsupported']), extraction:z.literal('ocr').optional(),
+  scanReview:scanReviewSchema.extend({at:timestamp}).optional(),
   wealth:z.strictObject({asOf:date,positions:z.array(z.strictObject({
     account:identifier,product:identifier,currency:accountCurrency,balance:minor,locator:identifier})).min(1).max(250)}).optional(),
   statementCheck:z.strictObject({discrepancy:minor,mismatch:z.array(identifier)}).optional(),
@@ -193,6 +195,11 @@ export async function prepareEvidenceFile(file:EvidenceFile,at:string,step:(step
         throw new Error('invalidEvidence');
       } else document = {...base,format:'unsupported',parser:'none',status:'unsupported'};
     }
+    if(scan?.status==='read'&&document.status==='unsupported') {
+      const {extractScan}=await import('./documents/index.ts');
+      const parsed=await extractScan(scan.summary.lines);
+      if(parsed) document={...document,...parsed,extraction:'ocr',status:'parsed'};
+    }
     return {bytes,digest,document:documentSchema.parse(document),scan};
   } catch(error) {
     throw error instanceof EvidenceReadError?error:new EvidenceReadError('file_layout_invalid');
@@ -207,10 +214,13 @@ export async function stageBatch(previous:Evidence,files:EvidenceFile[],id:strin
     try {
       const prepared=await prepareEvidenceFile(file,at,undefined,known,ocr);
       if(prepared.document) {
-        documents.push(prepared.document);
+        const result=prepared.document;
+        documents.push(result.extraction==='ocr'?{id:result.id,name:result.name,importedAt:result.importedAt,format:result.format,
+          parser:'none',status:'unsupported'}:result);
         known.add(prepared.digest);
       }
-      progress({name:file.name,state:prepared.document?.status??'duplicate',document:prepared.digest,scan:prepared.scan});
+      progress({name:file.name,state:prepared.document?.extraction==='ocr'?'unsupported':prepared.document?.status??'duplicate',
+        document:prepared.digest,scan:prepared.scan});
     } catch {progress({name:file.name,state:'failed'});}
   }
   if (!documents.length) return previous;
@@ -242,8 +252,12 @@ export function validateEvidence(raw:unknown,book:Book): Evidence {
       document.format === 'payroll' ? Boolean(document.payroll) :
       document.format === 'balance' ? Boolean(document.report) :
       document.format === 'exchange' ? Boolean(document.exchange) :
+      document.format === 'image' && document.extraction==='ocr'?Boolean(document.report&&document.rows):
       document.format === 'image-note' && Boolean(document.imageExtract);
-    if ((document.statementCheck && (!['dbs-posb-text-v1','sg-bank-columns-v2','aurum-exchange-draft-0.1'].includes(document.parser) || !document.report || !document.rows)) ||
+    if ((document.extraction&&(!['image','pdf'].includes(document.format)||document.parser!==geometryBankParser||!document.report||
+      !document.rows?.length||!document.scanReview||document.scanReview.count!==document.rows.length||
+      document.scanReview.opening!==document.report.opening||document.scanReview.closing!==document.report.closing||
+      document.rows.some(row=>row.observedBalance===undefined))) || (!document.extraction&&document.scanReview) || (document.statementCheck && (!['dbs-posb-text-v1','sg-bank-columns-v2','aurum-exchange-draft-0.1'].includes(document.parser) || !document.report || !document.rows)) ||
       (['dbs-posb-text-v1','sg-bank-columns-v2'].includes(document.parser) && (!document.statementCheck || !document.rows)) ||
       (document.status === 'parsed') !== matched) throw new Error('invalidEvidence');
   }
@@ -258,9 +272,15 @@ export function validateEvidence(raw:unknown,book:Book): Evidence {
           events.get(link.event)?.postings.some(line => line.account === 'account/'+(sourceAccounts.get(bankSource(item))??item.account) && line.units === item.amount)))));
     if (!valid || !events.has(link.event)) throw new Error('invalidEvidence');
   }
+  const rowsByLocator=new Map(data.documents.flatMap(doc=>doc.rows?.map((row,index)=>[doc.id+'/'+rowLocator(row,index),row] as const)??[]));
   for (const decision of data.decisions) {
     if (decisionIds.has(decision.id) || (decision.event && !events.has(decision.event)) ||
       (decision.reverses && !decisionIds.has(decision.reverses))) throw new Error('invalidEvidence');
+    if(decision.action==='match'||decision.action==='keep') {
+      const row=rowsByLocator.get(decision.item),event=decision.event?events.get(decision.event):undefined;
+      if(!row||!event||event.posted!==row.posted||!event.postings.some(line=>line.account==='account/'+row.account&&line.units===row.amount)||
+         !event.sourceKeys[0]?.startsWith(decision.action==='match'?'manual/':'review/')) throw new Error('invalidEvidence');
+    }
     decisionIds.add(decision.id);
   }
   const rules=data.rules ?? [];
@@ -268,15 +288,9 @@ export function validateEvidence(raw:unknown,book:Book): Evidence {
     const decision=data.decisions.find(decision => decision.id === item.decision);
     return !decision || decision.action !== item.action || !decision.event || events.get(decision.event)?.kind !== 'classify' ||
       !data.documents.some(doc => doc.rows?.some(row => bankSource(row) === decision.item &&
-  const rowsByLocator=new Map(data.documents.flatMap(doc=>doc.rows?.map((row,index)=>[doc.id+'/'+rowLocator(row,index),row] as const)??[]));
         row.institution === item.institution && row.account === item.account && row.currency === item.currency &&
         ruleDescription(row.description) === item.description && (BigInt(row.amount) < 0n) === (item.action === 'expense')));
   })) throw new Error('invalidEvidence');
-    if(decision.action==='match'||decision.action==='keep') {
-      const row=rowsByLocator.get(decision.item),event=decision.event?events.get(decision.event):undefined;
-      if(!row||!event||event.posted!==row.posted||!event.postings.some(line=>line.account==='account/'+row.account&&line.units===row.amount)||
-         !event.sourceKeys[0]?.startsWith(decision.action==='match'?'manual/':'review/')) throw new Error('invalidEvidence');
-    }
   return data;
 }
 

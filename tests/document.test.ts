@@ -77,3 +77,16 @@ test('OCR alone, wrong amount and wrong image SHA never create a posting or fals
   const evidence=await stageBatch(emptyEvidence(),[file('receipt.png'),file('receipt-ocr.json')],'only-ocr',at,() => {});
   assert.deepEqual(confirmBatch(book,evidence,'only-ocr',at).book,book);
 });
+
+test('OCR reconstructs neighboring words and keeps financial columns separate',async()=>{
+  const {ocrLines}=await import('../src/finance/documents/ocr-layout.ts');
+  const word=(text:string,x0:number,x1:number,y0:number,confidence=96)=>({text,confidence,bbox:{x0,x1,y0,y1:y0+10}});
+  const lines=ocrLines([
+    word('100.00',460,495,55),word('Opening',70,105,54),word('Balance',108,143,55,91),
+    word('Description',75,122,32),word('Deposit',350,385,31),word('Date',15,42,32),word('Balance',470,502,31)
+  ],2,612);
+  assert.deepEqual(lines.map(line=>[line.page,line.cells.map(cell=>[cell.text,cell.confidence])]),[
+    [2,[['Date',96],['Description',96],['Deposit',96],['Balance',96]]],
+    [2,[['Opening Balance',91],['100.00',96]]]
+  ]);
+});

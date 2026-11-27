@@ -1,7 +1,7 @@
 import {currencies,type Currency} from '../../core.ts';
 import {payroll,payrollTotals} from '../payroll.ts';
 import type {ExtractedDocument} from './bank.ts';
-import {amount,calendar,cellsFor,columns,field,lineText} from './layout.ts';
+import {amount,calendar,cellsFor,columns,field,lineText,namedColumns} from './layout.ts';
 import {UnsupportedLayout,type TextLine} from './pdf-text.ts';
 
 function matchingField(lines:TextLine[],labels:string[]) {
@@ -47,7 +47,8 @@ export function smrtPayslip(lines:TextLine[]):ExtractedDocument {
   const payLines = [];
   let edges:number[] | null = null;
   for (const line of lines) {
-    const found = columns(line,['Description','Work Month','Hours','Multiplier','Rate','Amount']);
+    const found=namedColumns(line,[['description','pay item','earnings description'],['work month','work period'],
+      ['hours','hours worked'],['multiplier','rate factor'],['rate','unit rate'],['amount','paid amount']]);
     if (found) {edges=found;continue;}
     if (/^(?:Gross Pay:|Gross Earnings:|Deductions:|Net Pay:|Net Salary:|Page \d+)/.test(lineText(line))) {edges=null;continue;}
     if (!edges) continue;

@@ -1,6 +1,6 @@
 import {getDocument,GlobalWorkerOptions,PDFWorker} from 'pdfjs-dist/legacy/build/pdf.mjs';
 
-export type Cell = {x:number;text:string};
+export type Cell = {x:number;text:string;confidence?:number};
 export type TextLine = {page:number;y:number;cells:Cell[]};
 export class UnsupportedLayout extends Error {}
 
