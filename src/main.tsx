@@ -2,7 +2,7 @@ import {useEffect, useRef, useState, type FormEvent, type ReactNode} from 'react
 import {createRoot} from 'react-dom/client';
 import {ArrowDownLeft, ArrowRight, ArrowUpRight, Building2, ChartNoAxesCombined, ChevronRight, CirclePlus, Coins, Eye, EyeOff, Layers3, Landmark, Search, Settings2, Wallet, X} from 'lucide-react';
 import {asOf, asDecimal, balance, convert, currencies, duplicate, fixtureFx, kinds, parseAmount, singaporeDate, transfer, valuation, type Account, type Currency, type Entry, type Kind} from './core.ts';
-import {accountNames, holdings} from './fixtures.ts';
+import {accountNames, holdings, indexFixtures} from './fixtures.ts';
 import {copy, type Key} from './labels.ts';
 import {initial, load, save, type State} from './store.ts';
 import {Trend, type Range} from './Trend.tsx';
@@ -12,6 +12,7 @@ import './style.css';
 const destinations = {overview:Layers3, assets:Wallet, capture:CirclePlus, markets:ChartNoAxesCombined, settings:Settings2};
 type Page = keyof typeof destinations;
 const kindIcons = {bank:Landmark, cash:Wallet, investment:ChartNoAxesCombined, receivable:ArrowDownLeft, liability:ArrowUpRight};
+const quickTypes = ['income','expense','transfer'] as const;
 const palette = ['var(--accent)', 'var(--good)', 'var(--blue)', 'var(--plum)', 'var(--bad)'];
 function locationPage(): Page {
   const hash = location.hash.slice(1);
@@ -105,7 +106,12 @@ function App() {
     document.documentElement.dataset.theme = prefs.theme;
   },[lang,prefs.theme]);
   useEffect(() => {
-    const onHash = () => {setPage(locationPage()); setError(boot.failed ? 'unreadable' : null); setNotice(null);};
+    const onHash = () => {
+      setPage(locationPage());
+      setError(boot.failed ? 'unreadable' : null);
+      setNotice(null);
+      window.scrollTo(0,0);
+    };
     const connectivity = () => setOnline(navigator.onLine);
     window.addEventListener('hashchange',onHash);
     window.addEventListener('online',connectivity);
@@ -217,6 +223,8 @@ function App() {
     link.href = href;link.download = 'aurum-demo-v1.json';link.click();
     setTimeout(() => URL.revokeObjectURL(href),1000);
   }
+  const version = t('version')+' '+__APP_VERSION__;
+  const chooseDraft = (type: string) => {setDraftType(type);setError(null);};
   const trend = {t,total,endDate:reportingDate,currency:prefs.currency,locale,hidden:prefs.privacy,format:money,range,setRange};
   const errorBox = error && <p className="message error" role="alert">{t(error)}</p>;
   const entryLabel = (entry: Entry) => entry.source === 'fixture' && ['salary','rent','living'].includes(entry.id) ? t(entry.id as Key) :
@@ -237,7 +245,7 @@ function App() {
       <a className="brand" href="#overview"><BrandIcon/><span className="wordmark">Aurum</span></a>
       <nav aria-label={t('demo')}>{Object.entries(destinations).map(([key,Icon]) =>
         <a href={'#'+key} key={key} aria-current={page === key ? 'page' : undefined}><Icon size={20}/><span>{t(key as Page)}</span></a>)}</nav>
-      <div className="sidebar-foot"><span className="demo-badge"><span/>{t('demo')}</span><small>{t('version')}</small></div>
+      <div className="sidebar-foot"><span className="demo-badge"><span/>{t('demo')}</span><small>{version}</small></div>
     </aside>
     <main className="workspace" id="workspace">
       <header className="top"><a href="#overview" className="top-brand"><BrandIcon/><span className="wordmark">Aurum</span></a><span className="demo-badge"><span/>{t('demoOnly')}</span>
@@ -296,11 +304,12 @@ function App() {
         </>}
         {page === 'capture' && <div className="columns capture-columns">
           {section('manual',<form onSubmit={review} className="form">
-            <p className="muted">{t('captureIntro')}</p>
-            <label>{t('draftType')}<select aria-label={t('draftType')} value={draftType} onChange={event => {setDraftType(event.target.value);setError(null);}}>
+            <div className="quick-choices" role="group" aria-label={t('quick')}>{quickTypes.map(type =>
+              <button key={type} type="button" className="choice" aria-pressed={draftType === type} onClick={() => chooseDraft(type)}>{t(type)}</button>)}</div>
+            <label>{t('draftType')}<select aria-label={t('draftType')} value={draftType} onChange={event => chooseDraft(event.target.value)}>
               {(['income','expense','transfer','adjustment','repayment'] as const).map(type => <option key={type} value={type}>{t(type === 'adjustment' ? 'adjustments' : type)}</option>)}
             </select></label>
-            <label>{t('account')}<select aria-label={t('account')} key={draftType} name="account" required defaultValue=""><option value="" disabled>{t('account')}</option>{optAccounts(eligible)}</select></label>
+            <label>{t('account')}<select aria-label={t('account')} key={draftType} name="account" required defaultValue={eligible[0]?.id ?? ''}><option value="" disabled>{t('account')}</option>{optAccounts(eligible)}</select></label>
             {['transfer','repayment'].includes(draftType) && <label>{t('destination')}<select aria-label={t('destination')} name="destination" required>{optAccounts(cash)}</select></label>}
             <div className="form-grid"><label>{t('amount')}<input name="amount" inputMode="decimal" required placeholder="0.00" maxLength={14}/></label><label>{t('date')}<input name="date" type="date" required defaultValue={today} max={today}/></label></div>
             <label>{t('note')}<input name="note" maxLength={120}/></label>
@@ -310,17 +319,25 @@ function App() {
         </div>}
         {page === 'markets' && <>
           <div className="message market-status"><Building2 size={19}/><div><strong>{t('noMarket')}</strong><small>{t('outdated')} · {dateLabel(asOf)}</small></div></div>
+          <div className="assets-summary markets-summary"><div><p className="eyebrow">{t('ownerEquity')}</p><div className="assets-number">{money(groupValue(active.filter(account => account.kind === 'investment')))}</div></div>
+            <dl className="hero-metrics">
+              <div><dt>{t('sampleCash')}</dt><dd>{money(500000n,'USD')}</dd></div>
+              <div><dt>{t('unrealized')}</dt><dd>{money(holdings.reduce((total,item) => total+item.amount-item.cost,0n),'USD')}</dd></div>
+            </dl>
+          </div>
           <div className="columns">
-            {section('brokers',active.filter(account => ['moomoo','tiger'].includes(account.id)).map(account =>
+            {section('brokers',active.filter(account => account.kind === 'investment').map(account =>
               <Row key={account.id} icon={<Building2 size={17}/>} title={account.name}
-                subtitle={t('ownerEquity')+' · '+t('brokerCash')+' '+money(account.id === 'moomoo' ? 450000n : 50000n,'USD',true)}
+                subtitle={['moomoo','tiger'].includes(account.id) ? t('sampleCash')+' '+money(account.id === 'moomoo' ? 450000n : 50000n,'USD',true) : account.currency}
                 value={formatAccount(account)}/>))}
-            {section('holdings',holdings.map(item => <Row key={item.symbol} title={item.symbol} subtitle={item.title+' · '+item.venue} value={money(item.amount,'USD',true)}/>))}
+            {section('holdings',holdings.map(item => <Row key={item.symbol} title={item.symbol} subtitle={item.title+' · '+item.venue}
+              value={<>{money(item.amount,'USD',true)}<small>{t('cost')} {money(item.cost,'USD',true)}</small></>}/>))}
           </div>
           <div className="columns market-lower">
             {section('watchlist',holdings.map(item => <Row key={item.symbol} title={item.symbol} subtitle={item.title} value="—"/>))}
-            {section('fixtureRates',currencies.map(currency => <Row key={currency} title={currency} value={prefs.privacy ? '••••' : new Intl.NumberFormat(locale,{maximumFractionDigits:3}).format(Number(fixtureFx[currency])/1e6)+' SGD'}/>))}
+            {section('indexes',indexFixtures.map(item => <Row key={item.symbol} title={item.symbol} value={item.change}/>))}
           </div>
+          <div className="market-lower">{section('fixtureRates',currencies.map(currency => <Row key={currency} title={currency} value={prefs.privacy ? '••••' : new Intl.NumberFormat(locale,{maximumFractionDigits:3}).format(Number(fixtureFx[currency])/1e6)+' SGD'}/>))}</div>
         </>}
         {page === 'settings' && <div className="settings-stack">
           {section('appearance',<>
@@ -331,13 +348,13 @@ function App() {
           {section('local',<><label className="setting-row">{t('privacy')}<input className="switch" type="checkbox" checked={prefs.privacy} onChange={event => preference('privacy',event.target.checked)}/></label><Row title={t('export')} action={exportData}/></>)}
           {section('connections',<Row title="Moomoo / Tiger" subtitle={t('disconnected')}/>)}
           {section('security',<Row title={t('signOut')} action={() => session(false)}/>)}
-          {section('feedback',<form className="form" onSubmit={event => {
+          {section('feedback',<form className="form feedback-form" onSubmit={event => {
             event.preventDefault();
             const form = event.currentTarget;
             const content = String(new FormData(form).get('feedback')).trim();
             if (content && commit({...state,feedback:[...state.feedback,content]})) {form.reset();setNotice('feedbackSaved');}
           }}><label>{t('feedbackHint')}<textarea name="feedback" required maxLength={500} rows={2}/></label><button className="secondary">{t('save')}</button></form>)}
-          <small className="muted">{t('version')}</small>
+          <small className="muted">{version}</small>
         </div>}
       </div>
     </main>

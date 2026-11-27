@@ -28,7 +28,13 @@ export const snapshots: Snapshot[] = values.map((value, i) => {
   };
 });
 export const holdings = [
-  {symbol:'VTI', title:'Vanguard Total Stock Market ETF', venue:'Moomoo', amount:1860000n},
-  {symbol:'VXUS', title:'Vanguard Total International Stock ETF', venue:'Tiger', amount:1108000n},
-  {symbol:'BND', title:'Vanguard Total Bond Market ETF', venue:'Moomoo / Tiger', amount:1042000n}
+  {symbol:'VTI', title:'Vanguard Total Stock Market ETF', venue:'Moomoo', amount:1860000n, cost:1625000n},
+  {symbol:'VXUS', title:'Vanguard Total International Stock ETF', venue:'Tiger', amount:1108000n, cost:1050000n},
+  {symbol:'BND', title:'Vanguard Total Bond Market ETF', venue:'Moomoo / Tiger', amount:1042000n, cost:1075000n}
+];
+
+export const indexFixtures = [
+  {symbol:'S&P 500',title:'US large cap',change:'+0.42%'},
+  {symbol:'MSCI World',title:'Developed markets',change:'+0.27%'},
+  {symbol:'STI',title:'Singapore',change:'−0.15%'}
 ];

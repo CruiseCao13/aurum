@@ -201,3 +201,18 @@ dialog > .message {margin:.65rem}
 @media (prefers-reduced-motion:reduce) {
   .row {transition:none}
 }
+.quick-choices {display:flex;flex-wrap:wrap;gap:.4rem}
+.choice {min-height:44px;padding:.55rem .83rem;border-radius:11px;background:var(--field);font-size:.9rem}
+.choice[aria-pressed=true] {background:var(--accent-soft);color:var(--accent);font-weight:610}
+.setting-row {font-weight:520}
+.setting-row select {border-color:transparent;background:var(--field);font-weight:480}
+.form label input,.form label select,.form label textarea {background:var(--field);border-color:transparent}
+.form label input:hover,.form label select:hover,.form label textarea:hover {border-color:var(--line)}
+.markets-summary {display:grid;grid-template-columns:minmax(0,1fr) minmax(0,.8fr)}
+.markets-summary > div:last-child {text-align:start}
+.markets-summary .hero-metrics {grid-template-columns:repeat(2,minmax(0,1fr))}
+.market-status {font-size:.9rem;background:var(--surface)}
+@media (max-width:720px) {
+  .markets-summary {grid-template-columns:minmax(0,1fr)}
+  .settings-stack {gap:1.1rem}
+}
