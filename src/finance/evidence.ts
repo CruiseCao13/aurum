@@ -14,6 +14,8 @@ const row = z.strictObject({
   institution:identifier, account:identifier, reference:identifier, activity:moment,
   posted:date, value:date.optional(), currency:accountCurrency, amount:minor.refine(value => BigInt(value) !== 0n),
   type:z.enum(['salary','interest','income','expense','transfer','unknown','refund','dividend','fee','tax']),
+  balance:minor.optional(),
+  location:z.strictObject({page:z.number().int().positive().max(24),row:z.number().int().positive().max(250),y:z.number().int()}).optional(),
   description:z.string().max(180), counterparty:identifier.optional(), transferRef:identifier.optional()
 }).refine(item => (['salary','interest','income','refund','dividend'].includes(item.type) ? BigInt(item.amount) > 0n :
   ['expense','fee','tax'].includes(item.type) ? BigInt(item.amount) < 0n : true));
@@ -22,11 +24,19 @@ const reportForm = z.strictObject({
   format:z.literal('aurum-balance-v1'),institution:identifier,account:identifier,currency:accountCurrency,
   from:date,to:date,opening:minor,closing:minor
 }).refine(report => report.from <= report.to);
+const observation = z.strictObject({institution:identifier,account:identifier,reference:identifier,
+  currency:accountCurrency,posted:date,amount:minor,locator:z.literal('I1')});
+export type Observation = z.infer<typeof observation>;
 const fileName = z.string().min(1).max(200);
 const documentSchema = z.strictObject({
   id:hash, name:fileName, importedAt:timestamp,
   format:z.enum(['csv','payroll','balance','pdf','image','unsupported']),
   parser:identifier, status:z.enum(['parsed','unsupported']),
+  wealth:z.strictObject({asOf:date,positions:z.array(z.strictObject({
+    account:identifier,product:identifier,currency:accountCurrency,balance:minor,locator:identifier})).min(1).max(250)}).optional(),
+  statementCheck:z.strictObject({discrepancy:minor,mismatch:z.array(identifier)}).optional(),
+  reportLocator:identifier.optional(),
+  observations:z.array(observation).min(1).max(250).optional(),
   rows:z.array(row).max(250).optional(), payroll:payrollForm.optional(), report:reportForm.optional()
 });
 const location = z.string().min(1).max(80);
@@ -53,7 +63,7 @@ export const emptyEvidence = (): Evidence => ({version:1,documents:[],batches:[]
 export const maxEvidenceFile = 256*1024;
 export const maxBatchFiles = 10;
 export const bankHeader = 'institution,account_id,reference,activity_date,posted_date,value_date,currency,amount,type,description,counterparty,transfer_ref';
-export const bankSource = (item:BankRow) => 'bank/'+JSON.stringify([item.institution,item.account,item.reference]);
+export const bankSource = (item:Pick<BankRow,'institution'|'account'|'reference'>) => 'bank/'+JSON.stringify([item.institution,item.account,item.reference]);
 
 export function bankRows(csv:string): BankRow[] {
   const {data,errors} = Papa.parse<string[]>(csv,{delimiter:',',skipEmptyLines:'greedy'});
@@ -75,6 +85,12 @@ export async function fileDigest(bytes:ArrayBuffer) {
 
 export interface EvidenceFile {name:string;size:number;arrayBuffer():Promise<ArrayBuffer>}
 export type FileResult = {name:string;state:'parsed'|'unsupported'|'duplicate'|'failed';document?:string};
+let workerUrl: string | undefined;
+export function configurePdf(url:string) {workerUrl=url;}
+
+export const rowLocator = (row:BankRow,index:number) => row.location
+  ? `P${row.location.page}:R${row.location.row}` : 'R'+(index+1);
+
 export async function stageBatch(previous:Evidence,files:EvidenceFile[],id:string,at:string,progress:(item:FileResult) => void): Promise<Evidence> {
   if (!files.length || files.length > maxBatchFiles || previous.batches.some(batch => batch.id === id)) throw new Error('invalidEvidence');
   const documents: EvidenceDocument[] = [];
@@ -92,7 +108,13 @@ export async function stageBatch(previous:Evidence,files:EvidenceFile[],id:strin
         const base = {id:digest,name:file.name.slice(0,200),importedAt:at};
         let document:EvidenceDocument;
         if (prefix.startsWith('%PDF-') || /^\.?(png|jpeg|jpg|webp)$/i.test(file.name.split('.').at(-1) ?? '')) {
-          document = {...base,format:prefix.startsWith('%PDF-') ? 'pdf' : 'image',parser:'none',status:'unsupported'};
+          const format = prefix.startsWith('%PDF-') ? 'pdf' : 'image';
+          document = {...base,format,parser:'none',status:'unsupported'};
+          if (format === 'pdf') {
+            const {extractPdf} = await import('./documents/index.ts');
+            const extracted = await extractPdf(bytes,workerUrl);
+            if (extracted) document = {...base,...extracted,format,status:'parsed'};
+          }
         } else {
           const text = new TextDecoder('utf-8',{fatal:true}).decode(bytes);
           if (text.trimStart().startsWith('{')) {
@@ -135,14 +157,18 @@ export function validateEvidence(raw:unknown,book:Book): Evidence {
     throw new Error('invalidEvidence');
   }
   for (const document of data.documents) {
-    const matched = document.rows?.length ? document.format === 'csv' :
-      document.payroll ? document.format === 'payroll' : document.report ? document.format === 'balance' : false;
+    const matched = document.format === 'pdf' ? Boolean(document.report || document.payroll || document.wealth) :
+      document.format === 'csv' ? Boolean(document.rows?.length) :
+      document.format === 'payroll' ? Boolean(document.payroll) :
+      document.format === 'balance' ? Boolean(document.report) :
+      document.format === 'image' && Boolean(document.observations?.length);
     if ((document.status === 'parsed') !== matched) throw new Error('invalidEvidence');
   }
   for (const link of data.links) {
     const doc = documents.get(link.document);
-    const valid = doc?.rows ? /^R[1-9]\d*$/.test(link.locator) && Number(link.locator.slice(1)) <= doc.rows.length :
-      Boolean(doc?.payroll && link.locator === 'P1');
+    const valid = Boolean(doc?.rows?.some((row,index) => rowLocator(row,index) === link.locator) ||
+      (doc?.payroll && link.locator === 'P1') || (doc?.reportLocator && doc.reportLocator === link.locator) ||
+      doc?.observations?.some(item => item.locator === link.locator));
     if (!valid || !events.has(link.event)) throw new Error('invalidEvidence');
   }
   for (const decision of data.decisions) {
@@ -156,5 +182,5 @@ export function validateEvidence(raw:unknown,book:Book): Evidence {
 export function evidenceRange(document:EvidenceDocument) {
   const days = document.rows?.map(item => item.posted).sort() ?? [];
   const paid = document.payroll?.slip.paidOn.date;
-  return {from:document.report?.from ?? paid ?? days[0],to:document.report?.to ?? paid ?? days.at(-1)};
+  return {from:document.report?.from ?? paid ?? document.wealth?.asOf ?? days[0],to:document.report?.to ?? paid ?? document.wealth?.asOf ?? days.at(-1)};
 }

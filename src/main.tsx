@@ -7,7 +7,7 @@ import {copy, type Key} from './labels.ts';
 import {accountKey, balancesOn} from './finance/journal.ts';
 import {extraDeltas, importLegacy, journalMonthlyFlows, migrateLegacy} from './finance/migration.ts';
 import {valueOn} from './finance/operations.ts';
-import {emptyEvidence, type Evidence} from './finance/evidence.ts';
+import {emptyEvidence, configurePdf, type Evidence} from './finance/evidence.ts';
 import {reconcileBalance} from './finance/reconciliation.ts';
 import {EvidenceCapture,AccountEvidence} from './FinancePanel.tsx';
 import {initial, maxBackupSize, parseBackup, save, storageKey, type State} from './store.ts';
@@ -15,7 +15,10 @@ import {assertPosting, balanceAt, captureAccounts, captureDestinations, captureT
 import {maxCsvSize, parseStatement} from './import.ts';
 import {Trend, type Range} from './Trend.tsx';
 import {BrandIcon, HomeScreenStudy, isHomeScreenStudy} from './Brand.tsx';
+import pdfWorkerUrl from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url';
 import './style.css';
+
+configurePdf(pdfWorkerUrl);
 
 const destinations = {overview:Layers3, assets:Wallet, capture:CirclePlus, markets:ChartNoAxesCombined, settings:Settings2};
 type Page = keyof typeof destinations;
