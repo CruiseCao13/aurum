@@ -3,6 +3,7 @@ import {readFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {test} from 'node:test';
 import {prepareEvidenceFile} from '../src/finance/evidence.ts';
+import {localStatementReport} from '../src/finance/statement-validation.ts';
 import {cleanStatement} from '../src/finance/history.ts';
 
 const folder=process.env.AURUM_PUBLIC_PDF_DIR;
@@ -28,6 +29,9 @@ for(const sample of examples) test('Published PDF deposit table: '+sample.file,{
   assert.equal(document.report.institution,'DBS');
   assert.deepEqual(document.statementCheck,{discrepancy:'0',mismatch:sample.mismatch});
   assert.equal(cleanStatement(document),!sample.mismatch.length);
+  const [report]=localStatementReport([{name:sample.file,digest:document.id,document}],[]);
+  assert.deepEqual(report.rowDifferences.map(item=>[item.location,item.difference]),
+    sample.file==='posb.pdf'?[['P2:R3','-550000']]:[]);
 });
 
 test('Published OCBC scanned layout contains no verifiable transaction table',{skip:!folder},async()=>{

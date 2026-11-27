@@ -304,7 +304,7 @@ export function UnifiedImportPanel({revision,refresh,zh,format,chart,newAccount,
       {storageFault&&<button className="text-action" onClick={openStatus}>{tr('Open workspace status','查看工作区状态')}</button>}
       {!context&&!busy&&failed&&<button className="secondary compact" onClick={()=>void perform(synchronize)}>{tr('Retry loading statements','重新加载账单')}</button>}
     </div>
-    <BankPdfCheck zh={zh} format={format}/>
+    <BankPdfCheck zh={zh} format={format} prior={context?.evidence.documents}/>
     {exchange&&<ExchangePreview selection={exchange} busy={busy} tr={tr} format={format} accept={acceptExchange} close={()=>setExchange(undefined)}/>}
     {drafts.length>0&&<div className="form statement-preview">
       <h3>{tr('Review files','核对文件')}</h3>
@@ -464,7 +464,7 @@ export function UnifiedImportPanel({revision,refresh,zh,format,chart,newAccount,
       <summary>{tr('Transfer matches','转账匹配')}</summary>
       <div className="form">
         {context?.transfers?.matched.map(match=><div key={match.id}>
-          <ul>{match.rows.map(row=><li key={row.key}>{row.posted} · {row.description} · {format(BigInt(row.amount),row.currency)}</li>)}</ul>
+          <ul>{match.rows.map(row=><li key={row.key}>{row.posted} · {chart.find(account=>account.id==='account/'+row.account)?.label??row.account} · {row.description} · {format(BigInt(row.amount),row.currency)}</li>)}</ul>
           <button className="secondary compact" disabled={busy} onClick={()=>action({action:'unmatch-transfer',flow:match.id})}>
             {tr('Undo this match','撤销这组匹配')}</button>
         </div>)}
@@ -474,7 +474,7 @@ export function UnifiedImportPanel({revision,refresh,zh,format,chart,newAccount,
             <input type="checkbox" disabled={busy||transferKeys.length>=12&&!transferKeys.includes(row.key)}
               checked={transferKeys.includes(row.key)} onChange={event=>setTransferKeys(keys=>
                 event.target.checked?[...keys,row.key]:keys.filter(key=>key!==row.key))}/>
-            {row.posted} · {row.description} · {format(BigInt(row.amount),row.currency)}
+            {row.posted} · {chart.find(account=>account.id==='account/'+row.account)?.label??row.account} · {row.description} · {format(BigInt(row.amount),row.currency)}
           </label>)}
           <button className="secondary compact" disabled={busy||transferKeys.length<2}
             onClick={()=>action({action:'rematch-transfer',keys:transferKeys})}>{tr('Confirm selected match','确认所选匹配')}</button>

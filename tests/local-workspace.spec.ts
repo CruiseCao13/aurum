@@ -107,3 +107,37 @@ test('static private workspace reopens, works offline and restores ledger plus o
 });
 
 function assertNoRequests(requests:string[]) {expect(requests).toEqual([]);}
+
+test('the statement checker exports only local, reviewable evidence and changes no ledger balance',async({page})=>{
+  await page.goto('/?ledger=local');
+  await page.getByLabel('Ledger password',{exact:true}).fill(password);
+  await page.getByLabel('Repeat ledger password').fill(password);
+  await page.getByRole('button',{name:'Create private ledger'}).click();
+  await nav(page,'Capture');
+  await page.getByText('Verify bank PDFs on this device',{exact:true}).click();
+  const files=page.getByLabel('Choose statements for local verification');
+  const csv=(id:string)=>bankHeader+'\nPOSB,sample,'+id+',2026-01-01,2026-01-02,,SGD,-10.00,expense,Synthetic same description,,';
+  const requests:string[]=[];
+  page.on('request',request=>{if(new URL(request.url()).pathname.startsWith('/api/')) requests.push(request.url());});
+  await files.setInputFiles([
+    {name:'first.csv',mimeType:'text/csv',buffer:Buffer.from(csv('ABC'))},
+    {name:'second.csv',mimeType:'text/csv',buffer:Buffer.from(csv('DEF'))},
+    {name:'same-original.csv',mimeType:'text/csv',buffer:Buffer.from(csv('ABC'))}
+  ]);
+  await expect(page.getByText('The same original appears more than once.')).toBeVisible();
+  await expect(page.getByText('1 transactions with duplicate candidates')).toBeVisible();
+  const download=page.waitForEvent('download');
+  await page.getByRole('button',{name:'Download verification report'}).click();
+  const archive=await download;
+  expect(archive.suggestedFilename()).toBe('Aurum-statement-check.json');
+  const {readFile}=await import('node:fs/promises');
+  const report=JSON.parse(await readFile((await archive.path())!,'utf8'));
+  expect(report.files[1]).toMatchObject({recognized:true,transactionCount:1,duplicates:[
+    {location:'R1',candidates:[{document:'first.csv',reason:'same_fields'}]}
+  ]});
+  expect(report.files[2].alreadyPresent).toBe(true);
+  expect(report.files[0].missing).toContainEqual({field:'printed_balance',quantity:1});
+  await nav(page,'Overview');
+  await expect(page.getByRole('button',{name:'Add your first account'})).toBeVisible();
+  assertNoRequests(requests);
+});

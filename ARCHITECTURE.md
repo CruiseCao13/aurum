@@ -58,4 +58,4 @@ Workers serves the online private build and gates API requests using Access JWT 
 
 本机密码通过 PBKDF2-SHA-256 派生不可导出的 AES-256-GCM 密钥。每次加密有新的随机 nonce，认证上下文区分账本修订、原件和备份。浏览器只持久化密文和必要索引。密钥在内存中随锁定和关闭会话失效。清除站点数据后需从独立备份恢复。
 
-备份以单个 64 MiB 上限的 .aurum 文件交付，包含逻辑账本、原件、凭证和分类规则。恢复校验内容及哈希，在已知迁移的新 SQLite 数据库中重新计算派生财务数据，然后一次性替换本机账本。替换前自动保存一份同密码保护的本机恢复副本。Worker 分段备份格式仍由现有云工作区处理。 [验收记录](docs/IMPORT-PROGRESS.md)
+本机可下载分段加密 ZIP，继续读取旧版 .aurum 和 Worker 分段 ZIP。加密分段包含逻辑账本、原件、凭证和纠错规则。逐段验证顺序、内容和原件哈希，在独立的 SQLite 上重新计算报表投影。替换前重新验证本机密码，事务内保存恢复点并提交新账本。ZIP 解析可超过旧单体格式的 64 MiB 上限，SQLite 快照仍独立保护。 [验收记录](docs/IMPORT-PROGRESS.md)

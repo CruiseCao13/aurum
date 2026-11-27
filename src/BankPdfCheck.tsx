@@ -1,14 +1,18 @@
 import {scanInBrowser} from './evidence-scans.ts';
-import {useRef,useState,type ChangeEvent} from 'react';
+import {useMemo,useRef,useState,type ChangeEvent} from 'react';
 import {EvidenceReadError,prepareEvidenceFile,rowLocator,type EvidenceDocument} from './finance/evidence.ts';
+import {brokerStatements,reconcileBrokerCash} from './finance/broker.ts';
+import {localStatementReport,type StatementCheck} from './finance/statement-validation.ts';
+import {saveDownload} from './LedgerOriginal.tsx';
 import {parseAmount,type Currency} from './core.ts';
 
-export function BankPdfCheck({zh,format}:{zh:boolean;format:(value:bigint,currency:Currency)=>string}) {
+export function BankPdfCheck({zh,format,prior=[]}:{zh:boolean;prior?:EvidenceDocument[];format:(value:bigint,currency:Currency)=>string}) {
   const tr=(en:string,han:string)=>zh?han:en;
-  const [checks,setChecks]=useState<Array<{name:string;document?:EvidenceDocument;problem?:string}>>([]);
+  const [checks,setChecks]=useState<StatementCheck[]>([]);
   const [busy,setBusy]=useState(false);
   const [expected,setExpected]=useState<Record<string,{count:string;closing:string}>>({});
   const running=useRef(false);
+  const results=useMemo(()=>localStatementReport(checks,prior),[checks,prior]);
   async function read(event:ChangeEvent<HTMLInputElement>) {
     const files=Array.from(event.currentTarget.files??[]);
     event.currentTarget.value='';
@@ -19,11 +23,11 @@ export function BankPdfCheck({zh,format}:{zh:boolean;format:(value:bigint,curren
         setChecks([{name:'',problem:tr('Choose up to 12 samples.','每次最多选择 12 份样本。')}]);return;
       }
       for(const file of files) {
-        let result:{name:string;document?:EvidenceDocument;problem?:string};
+        let result:StatementCheck;
         try {
-          const {document,scan}=await prepareEvidenceFile(file,new Date().toISOString(),undefined,new Set(),scanInBrowser);
-          result=document?.status==='parsed'?{name:file.name,document}:
-            {name:file.name,problem:scan?.status==='failed'?tr('This scan could not be read wholly on this device.','此设备未能完整识别扫描件。'):
+          const {document,scan,digest}=await prepareEvidenceFile(file,new Date().toISOString(),undefined,new Set(),scanInBrowser);
+          result=document?.status==='parsed'?{name:file.name,document,digest}:
+            {name:file.name,digest,problem:scan?.status==='failed'?tr('This scan could not be read wholly on this device.','此设备未能完整识别扫描件。'):
               tr('These tables did not provide enough verifiable data for import. Keep the original and check its printed fields.',
                 '没有找到足以入账的数据。请保留原件并核对原件所列字段。')};
         } catch(error) {
@@ -36,15 +40,22 @@ export function BankPdfCheck({zh,format}:{zh:boolean;format:(value:bigint,curren
     } finally {running.current=false;setBusy(false);}
   }
   const identified=checks.filter(item=>item.document?.report).length;
+  function download() {
+    const report={version:1,created:new Date().toISOString(),localOnly:true,moneyUnits:'minor',
+      files:results.map((item,index)=>({...item,printedCount:expected[index]?.count||null,printedClosing:expected[index]?.closing||null}))};
+    saveDownload(new Blob([JSON.stringify(report,null,2)],{type:'application/json'}),'Aurum-statement-check.json');
+  }
   return <details className="unified-evidence-row">
     <summary>{tr('Verify bank PDFs on this device','在此设备核验银行 PDF')}</summary>
     <div className="form">
       <p className="muted">{tr('Check bank statements, payslips and brokerage reports against the original. Files stay on this device.',
         '可用银行账单、工资单和券商报告对照原件。文件留在此设备。')}</p>
-      <input className="file-choice" type="file" accept=".pdf,application/pdf" aria-label={tr('Choose PDFs for local verification','选择本地核验 PDF')}
+      <input className="file-choice" type="file" accept=".pdf,.csv,.png,.jpeg,.jpg,application/pdf,text/csv,image/png,image/jpeg"
+        aria-label={tr('Choose statements for local verification','选择本地核验文件')}
         multiple disabled={busy} onChange={event=>void read(event)}/>
-      {busy&&<p role="status">{tr('Reading PDFs on this device…','正在此设备读取 PDF…')}</p>}
+      {busy&&<p role="status">{tr('Reading statements on this device…','正在此设备读取文件…')}</p>}
       {!!checks.length&&<p>{tr('Readable bank tables','识别到银行流水表')} · {identified}/{checks.length}</p>}
+      {!!results.length&&<button className="secondary compact" disabled={busy} onClick={download}>{tr('Download verification report','下载核验报告')}</button>}
       {checks.map(({name,document,problem},index)=>{
         const wanted=expected[index]??{count:'',closing:''};
         const update=(field:'count'|'closing',value:string)=>setExpected(previous=>({...previous,[index]:{...wanted,[field]:value}}));
@@ -61,20 +72,34 @@ export function BankPdfCheck({zh,format}:{zh:boolean;format:(value:bigint,curren
             <p>{tr('Net pay','实发金额')} · {format(BigInt(document.payroll.slip.net),document.payroll.slip.currency)}</p>
             <p>{tr('Extracted payroll items','提取工资明细')} · {document.payroll.slip.lines.length}</p>
           </div>}
-          {document?.brokerage&&<div className="form">
-            <p>{document.brokerage.broker} · {document.brokerage.from} → {document.brokerage.to}</p>
-            <p>{tr('Extracted trades','提取成交')} · {document.brokerage.fills.length}</p>
-            <p>{tr('Reported positions','报告持仓')} · {document.brokerage.positions.length}</p>
-          </div>}
+          {results[index].alreadyPresent&&<p>{tr('The same original appears more than once.','发现同一份原件。')}</p>}
+          {!!results[index].duplicates.length&&<p>{results[index].duplicates.length} {tr('transactions with duplicate candidates','笔流水有重复候选')}</p>}
+          {document&&brokerStatements(document).map((item,position)=><div className="form" key={item.broker+item.account}>
+            <p>{item.broker} · {item.from} → {item.to} · {tr('Account','账户')} {position+1}</p>
+            <p>{tr('Extracted trades','提取成交')} · {item.fills.length}</p>
+            <p>{tr('Reported positions','报告持仓')} · {item.positions.length}</p>
+            {item.cash?.map(section=>{
+              const check=reconcileBrokerCash(section);
+              return <div key={section.currency}>
+                <p>{section.currency} · {section.rows.length} {tr('cash movements','笔现金流水')}</p>
+                <p>{tr('Statement totals difference','整期对账差额')} · {format(BigInt(check.discrepancy),section.currency)}</p>
+                {!!check.mismatch.length&&<p className="message error">{tr('Rows needing review','待核对行')} · {check.mismatch.join(' · ')}</p>}
+              </div>;
+            })}
+          </div>)}
           {document?.wealth&&<p>OCBC · {document.wealth.asOf} · {document.wealth.positions.length} {tr('reported balances','项报告余额')}</p>}
           {document?.report&&currency&&<>
             <p>{document.report.institution} · {document.report.from} → {document.report.to}</p>
             <p>{tr('Extracted rows','提取流水')} · {count}</p>
             <p>{tr('Opening balance','期初余额')} · {format(BigInt(document.report.opening),currency)}</p>
             <p>{tr('Closing balance','期末余额')} · {format(BigInt(document.report.closing),currency)}</p>
-            <p>{tr('Statement totals difference','整期对账差额')} · {format(BigInt(document.statementCheck?.discrepancy??'0'),currency)}</p>
+            <p>{tr('Statement totals difference','整期对账差额')} · {document.statementCheck?
+              format(BigInt(document.statementCheck.discrepancy),currency):tr('Unavailable','无法计算')}</p>
             {!!document.statementCheck?.mismatch.length&&<p className="message error">
               {tr('Rows or totals needing review','待核对行或汇总')} · {document.statementCheck.mismatch.join(' · ')}</p>}
+            {results[index].rowDifferences.map(item=><p className="muted" key={item.location}>
+              {item.location} · {tr('Printed balance minus calculated balance','原件余额与计算余额差额')} · {format(BigInt(item.difference),item.currency)}
+            </p>)}
             {document.rows?.length?<details className="unified-evidence-row">
               <summary>{tr('Compare individual transactions','逐笔核对流水')}</summary>
               <ol className="statement-lines">{document.rows.map((row,position)=><li key={rowLocator(row,position)}>

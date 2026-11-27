@@ -578,7 +578,7 @@ test('D1 Worker authentication, migration, guarded batches, replay, recovery and
         const observeWrite=request=>{if(request.method()!=='GET'&&request.url().includes('/api/')) backgroundWrites.push(request.url());};
         page.on('request',observeWrite);
         await page.getByText('Verify bank PDFs on this device',{exact:true}).click();
-        await page.getByLabel('Choose PDFs for local verification').setInputFiles(privateCheck);
+        await page.getByLabel('Choose statements for local verification').setInputFiles(privateCheck);
         await page.getByText('Readable bank tables · 1/1',{exact:true}).waitFor();
         await page.getByLabel('Expected printed transaction count').fill('2');
         await page.getByText('Extracted / independently counted · 2/2',{exact:true}).waitFor();
