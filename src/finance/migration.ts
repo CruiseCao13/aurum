@@ -1,4 +1,4 @@
-import type {Account,Entry} from '../core.ts';
+import {convert,type Account,type Entry} from '../core.ts';
 import {accountKey, append, balancesOn, emptyBook, reversal, systemAccount, type Book, type JournalAccount, type JournalEvent} from './journal.ts';
 
 const migrationTime = '2026-11-27T00:00:00Z';
@@ -82,4 +82,27 @@ export function extraDeltas(book:Book, accounts:Account[]): Entry[] {
       return [{id:event.id+'/'+i,account:account.id,amount:String(BigInt(item.units)*(account.kind === 'liability' ? -1n : 1n)),
         date:event.posted!,note:event.memo ?? '',kind:'adjustment' as const,source:'manual' as const}];
     }));
+}
+
+export function journalMonthlyFlows(book:Book,accounts:Account[],month:string,currency:Account['currency']) {
+  const chart = new Map(book.accounts.map(account => [account.id,account]));
+  const investments = new Set(accounts.filter(account => account.kind === 'investment').map(account => accountKey(account.id)));
+  const byId = new Map(book.events.map(event => [event.id,event]));
+  let income = 0n, expense = 0n, investment = 0n;
+  for (const event of book.events) {
+    if (!event.posted?.startsWith(month)) continue;
+    const original = event.reverses ? byId.get(event.reverses) : event;
+    if (original?.kind === 'exchange' || original?.kind === 'trade') continue;
+    const invested = event.postings.some(line => investments.has(line.account));
+    for (const line of event.postings) {
+      const account = chart.get(line.account)!;
+      if (account.role !== 'income' && account.role !== 'expense') continue;
+      const value = convert(-BigInt(line.units),account.currency,currency);
+      if (value === null) continue;
+      if (invested || line.account.endsWith('/income/dividend')) investment += value;
+      else if (account.role === 'income') income += value;
+      else expense += value;
+    }
+  }
+  return {income,expense,investment};
 }
