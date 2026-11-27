@@ -17,3 +17,7 @@ Report issues to the repository owner through a private channel without attachin
 - Choose real-data offline behavior deliberately. Default to caching static shell only. Do not store unencrypted financial records in browser persistence. AI extraction remains opt-in, reviewed and unable to post.
 
 The current branch includes the local synthetic-data slice. Identity, production API/database and encrypted restore remain development work.
+
+## Round 3 preview boundary
+
+The Level 1 PWA remains a synthetic-only browser demo. Evidence bytes are hashed locally and discarded after parsing. Browser storage and backups retain normalized evidence, file names and hashes in plaintext. Use fictitious institution, account and transaction IDs only. Unsupported PDFs/images remain metadata-only. No extraction request leaves the device. Underlying SQLite rollback was tested locally with temporary synthetic data. No production service, credentials or hosted database has been created. Cloudflare Access is a preview access boundary and is not authorization for the eventual financial API.

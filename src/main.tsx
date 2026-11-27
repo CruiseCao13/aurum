@@ -4,8 +4,14 @@ import {ArrowDownLeft, ArrowRight, ArrowUpRight, Building2, ChartNoAxesCombined,
 import {asOf, balance, convert, currencies, expenseCategories, fixtureFx, incomeCategories, kinds, parseAmount, singaporeDate, valuation, type Account, type Currency, type Entry, type Kind} from './core.ts';
 import {accountNames, holdings, indexFixtures} from './fixtures.ts';
 import {copy, type Key} from './labels.ts';
+import {accountKey, balancesOn} from './finance/journal.ts';
+import {extraDeltas, importLegacy, journalMonthlyFlows, migrateLegacy} from './finance/migration.ts';
+import {valueOn} from './finance/operations.ts';
+import {emptyEvidence, type Evidence} from './finance/evidence.ts';
+import {reconcileBalance} from './finance/reconciliation.ts';
+import {EvidenceCapture,AccountEvidence} from './FinancePanel.tsx';
 import {initial, maxBackupSize, parseBackup, save, storageKey, type State} from './store.ts';
-import {assertPosting, balanceAt, captureAccounts, captureDestinations, captureTypes, draftEntries, monthlyFlows, reversePosting, takeSnapshot, type CaptureType} from './ledger.ts';
+import {assertPosting, balanceAt, captureAccounts, captureDestinations, captureTypes, draftEntries, reversePosting, takeSnapshot, type CaptureType} from './ledger.ts';
 import {maxCsvSize, parseStatement} from './import.ts';
 import {Trend, type Range} from './Trend.tsx';
 import {BrandIcon, HomeScreenStudy, isHomeScreenStudy} from './Brand.tsx';
@@ -24,7 +30,8 @@ function readState() {
   let raw: string | null = null;
   try {
     raw = localStorage.getItem(storageKey);
-    return {state:raw === null ? initial() : parseBackup(raw),failed:false,raw};
+    const state = raw === null ? initial() : parseBackup(raw);
+    return {state:{...state,journal:state.journal ?? migrateLegacy(state.accounts,state.entries)},failed:false,raw};
   } catch {
     return {state:initial(),failed:true,raw};
   }
@@ -50,6 +57,7 @@ function Row({icon, title, subtitle, value, action}: {icon?:ReactNode;title:stri
 function App() {
   const [boot] = useState(readState);
   const [state, setState] = useState(boot.state);
+  const latestState = useRef<State>(state);
   const [loadFailed, setLoadFailed] = useState(boot.failed);
   const stored = useRef(boot.raw);
   const [backup, setBackup] = useState<State | null>(null);
@@ -82,6 +90,10 @@ function App() {
   const [notice, setNotice] = useState<Key | null>(null);
   const [online, setOnline] = useState(navigator.onLine);
   const {prefs, accounts, entries} = state;
+  const journal = state.journal ?? migrateLegacy(accounts,entries);
+  const balances = balancesOn(journal);
+  const confirmedBalance = (account: Account) => (balances.get(accountKey(account.id)) ?? 0n)*(account.kind === 'liability' ? -1n : 1n);
+  const operationalEntries = [...entries,...extraDeltas(journal,accounts)];
   const zh = prefs.language === 'zh' || (prefs.language === 'system' && navigator.language.startsWith('zh'));
   const lang = zh ? 'zh-Hans' : 'en';
   const locale = zh ? 'zh-SG' : 'en-SG';
@@ -95,7 +107,7 @@ function App() {
     const account = accounts.find(item => item.id === id);
     return account ? accountName(account) : id;
   };
-  const {missing, total} = valuation(active.map(account => ({...account,opening:String(balance(account,entries))})),prefs.currency);
+
   const money = (minor: bigint, currency = prefs.currency, original = false) => {
     if (prefs.privacy) return '••••';
     const digits = original ? 2 : 0;
@@ -108,15 +120,33 @@ function App() {
     ).join('');
   };
   const dateLabel = (value: string) => new Intl.DateTimeFormat(locale,{dateStyle:'medium',timeZone:'UTC'}).format(new Date(value));
-  const formatAccount = (account: Account) => money(balance(account,entries),account.currency,true);
-  const groupValue = (items: Account[]) => valuation(items.map(account => ({...account,opening:String(balance(account,entries))})),prefs.currency).total;
+  const formatAccount = (account: Account) => money(confirmedBalance(account),account.currency,true);
+  const groupValue = (items: Account[]) => valuation(items.map(account => ({...account,opening:String(confirmedBalance(account))})),prefs.currency).total;
   const cash = active.filter(account => account.kind === 'bank' || account.kind === 'cash');
   const eligible = captureAccounts(accounts,draftType);
   const destinationsForDraft = captureDestinations(accounts,draftType);
   const today = singaporeDate();
   const reportingDate = today < asOf ? asOf : today;
   const monthlyLabel = new Intl.DateTimeFormat(locale,{month:'long',timeZone:'UTC'}).format(new Date(reportingDate));
-  const flows = monthlyFlows(accounts,entries,reportingDate.slice(0,7),prefs.currency);
+  const evidence = state.evidence ?? emptyEvidence();
+  const confirmedEvidence = new Set(evidence.batches.filter(batch => batch.status === 'confirmed').flatMap(batch => batch.documents));
+  const importedHistory = evidence.documents.some(doc => confirmedEvidence.has(doc.id) && doc.status === 'parsed');
+  const reportGap = evidence.documents.some(doc => confirmedEvidence.has(doc.id) && doc.report &&
+    reconcileBalance(journal,doc.report)?.status !== 'verified');
+  const excluded = new Set(accounts.filter(account => account.archived).map(account => accountKey(account.id)));
+  const wealthBook = {...journal,accounts:journal.accounts.map(account => account.ownership && excluded.has(account.id)
+    ? {...account,ownership:{...account.ownership,scope:'excluded' as const}} : account)};
+  const totalValue = valueOn(wealthBook,reportingDate,prefs.currency,{quote(from,to,date) {
+    if (date !== reportingDate) return undefined;
+    const first = fixtureFx[from]!;
+    const second = fixtureFx[to]!;
+    return {from,to,numerator:first,denominator:second,asOf:date,source:'synthetic reporting quote',type:'market'};
+  }});
+  const transit = journal.accounts.filter(account => account.role === 'transit').reduce((sum,account) =>
+    sum+(convert(balances.get(account.id) ?? 0n,account.currency,prefs.currency) ?? 0n),0n);
+  const uncertain = totalValue.total === null || reportGap;
+  const total = totalValue.total ?? 0n;
+  const flows = journalMonthlyFlows(journal,accounts,reportingDate.slice(0,7),prefs.currency);
   useEffect(() => {
     document.documentElement.lang = lang;
     document.documentElement.dataset.theme = prefs.theme;
@@ -139,11 +169,16 @@ function App() {
     };
   },[loadFailed]);
   function commit(next: State, restoring = false) {
+    if (latestState.current !== state) {setError('storageChanged');return false;}
     if (loadFailed && !restoring) {setError('unreadable');return false;}
     try {
       if (localStorage.getItem(storageKey) !== stored.current) {setError('storageChanged');return false;}
-      stored.current = save(localStorage,next);
-      setState(next);
+      const updated = {...next,journal:next.journal
+        ? importLegacy(next.journal,next.accounts,next.entries,new Date().toISOString())
+        : migrateLegacy(next.accounts,next.entries)};
+      stored.current = save(localStorage,updated);
+      latestState.current = updated;
+      setState(updated);
       if (restoring) setLoadFailed(false);
       setError(null);
       return true;
@@ -198,13 +233,13 @@ function App() {
     setError(null);
     const data = new FormData(event.currentTarget);
     try {
-      const proposed = draftEntries(accounts,entries,{
+      const proposed = draftEntries(accounts,operationalEntries,{
         id:crypto.randomUUID(),type:draftType,account:String(data.get('account')),
         destination:String(data.get('destination') ?? ''),amount:parseAmount(String(data.get('amount'))),
         date:String(data.get('date')),note:String(data.get('note')),
         category:String(data.get('category') ?? ''),direction:String(data.get('direction') ?? '')
       },today);
-      assertPosting(accounts,entries,proposed);
+      assertPosting(accounts,operationalEntries,proposed);
       setDraft(proposed);
     } catch (issue) {reportError(issue,'invalidAmount');}
   }
@@ -215,14 +250,14 @@ function App() {
     setCsvPending(true);
     try {
       const text = await file.text();
-      setDraft(parseStatement(text,accounts,entries,today,() => crypto.randomUUID()));
+      setDraft(parseStatement(text,accounts,operationalEntries,today,() => crypto.randomUUID()));
     } catch (issue) {reportError(issue,'invalidCsv');}
     finally {setCsvPending(false);}
   }
   function post() {
     if (!draft) return;
     try {
-      assertPosting(accounts,entries,draft);
+      assertPosting(accounts,operationalEntries,draft);
       if (commit({...state,entries:[...entries,...draft],history:[...state.history,{at:new Date().toISOString(),action:'post',id:draft[0].id,before:draft}]})) {
         setDraft(null);setNotice('posted');
       }
@@ -232,14 +267,14 @@ function App() {
     if (!lastPost.length) return;
     try {
       const reversed = reversePosting(entries,lastPost,crypto.randomUUID());
-      assertPosting(accounts,entries,reversed,false);
+      assertPosting(accounts,operationalEntries,reversed,false);
       if (commit({...state,entries:[...entries,...reversed],history:[...state.history,{at:new Date().toISOString(),action:'undo',id:lastPost[0].id,before:lastPost}]})) {
         setNotice('undone');
       }
     } catch (issue) {reportError(issue,'invalidAccount');}
   }
   function snapshotNow() {
-    const snapshot = takeSnapshot(crypto.randomUUID(),reportingDate,new Date().toISOString(),accounts,entries);
+    const snapshot = takeSnapshot(crypto.randomUUID(),reportingDate,new Date().toISOString(),accounts,operationalEntries);
     if (commit({...state,snapshots:[...state.snapshots,snapshot],history:[...state.history,{at:snapshot.recordedAt,action:'snapshot',id:snapshot.id}]})) {
       setNotice('snapshotSaved');
     }
@@ -272,7 +307,7 @@ function App() {
   const captureLabel = (type: CaptureType): Key => type === 'adjustment' ? 'updateBalance' : type;
   const updatesBalance = draftType === 'adjustment';
   const needsDestination = ['transfer','repayment','loan','investmentMove'].includes(draftType);
-  const netLabel = missing.length ? t('noRate') : money(total);
+  const netLabel = uncertain ? t('uncertainty') : money(total);
   const trend = {t,total,endDate:reportingDate,currency:prefs.currency,locale,hidden:prefs.privacy,format:money,range,setRange,saved:state.snapshots};
   const errorBox = error && <p className="message error" role="alert">{t(error)}</p>;
   const entryLabel = (entry: Entry) => entry.source === 'fixture' && ['salary','rent','living'].includes(entry.id) ? t(entry.id as Key) :
@@ -311,17 +346,19 @@ function App() {
           <section className="hero" aria-label={t('net')}>
             <div className="hero-amount"><p className="eyebrow">{t('net')}</p><div className={'net-number'+(netLabel.length > 16 ? ' wide-amount' : '')}>{netLabel}</div></div>
             <dl className="hero-metrics">
-              <div><dt>{t('grossAssets')}</dt><dd>{money(groupValue(active.filter(account => account.kind !== 'liability')))}</dd></div>
+              <div><dt>{t(uncertain ? 'knownAssets' : 'grossAssets')}</dt><dd>{money(groupValue(active.filter(account => account.kind !== 'liability'))+transit)}</dd></div>
               <div><dt>{t('liability')}</dt><dd>{money(-groupValue(active.filter(account => account.kind === 'liability')))}</dd></div>
               <div className="hero-side"><dt>{t('available')}</dt><dd>{money(groupValue(cash))}</dd></div>
             </dl>
           </section>
-          <Trend {...trend} expand={() => setExpanded(true)}/>
+          {uncertain && <p className="message">{t('uncertaintyHelp')} <a href="#capture">{t('reviewInbox')}</a></p>}
+          {importedHistory || uncertain ? <section className="panel trend"><h2>{t('trend')}</h2><p className="muted">{t('historyGap')}</p></section> :
+            <Trend {...trend} expand={() => setExpanded(true)}/>}
           <div className="columns overview-columns">
             {section('allocation',kinds.map((kind,i) => {
-              const value = valuation(active.filter(account => account.kind === kind).map(account => ({...account,opening:String(balance(account,entries))})),prefs.currency).total;
+              const value = valuation(active.filter(account => account.kind === kind).map(account => ({...account,opening:String(confirmedBalance(account))})),prefs.currency).total;
               return <Row key={kind} icon={<span className="dot" style={{background:palette[i]}}/>} title={t(kind)} value={money(value)} action={() => {setFilter(kind);location.hash = 'assets';}}/>;
-            }))}
+            }).concat(transit !== 0n ? [<Row key="transit" title={t('inTransit')} value={money(transit)}/>] : []))}
             {section('monthly',<>
               <Row icon={<ArrowDownLeft size={17}/>} title={t('income')} value={money(flows.income)}/>
               <Row icon={<ArrowUpRight size={17}/>} title={t('expense')} value={money(flows.expense)}/>
@@ -332,7 +369,7 @@ function App() {
           <p className="muted footnote">{t('fixtureRates')} · {t('actualValue')}</p>
         </>}
         {page === 'assets' && <>
-          <div className="assets-summary"><div><p className="eyebrow">{t('grossAssets')}</p><div className="assets-number">{money(groupValue(active.filter(account => account.kind !== 'liability')))}</div></div><button className="secondary compact" onClick={snapshotNow}>{t('saveSnapshot')}</button></div>
+          <div className="assets-summary"><div><p className="eyebrow">{t(uncertain ? 'knownAssets' : 'grossAssets')}</p><div className="assets-number">{money(groupValue(active.filter(account => account.kind !== 'liability'))+transit)}</div></div><button className="secondary compact" onClick={snapshotNow}>{t('saveSnapshot')}</button></div>
           <div className="toolbar"><div className="search-field"><Search size={18}/><input aria-label={t('search')} placeholder={t('search')} value={search} onChange={event => setSearch(event.target.value)}/></div><select aria-label={t('kind')} value={filter} onChange={event => setFilter(event.target.value as Kind | '')}><option value="">{t('all')}</option>{kinds.map(kind => <option key={kind} value={kind}>{t(kind)}</option>)}</select></div>
           <div className="asset-groups">
           {kinds.filter(kind => !filter || kind === filter).map(kind => {
@@ -343,7 +380,7 @@ function App() {
             return <section key={kind} className="panel asset-group">
               <header><h2>{t(kind)}</h2><strong>{money(groupValue(matches) * (kind === 'liability' ? -1n : 1n))}</strong></header>
               {matches.map(account => {
-                const converted = convert(balance(account,entries),account.currency,prefs.currency);
+                const converted = convert(confirmedBalance(account),account.currency,prefs.currency);
                 return <Row key={account.id} icon={<Icon size={19}/>} title={accountName(account)} subtitle={account.due ? t('due')+' '+dateLabel(account.due) : account.currency}
                   value={<>{formatAccount(account)}{account.currency !== prefs.currency && !prefs.privacy && converted !== null && <small>≈ {money(converted)}</small>}</>} action={() => setSelected(account)}/>;
               })}
@@ -354,7 +391,10 @@ function App() {
           {state.history.some(item => item.action === 'save' || item.action === 'archive') && section('corrections',state.history.filter(item => item.action === 'save' || item.action === 'archive').slice().reverse().map((item,index) =>
             <Row key={item.at+index} title={nameOf(item.id)} subtitle={t(item.action === 'save' ? 'correctionSave' : 'correctionArchive')+' · '+dateLabel(item.at)}/>))}
         </>}
-        {page === 'capture' && <div className="columns capture-columns">
+        {page === 'capture' && <>
+          <EvidenceCapture book={journal} evidence={evidence} t={t} money={money} accounts={active} accountName={nameOf}
+            commit={(book,updated:Evidence) => commit({...state,journal:book,evidence:updated})}/>
+          <div className="columns capture-columns legacy-capture">
           {section('manual',<form onSubmit={review} className="form">
             <div className="quick-choices" role="group" aria-label={t('quick')}>{quickTypes.map(type =>
               <button key={type} type="button" className="choice" aria-pressed={draftType === type} onClick={() => chooseDraft(type)}>{t(type)}</button>)}</div>
@@ -380,7 +420,7 @@ function App() {
             </div>)}
             {lastPost.length > 0 && notice !== 'posted' && section('activity',<Row title={t('undoLast')} action={undo}/>)}
           </div>
-        </div>}
+        </div></>}
         {page === 'markets' && <>
           <div className="message market-status"><Building2 size={19}/><div><strong>{t('noMarket')}</strong><small>{t('outdated')} · {dateLabel(asOf)}</small></div></div>
           <div className="assets-summary markets-summary"><div><p className="eyebrow">{t('ownerEquity')}</p><div className="assets-number">{money(groupValue(active.filter(account => account.kind === 'investment')))}</div></div>
@@ -429,6 +469,7 @@ function App() {
     {selected && !editor && <Modal title={accountName(selected)} close={() => {setSelected(null);setArchive(false);}}>
       {archive ? <div className="form"><p>{t('archiveQuestion')}</p>{errorBox}<button className="danger" onClick={() => archiveAccount(selected)}>{t('archive')}</button><button className="secondary" onClick={() => setArchive(false)}>{t('cancel')}</button></div> :
       <><Row title={t('balance')} value={formatAccount(selected)}/>{selected.due && <Row title={t('due')} value={dateLabel(selected.due)}/>}
+      <AccountEvidence book={journal} evidence={evidence} t={t} money={money} account={selected} accountName={nameOf}/>
       <h3 className="section-title">{t('activity')}</h3>
       {entries.filter(entry => entry.account === selected.id).slice().reverse().map(entry => <Row key={entry.id} title={entryLabel(entry)} subtitle={entryDetail(entry)} value={money(BigInt(entry.amount),selected.currency,true)}/>)}
       {!entries.some(entry => entry.account === selected.id) && <p className="muted section-title">{t('noEntries')}</p>}
@@ -459,7 +500,7 @@ function App() {
       {errorBox}
       {draft[0].kind === 'adjustment' && (() => {
         const account = accounts.find(item => item.id === draft[0].account)!;
-        return <Row title={t('newBalance')} value={money(balanceAt(account,[...entries,...draft],draft[0].date),account.currency,true)}/>;
+        return <Row title={t('newBalance')} value={money(balanceAt(account,[...operationalEntries,...draft],draft[0].date),account.currency,true)}/>;
       })()}
       {draft.map(entry => <Row key={entry.id} title={nameOf(entry.account)} subtitle={entryDetail(entry)+' · '+entryLabel(entry)} value={money(BigInt(entry.amount),accounts.find(account => account.id === entry.account)?.currency,true)}/>)}
       <div className="modal-actions"><button className="primary" onClick={post}>{t('confirm')}</button><button className="secondary" onClick={() => {setDraft(null);setError(null);}}>{t('cancel')}</button></div>

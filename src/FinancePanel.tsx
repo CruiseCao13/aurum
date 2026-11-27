@@ -1,0 +1,190 @@
+import {useState} from 'react';
+import {FileText,Upload} from 'lucide-react';
+import {type Account,type Currency} from './core.ts';
+import {accountKey,type Book} from './finance/journal.ts';
+import {evidenceRange,maxBatchFiles,stageBatch,type Evidence,type FileResult} from './finance/evidence.ts';
+import {payrollTotals} from './finance/payroll.ts';
+import {confirmBatch,decide,exceptions,reconcileBalance,undoBatch,undoDecision,type Exception} from './finance/reconciliation.ts';
+import type {Key,Translate} from './labels.ts';
+
+type Format = (value:bigint,currency:Currency,original?:boolean) => string;
+type Model = {book:Book;evidence:Evidence;t:Translate;money:Format};
+type Props = Model & {accounts:Account[];accountName:(id:string) => string;commit:(book:Book,evidence:Evidence) => boolean};
+const fileStates:Record<FileResult['state'],Key> = {
+  parsed:'fileParsed',unsupported:'fileUnsupported',duplicate:'fileDuplicate',failed:'fileFailed'
+};
+const reasons:Record<Exception['reason'],Key> = {
+  unknown:'unknownPurpose',transfer:'missingLeg',account:'unknownAccount',duplicate:'sourceConflict',
+  payroll:'unmatchedPayroll',unposted:'notPosted'
+};
+
+export function EvidenceCapture({book,evidence,t,money,accounts,accountName,commit}:Props) {
+  const [progress,setProgress] = useState<{total:number;files:FileResult[]} | null>(null);
+  const [busy,setBusy] = useState(false);
+  const [failure,setFailure] = useState<Key | null>(null);
+  const [revoke,setRevoke] = useState('');
+  const inbox = exceptions(book,evidence);
+  const docs = new Map(evidence.documents.map(doc => [doc.id,doc]));
+  const undone = new Set(evidence.decisions.flatMap(item => item.reverses ? [item.reverses] : []));
+  const activeDecisions = [...new Map(evidence.decisions.filter(decision => decision.action !== 'undo' && !undone.has(decision.id))
+    .map(decision => [decision.item,decision])).values()];
+  const hidden = new Set(activeDecisions.filter(item => item.action === 'defer').map(item => item.item));
+  const update = (run:() => {book:Book;evidence:Evidence}) => {
+    setFailure(null);
+    try {
+      const next = run();
+      if (!commit(next.book,next.evidence)) setFailure('evidenceChanged');
+    } catch (error) {
+      setFailure(error instanceof Error && error.message === 'undoClassificationFirst' ? 'undoClassification' : 'invalidEvidence');
+    }
+  };
+  async function upload(files:File[]) {
+    if (!files.length) return;
+    if (files.length > maxBatchFiles) {setFailure('tooManyFiles');return;}
+    setFailure(null);
+    setBusy(true);
+    setProgress({total:files.length,files:[]});
+    try {
+      const next = await stageBatch(evidence,files,crypto.randomUUID(),new Date().toISOString(),result =>
+        setProgress(current => current && {...current,files:[...current.files,result]}));
+      if (next !== evidence && !commit(book,next)) setFailure('evidenceChanged');
+    } catch {setFailure('invalidEvidence');}
+    finally {setBusy(false);}
+  }
+  function choose(item:Exception,action: 'expense'|'income'|'transfer'|'loan'|'defer',counter?:string) {
+    update(() => decide(book,evidence,item.id,action,crypto.randomUUID(),new Date().toISOString(),counter ? accountKey(counter) : undefined));
+  }
+  return <div className="evidence-workspace">
+    <section className="panel">
+      <h2 className="section-title">{t('evidenceTitle')}</h2>
+      <div className="form">
+        <p className="muted">{t('evidenceIntro')}</p>
+        <label className="file-trigger primary compact"><Upload size={17}/>{t('uploadEvidence')}
+          <input type="file" aria-label={t('uploadEvidence')} accept=".csv,.json,.pdf,.png,.jpg,.jpeg,.webp" multiple disabled={busy}
+            onChange={event => {const files = Array.from(event.currentTarget.files ?? []);event.currentTarget.value='';void upload(files);}}/>
+        </label>
+        <div className="file-actions">
+          <a className="secondary compact" href="/samples/round3-bank.csv" download>{t('sampleStatement')}</a>
+          <a className="secondary compact" href="/samples/round3-payroll.json" download>{t('samplePayroll')}</a>
+          <a className="secondary compact" href="/samples/round3-balance.json" download>{t('sampleBalance')}</a>
+        </div>
+        {progress && <div aria-live="polite" className="evidence-progress">
+          <p>{t('fileProgress')} {progress.files.length}/{progress.total}</p>
+          <progress value={progress.files.length} max={progress.total} aria-label={t('fileProgress')}/>
+          <ul>{progress.files.map((result,index) => <li key={index}>{result.name} <small>· {t(fileStates[result.state])}</small></li>)}</ul>
+        </div>}
+        {failure && <p className="message error" role="alert">{t(failure)}</p>}
+      </div>
+      {evidence.batches.slice().reverse().map(batch => <div className="evidence-block" key={batch.id}>
+        <p className="evidence-heading"><strong>{t(batch.status === 'pending' ? 'batchPending' : batch.status === 'confirmed' ? 'batchConfirmed' : 'batchReversed')}</strong>
+          <span className="muted">{batch.documents.length} {t('files')}</span></p>
+        <details open={batch.status === 'pending' ? true : undefined}>
+          <summary>{t('fileDetails')}</summary>
+          {batch.documents.map(id => {
+            const doc = docs.get(id)!;
+            const {from,to} = evidenceRange(doc);
+            return <details key={id} className="evidence-file">
+              <summary><FileText size={15}/> {doc.name} <small>· {t(doc.status === 'parsed' ? 'fileParsed':'fileUnsupported')}{from && ' · '+from+(to && to !== from ? ' → '+to : '')}</small></summary>
+              {doc.rows && <ul>{doc.rows.map((row,index) => <li key={index}>R{index+1} · {row.posted} · {accountName(row.account)} · {row.description} · {money(BigInt(row.amount),row.currency,true)}</li>)}</ul>}
+              {doc.payroll && (() => {
+                const {workMonths,net,paidMonth} = payrollTotals(doc.payroll.slip);
+                return <ul>
+                  <li>{t('payReceivedMonth')} {paidMonth} · {money(net,doc.payroll.slip.currency,true)}</li>
+                  {[...workMonths].map(([month,amount]) => <li key={month}>{t('workMonth')} {month} · {money(amount,doc.payroll!.slip.currency,true)}</li>)}
+                </ul>;
+              })()}
+            </details>;
+          })}
+        </details>
+        {batch.status === 'pending' && <button className="primary compact" disabled={busy} onClick={() => update(() => confirmBatch(book,evidence,batch.id,new Date().toISOString()))}>{t('confirmBatch')}</button>}
+        {batch.status === 'confirmed' && (revoke === batch.id
+          ? <div className="file-actions"><button className="danger compact" onClick={() => {update(() => undoBatch(book,evidence,batch.id,new Date().toISOString()));setRevoke('');}}>{t('confirmUndoBatch')}</button>
+            <button className="secondary compact" onClick={() => setRevoke('')}>{t('cancel')}</button></div>
+          : <button className="link-btn" onClick={() => setRevoke(batch.id)}>{t('undoBatch')}</button>)}
+      </div>)}
+    </section>
+    <section className="panel">
+      <h2 className="section-title">{t('reviewInbox')} <small>· {inbox.filter(item => !hidden.has(item.id)).length}</small></h2>
+      {!inbox.length && <p className="section-title muted">{t('noExceptions')}</p>}
+      {inbox.filter(item => !hidden.has(item.id)).map(item => {
+        const debit = item.row && BigInt(item.row.amount) < 0n;
+        const editable = Boolean(item.event && (item.reason === 'unknown' || item.reason === 'transfer'));
+        const choices = accounts.filter(account => !account.archived && account.currency === item.row?.currency && account.kind === (debit ? 'receivable' : 'liability'));
+        const waiting = activeDecisions.find(decision => decision.item === item.id)?.action === 'transfer';
+        return <article key={item.id} className="evidence-block">
+          <p className="evidence-heading"><strong>{t(reasons[item.reason])}</strong>{item.row && <span>{money(BigInt(item.row.amount),item.row.currency,true)}</span>}</p>
+          {item.row && <p>{item.row.description} · {item.row.posted}</p>}
+          <small>{docs.get(item.document)?.name} · {item.locator}</small>
+          <p className="muted">{t(waiting ? 'waitingLeg' : editable ? 'suspenseImpact' : 'noClassification')}</p>
+          <div className="file-actions">
+            {editable && <>
+              <button className="secondary compact" onClick={() => choose(item,'transfer')}>{t('waitTransfer')}</button>
+              <label className="exception-loan">{t('chooseLoan')}
+                <select aria-label={t('chooseLoan')} value="" disabled={!choices.length}
+                  onChange={event => choose(item,'loan',event.target.value)}>
+                  <option value="">{t('account')}</option>
+                  {choices.map(account => <option key={account.id} value={account.id}>{accountName(account.id)}</option>)}
+                </select>
+              </label>
+              <button className="secondary compact" onClick={() => choose(item,debit ? 'expense' : 'income')}>{t(debit ? 'chooseSpend' : 'chooseIncome')}</button>
+            </>}
+            <button className="secondary compact" onClick={() => choose(item,'defer')}>{t('deferException')}</button>
+          </div>
+        </article>;
+      })}
+      {activeDecisions.length > 0 && <details className="evidence-block">
+        <summary>{t('resolutionHistory')}</summary>
+        {activeDecisions.map(decision => {
+          const original = inbox.find(item => item.id === decision.item);
+          const event = book.events.find(item => item.id === decision.event);
+          return <div className="evidence-heading" key={decision.id}>
+            <small>{event?.memo ?? original?.row?.description ?? decision.action}</small>
+            <button className="link-btn" onClick={() => update(() => undoDecision(book,evidence,decision.item,crypto.randomUUID(),new Date().toISOString()))}>{t('undoDecision')}</button>
+          </div>;
+        })}
+      </details>}
+    </section>
+  </div>;
+}
+
+export function AccountEvidence({book,evidence,t,money,account,accountName}:Model & {account:Account;accountName:(id:string) => string}) {
+  const key = accountKey(account.id);
+  const docs = new Map(evidence.documents.map(doc => [doc.id,doc]));
+  const confirmed = new Set(evidence.batches.filter(batch => batch.status === 'confirmed').flatMap(batch => batch.documents));
+  const reports = evidence.documents.filter(doc => confirmed.has(doc.id) && doc.report?.account === account.id);
+  const movements = book.events.filter(event => !event.id.startsWith('legacy/') && event.postings.some(line => line.account === key));
+  if (!reports.length && !movements.length) return null;
+  return <>
+    {reports.length > 0 && <h3 className="section-title">{t('reconciliation')}</h3>}
+    {reports.map(doc => {
+      const report = doc.report!;
+      const check = reconcileBalance(book,report);
+      return <details className="evidence-block" key={doc.id}>
+        <summary>{t(check?.status === 'verified' ? 'statementVerified':'statementDifference')} · {report.to}</summary>
+        <p className="muted">{doc.name} · {report.from} → {report.to}</p>
+        <dl className="evidence-values">
+          <div><dt>{t('reportedClosing')}</dt><dd>{money(BigInt(report.closing),report.currency,true)}</dd></div>
+          {check && <>
+            <div><dt>{t('calculatedClosing')}</dt><dd>{money(check.calculated,report.currency,true)}</dd></div>
+            <div><dt>{t('difference')}</dt><dd>{money(check.difference,report.currency,true)}</dd></div>
+            <div><dt>{t('openingDifference')}</dt><dd>{money(check.openingDifference,report.currency,true)}</dd></div>
+          </>}
+        </dl>
+      </details>;
+    })}
+    {movements.length > 0 && <h3 className="section-title">{t('evidenceActivity')}</h3>}
+    {movements.slice().reverse().map(event => {
+      const posting = event.postings.find(line => line.account === key)!;
+      const links = evidence.links.filter(link => link.event === (event.reverses ?? event.id));
+      const flow = event.flow ? book.events.filter(item => item.flow === event.flow && item.id !== event.id) : [];
+      return <details key={event.id} className="evidence-block">
+        <summary>{event.memo || t('activity')} · {money(BigInt(posting.units),account.currency,true)}{event.reverses && ' · '+t('reversal')}</summary>
+        <p className="muted">{t('bankPostedDate')} {event.posted}{event.dates?.activity && ' · '+t('transactionDate')+' '+event.dates.activity.date}
+          {event.dates?.value && ' · '+t('valueDate')+' '+event.dates.value.date}</p>
+        {links.map(link => <p key={link.document+'/'+link.locator}>{docs.get(link.document)?.name} · {link.locator}</p>)}
+        {flow.map(related => <p key={related.id}>{t('linkedEvent')} {related.posted} · {related.postings
+          .filter(line => line.account.startsWith('account/')).map(line => accountName(line.account.slice(8))).join(' / ') || t('counterpartAdjustment')}</p>)}
+      </details>;
+    })}
+  </>;
+}

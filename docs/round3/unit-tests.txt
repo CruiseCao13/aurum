@@ -1,0 +1,39 @@
+
+> aurum@0.2.3-alpha.1 test
+> node --test tests/*.test.ts
+
+✔ money parses exactly and rejects ambiguous or invalid decimal strings (1.271926ms)
+✔ FX triangulates using fixture rates and rounds ties away from zero (0.165917ms)
+✔ net worth subtracts liabilities, includes receivables, and counts broker equity once (0.990506ms)
+✔ same-currency transfers preserve aggregate equity and reject unsupported pairs (0.257263ms)
+✔ duplicate candidates match canonical date, amount, account, type, and trimmed note (0.31541ms)
+✔ historical valuations use snapshot FX instead of today’s quote (0.134631ms)
+✔ default transaction date rolls over in Singapore (11.836543ms)
+✔ stage batch with partial parse failures, retry and renamed PDF deduplication (23.063796ms)
+✔ salary to savings to broker, partial and failed broker funding, stays out of income (8.055717ms)
+✔ multiple sends can fund one credit and magnitude invariants survive arbitrary splits (12.368745ms)
+✔ cross-month SGD to CNY transfer records rates, fee and variance separately (2.722958ms)
+✔ independent references preserve equal purchases, enforce replay, and retain the correction (1.890759ms)
+✔ unknown classifications and ownership uncertainty block the total; broker components cannot double count (0.975955ms)
+✔ payroll retains historical work periods, OT precision and net bank income (1.855976ms)
+✔ buy and sell use exact fractional quantities; only realized difference changes equity (0.782907ms)
+✔ SQLite batch rollback, replay, reopen and legacy backup preserve durable balances (15.568084ms)
+✔ lending and borrowing principal can be partially repaid and fully closed without profit (0.615838ms)
+✔ linked loans and repayments preserve net worth while changing available cash (1.859682ms)
+✔ balance update calculates a dated adjustment and can be reversed exactly (0.339676ms)
+✔ categorized cash flows exclude investment income from cash savings (0.744249ms)
+✔ CSV accepts quoted notes and validates duplicates, structure and foreign accounts before posting (1.984939ms)
+✔ original V0.1 data migrates and malformed records or incomplete transfers never restore (8.385349ms)
+✔ confirmed bank and payroll share income, transfers settle next month and interest stays separate (58.489277ms)
+✔ separate imports later link exact transfer counterparties and payroll receipts without duplication (7.593507ms)
+✔ ambiguous overlap or unknown account never blocks independently verified interest (1.87203ms)
+✔ storage round-trips a preference, edited account, and activity without mutating fixtures (5.762078ms)
+✔ malformed state fails without writing over the original (0.954853ms)
+ℹ tests 27
+ℹ suites 0
+ℹ pass 27
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 1048.711201

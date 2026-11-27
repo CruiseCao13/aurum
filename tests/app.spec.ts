@@ -239,3 +239,35 @@ test('chart pointer scrubbing moves between real points and changes the date', a
   await expect(input).not.toHaveAttribute('aria-valuetext',initial!);
   await expect(page.locator('.chart-meta')).toContainText('Current');
 });
+
+test('evidence-first workflow confirms once, opens exceptions, and shows the account statement', async ({page}) => {
+  await enter(page);
+  await go(page,'Capture');
+  await page.getByLabel('Choose evidence files').setInputFiles([
+    'tests/fixtures/round3/bank.csv','tests/fixtures/round3/payroll.json','tests/fixtures/round3/balance.json'
+  ]);
+  await expect(page.getByText('Files processed 3/3')).toBeVisible();
+  await expect(page.getByText('Ready for confirmation')).toBeVisible();
+  await page.getByRole('button',{name:'Confirm batch',exact:true}).click();
+  await expect(page.getByText('Batch confirmed',{exact:true})).toBeVisible();
+  await expect(page.getByText('Unidentified transaction',{exact:true})).toBeVisible();
+  await go(page,'Overview');
+  await expect(page.locator('.net-number')).toHaveText('Pending reconciliation');
+  await expect(page.getByText('Insufficient verified history to show a trend.')).toBeVisible();
+  await go(page,'Capture');
+  await page.getByRole('button',{name:'C · Expense'}).click();
+  await expect(page.getByText('No exceptions to review.')).toBeVisible();
+  await page.reload();
+  await expect(page.getByText('No exceptions to review.')).toBeVisible();
+  await page.getByLabel('Choose evidence files').setInputFiles('tests/fixtures/round3/bank.csv');
+  await expect(page.getByText('Duplicate file',{exact:false})).toBeVisible();
+  await go(page,'Assets');
+  await page.getByRole('button',{name:/Savings reserve/}).click();
+  const dialogue = page.getByRole('dialog');
+  await dialogue.getByText(/Balances verified/).click();
+  await expect(dialogue).toContainText('Calculated closing');
+  await expect(dialogue).toContainText('45,227.19');
+  await dialogue.getByText(/Synthetic reserve transfer/).click();
+  await expect(dialogue.getByText(/bank.csv · R5/)).toBeVisible();
+  await expect(dialogue.getByText(/Linked event.*2026-10-31/)).toBeVisible();
+});

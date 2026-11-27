@@ -23,3 +23,9 @@
 - Reviewed Sure, Ghostfolio, Actual Budget and Securo source, licenses and tests.
 - Validated the static React/TypeScript build and Chromium workflow.
 - Recorded implementation and reuse choices in [ARCHITECTURE.md](ARCHITECTURE.md).
+
+## Round 3 — 0.2.3-alpha.1
+
+- V0.2.1 added exact, balanced and append-only journal operations, origin uniqueness, legacy migration, and local SQLite transaction verification.
+- V0.2.2 added structured evidence, resumable file selection, hash deduplication and separate batch review.
+- V0.2.3 alpha.1 added two-sided matching, suspense choices, transparent statement differences, and original document-to-event locations in Capture and Assets.
