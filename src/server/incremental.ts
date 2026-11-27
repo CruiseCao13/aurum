@@ -1,0 +1,213 @@
+import type {LedgerSession,LedgerStatement,LedgerStorage} from './ledger-storage.ts';
+import {singaporeDate} from '../core.ts';
+import {append,type JournalAccount,type JournalEvent} from '../finance/journal.ts';
+import {commandSchema,pageLimit,type FlowKind,type LedgerCommand,type LedgerPage,type LedgerView} from '../finance/incremental.ts';
+import {HttpError} from './state.ts';
+
+type Head={revision:number;sequence:number;mode:'empty'|'active'|'restoring';restore_id:string|null;restore_part:number;restore_hash:string|null;restore_through:number|null;restore_chart_parts:number|null};
+type Receipt={revision:number;digest:string};
+type Row={payload:string};
+type Move={id:string;hash:string;revision:number};
+type Restore={id:string;part:number;hash:string;final:boolean};
+const json=JSON.stringify;
+const monthPattern=/^\d{4}-(0[1-9]|1[0-2])$/;
+const key=(...values:string[])=>json(values);
+function distinct<T>(values:T[]) {return [...new Set(values)];}
+function parseRows<T>(rows:Row[]){return rows.map(row=>JSON.parse(row.payload) as T);}
+function add(map:Map<string,bigint>,id:string,units:bigint) {map.set(id,(map.get(id)??0n)+units);}
+
+export class IncrementalLedger {
+  private readonly db:LedgerSession;
+  constructor(database:LedgerStorage) {this.db=database.withSession('first-primary');}
+  async head() {
+    const result=await this.db.prepare('SELECT * FROM ledger_head').first<Head>();
+    if(!result) throw new HttpError(503,'storage_unavailable');
+    return result;
+  }
+  async isLegacy() {
+    return (await this.db.prepare('SELECT revision FROM workspace').first<number>('revision')??0)>0;
+  }
+  private async requireReadable() {
+    const [head,legacy]=await Promise.all([this.head(),this.isLegacy()]);
+    if(head.mode==='restoring') throw new HttpError(409,'restore_in_progress');
+    if(legacy) throw new HttpError(409,'legacy_workspace');
+    return head;
+  }
+  async overview(month:string):Promise<LedgerView> {
+    if(!monthPattern.test(month)) throw new HttpError(400,'invalid_month');
+    const [header,legacy,chart,balances,monthly]=await this.db.batch<Record<string,unknown>>([
+      this.db.prepare('SELECT revision,sequence,mode FROM ledger_head'),
+      this.db.prepare('SELECT revision FROM workspace'),
+      this.db.prepare('SELECT payload FROM ledger_chart ORDER BY id'),
+      this.db.prepare('SELECT account,units FROM ledger_total ORDER BY account'),
+      this.db.prepare('SELECT month,currency,kind,units FROM ledger_month WHERE month=? ORDER BY currency,kind').bind(month)
+    ]);
+    const head=header.results[0] as Pick<Head,'revision'|'sequence'|'mode'>;
+    if(head.mode==='restoring') throw new HttpError(409,'restore_in_progress');
+    if(Number(legacy.results[0].revision)>0) throw new HttpError(409,'legacy_workspace');
+    return {revision:head.revision,sequence:head.sequence,chart:parseRows(chart.results as Row[]),
+      balances:balances.results as unknown as LedgerView['balances'],monthly:monthly.results as unknown as LedgerView['monthly']};
+  }
+  async activity(input:{before?:number;through?:number;account?:string;limit?:number}):Promise<LedgerPage> {
+    const head=await this.requireReadable();
+    const through=input.through??head.sequence;
+    const before=input.before??through+1;
+    const limit=input.limit??50;
+    if(!Number.isSafeInteger(through)||through<0||through>head.sequence||
+       !Number.isSafeInteger(before)||before<1||before>through+1||
+       !Number.isInteger(limit)||limit<1||limit>pageLimit) throw new HttpError(400,'invalid_cursor');
+    const statement=input.account===undefined
+      ? this.db.prepare('SELECT seq,payload FROM ledger_event WHERE seq<=? AND seq<? ORDER BY seq DESC LIMIT ?').bind(through,before,limit+1)
+      : this.db.prepare('SELECT e.seq,e.payload FROM ledger_line l JOIN ledger_event e ON e.seq=l.seq WHERE l.account=? AND l.seq<=? AND l.seq<? ORDER BY l.seq DESC LIMIT ?').bind(input.account,through,before,limit+1);
+    const rows=(await statement.all<Row&{seq:number}>()).results;
+    const page=rows.slice(0,limit);
+    return {through,next:rows.length>limit?page.at(-1)!.seq:null,
+      events:page.map(row=>({seq:row.seq,event:JSON.parse(row.payload) as JournalEvent}))};
+  }
+  async reconciliation(account:string,from:string,to:string) {
+    const [header,legacy,chart,days]=await this.db.batch<Record<string,unknown>>([
+      this.db.prepare('SELECT revision,mode FROM ledger_head'),
+      this.db.prepare('SELECT revision FROM workspace'),
+      this.db.prepare('SELECT id FROM ledger_chart WHERE id=?').bind(account),
+      this.db.prepare('SELECT day,units FROM ledger_day WHERE account=? AND day<=? ORDER BY day LIMIT 37001').bind(account,to)
+    ]);
+    if(header.results[0].mode==='restoring'||Number(legacy.results[0].revision)>0) throw new HttpError(409,'workspace_unavailable');
+    if(!chart.results.length) throw new HttpError(404,'account_missing');
+    if(days.results.length>37000) throw new HttpError(413,'reconciliation_limit');
+    let opening=0n,movement=0n;
+    for(const row of days.results) {
+      if(String(row.day)<from) opening+=BigInt(String(row.units));
+      else movement+=BigInt(String(row.units));
+    }
+    return {revision:Number(header.results[0].revision),opening:String(opening),movement:String(movement),closing:String(opening+movement)};
+  }
+  async replay(move:Move) {
+    const record=await this.db.prepare('SELECT revision,digest FROM ledger_receipt WHERE id=?').bind(move.id).first<Receipt>();
+    if(!record) return null;
+    if(record.digest!==move.hash || record.revision!==move.revision+1) throw new HttpError(409,'idempotency_conflict');
+    return {revision:record.revision,replayed:true};
+  }
+  async commit(move:Move,input:unknown,restore?:Restore) {
+    const existing=await this.replay(move);
+    if(existing) return existing;
+    const head=await this.head();
+    if(head.revision!==move.revision) throw new HttpError(409,'revision_conflict');
+    if(restore ? head.mode!=='restoring'||head.restore_id!==restore.id||head.restore_part+1!==restore.part
+      : head.mode==='restoring') throw new HttpError(409,'restore_conflict');
+    if(head.mode==='empty' && await this.isLegacy()) throw new HttpError(409,'legacy_workspace');
+    const parse=commandSchema.safeParse(input);
+    if(!parse.success && !restore?.final) throw new HttpError(422,'invalid_command');
+    const command=parse.success?parse.data:{accounts:[],events:[]};
+    const writes=await this.plan(command,head.sequence,Boolean(restore));
+    const statements=[this.db.prepare('INSERT INTO ledger_receipt VALUES(?,?,?,?)').bind(move.id,head.revision+1,move.hash,head.mode),
+      ...writes,
+      this.db.prepare('UPDATE ledger_head SET revision=revision+1,sequence=sequence+?,mode=?,restore_id=?,restore_part=?,restore_hash=?')
+        .bind(command.events.length,restore&&!restore.final?'restoring':'active',restore?.id??null,restore?.part??0,restore?.hash??null)];
+    try {await this.db.batch(statements);}
+    catch(error) {
+      const replay=await this.replay(move);
+      if(replay) return replay;
+      const current=await this.head();
+      if(current.revision!==move.revision||current.mode!==head.mode) throw new HttpError(409,'revision_conflict');
+      if(error instanceof Error && /UNIQUE constraint failed/.test(error.message)) throw new HttpError(409,'duplicate_ledger_record');
+      throw error;
+    }
+    return {revision:head.revision+1,replayed:false};
+  }
+  /** A backup fixes both the account chart and append-only sequence in one transaction. */
+  async backupStart() {
+    const [header,legacy,chart]=await this.db.batch<Record<string,unknown>>([
+      this.db.prepare('SELECT * FROM ledger_head'),
+      this.db.prepare('SELECT revision FROM workspace'),
+      this.db.prepare('SELECT payload FROM ledger_chart ORDER BY id')
+    ]);
+    const head=header.results[0] as unknown as Head;
+    if(head.mode==='restoring'||Number(legacy.results[0].revision)>0) throw new HttpError(409,'workspace_unavailable');
+    return {through:head.sequence,accounts:parseRows<JournalAccount>(chart.results as Row[]).sort((a,b)=>Number(Boolean(a.componentOf))-Number(Boolean(b.componentOf)))};
+  }
+  async backupEvents(after:number,through:number) {
+    return parseRows<JournalEvent>((await this.db.prepare('SELECT payload FROM ledger_event WHERE seq>? AND seq<=? ORDER BY seq LIMIT ?')
+      .bind(after,through,pageLimit).all<Row>()).results);
+  }
+  async startRestore(id:string,hash:string,through:number,chartParts:number) {
+    const result=await this.db.prepare("UPDATE ledger_head SET mode='restoring',restore_id=?,restore_hash=?,restore_through=?,restore_chart_parts=? WHERE mode='empty' AND revision=0 AND (SELECT revision FROM workspace)=0 RETURNING revision")
+      .bind(id,hash,through,chartParts).first();
+    if(!result) {
+      const head=await this.head();
+      if(head.mode!=='restoring'||head.restore_id!==id||head.restore_part===0&&head.restore_hash!==hash) throw new HttpError(409,'restore_requires_empty_workspace');
+    }
+    return this.head();
+  }
+  private async plan(command:LedgerCommand,sequence:number,restoring:boolean):Promise<LedgerStatement[]> {
+    const {accounts,events}=command;
+    if(new Set(accounts.map(item=>item.id)).size!==accounts.length || new Set(events.map(item=>item.id)).size!==events.length) throw new HttpError(422,'duplicate_in_command');
+    // Read only chart rows and reversal targets referenced by this command.
+    const ids=distinct([...accounts.flatMap(item=>item.componentOf?[item.id,item.componentOf]:[item.id]),...events.flatMap(event=>event.postings.map(line=>line.account))]);
+    const refs=distinct(events.flatMap(event=>[event.reverses,event.revises].filter((id):id is string=>id!==undefined)));
+    const [priorChart,originals,reversals]=await this.db.batch<Record<string,unknown>>([
+      this.db.prepare('SELECT payload FROM ledger_chart WHERE id IN (SELECT value FROM json_each(?)) OR id IN (SELECT json_extract(payload,\'$.componentOf\') FROM ledger_chart WHERE id IN (SELECT value FROM json_each(?)))').bind(json(ids),json(ids)),
+      this.db.prepare('SELECT payload FROM ledger_event WHERE id IN (SELECT value FROM json_each(?))').bind(json(refs)),
+      this.db.prepare('SELECT payload FROM ledger_event WHERE reverses IN (SELECT value FROM json_each(?))').bind(json(refs))
+    ]);
+    const chart=parseRows<JournalAccount>(priorChart.results as Row[]);
+    const originalsById=new Map(parseRows<JournalEvent>(originals.results as Row[]).map(event=>[event.id,event]));
+    const existingEvents=[...originalsById.values(),...parseRows<JournalEvent>(reversals.results as Row[]).filter(event=>!originalsById.has(event.id))];
+    const priorIds=new Set(chart.map(account=>account.id));
+    let book;
+    try {
+      const today=restoring?null:singaporeDate();
+      if(today&&events.some(event=>event.posted!==null && event.posted>today)) throw new Error('future_event');
+      if([...chart,...accounts].some(account=>account.role==='transit')) throw new Error('transit_requires_import');
+      book=append({version:2,accounts:chart,events:existingEvents},accounts,events);
+      if(book.events.length!==existingEvents.length+events.length) throw new Error('duplicate_event');
+    } catch {throw new HttpError(422,'invalid_posting');}
+    const inserted=book.accounts.filter(account=>!priorIds.has(account.id));
+    const rows=book.events.slice(existingEvents.length).map((event,index)=>({seq:sequence+index+1,event}));
+    if(!restoring && inserted.length) {
+      const count=await this.db.prepare('SELECT count(*) AS n FROM ledger_chart').first<number>('n');
+      if((count??0)+inserted.length>512) throw new HttpError(413,'account_limit');
+    }
+    const output:LedgerStatement[]=[];
+    if(inserted.length) output.push(this.db.prepare("INSERT INTO ledger_chart SELECT value->>'$.id',value FROM json_each(?)").bind(json(inserted)));
+    if(!rows.length) return output;
+    const records=json(rows);
+    output.push(
+      this.db.prepare("INSERT INTO ledger_event SELECT value->>'$.seq',value->>'$.event.id',value->>'$.event.posted',value->>'$.event.reverses',value->'$.event' FROM json_each(?) ORDER BY key").bind(records),
+      this.db.prepare("INSERT INTO ledger_source SELECT s.value,e.value->>'$.event.id' FROM json_each(?) e,json_each(e.value,'$.event.sourceKeys') s").bind(records),
+      this.db.prepare("INSERT INTO ledger_line SELECT e.value->>'$.seq',p.value->>'$.account' FROM json_each(?) e,json_each(e.value,'$.event.postings') p").bind(records)
+    );
+    const byAccount=new Map(book.accounts.map(account=>[account.id,account]));
+    const byEvent=new Map(book.events.map(event=>[event.id,event]));
+    const totals=new Map<string,bigint>(),days=new Map<string,bigint>(),months=new Map<string,bigint>();
+    for(const {event} of rows) {
+      const original=event.reverses?byEvent.get(event.reverses)!:event;
+      const invested=event.postings.some(line=>byAccount.get(line.account)?.ownership?.purpose==='investment');
+      for(const line of event.postings) {
+        const units=BigInt(line.units),account=byAccount.get(line.account)!;
+        add(totals,line.account,units);
+        add(days,key(line.account,event.posted??''),units);
+        if(!event.posted||original.kind==='exchange'||original.kind==='trade'||!['income','expense'].includes(account.role)) continue;
+        const kind:FlowKind=invested||account.id.endsWith('/income/dividend')?'investment':account.role as 'income'|'expense';
+        add(months,key(event.posted.slice(0,7),account.currency,kind),-units);
+      }
+    }
+    const [oldTotals,oldDays,oldMonths]=await this.db.batch<Record<string,unknown>>([
+      this.db.prepare('SELECT account,units FROM ledger_total WHERE account IN (SELECT value FROM json_each(?))').bind(json([...totals.keys()])),
+      this.db.prepare("SELECT t.account,t.day,t.units FROM json_each(?) j JOIN ledger_day t ON t.account=j.value->>0 AND t.day=j.value->>1").bind(json([...days.keys()].map(value=>JSON.parse(value)))),
+      this.db.prepare("SELECT t.month,t.currency,t.kind,t.units FROM json_each(?) j JOIN ledger_month t ON t.month=j.value->>0 AND t.currency=j.value->>1 AND t.kind=j.value->>2").bind(json([...months.keys()].map(value=>JSON.parse(value))))
+    ]);
+    for(const item of oldTotals.results) add(totals,String(item.account),BigInt(String(item.units)));
+    for(const item of oldDays.results) add(days,key(String(item.account),String(item.day)),BigInt(String(item.units)));
+    for(const item of oldMonths.results) add(months,key(String(item.month),String(item.currency),String(item.kind)),BigInt(String(item.units)));
+    for(const [id,units] of totals) {
+      const account=byAccount.get(id)!;
+      if((account.role==='liability' && units>0n)||(account.ownership?.purpose==='receivable' && units<0n)) throw new HttpError(422,'negative_debt');
+    }
+    output.push(
+      this.db.prepare("INSERT INTO ledger_total SELECT value->>0,value->>1 FROM json_each(?) WHERE true ON CONFLICT(account) DO UPDATE SET units=excluded.units").bind(json([...totals].map(([id,units])=>[id,String(units)]))),
+      this.db.prepare("INSERT INTO ledger_day SELECT value->>0,value->>1,value->>2 FROM json_each(?) WHERE true ON CONFLICT(account,day) DO UPDATE SET units=excluded.units").bind(json([...days].map(([id,units])=>[...JSON.parse(id),String(units)]))),
+      this.db.prepare("INSERT INTO ledger_month SELECT value->>0,value->>1,value->>2,value->>3 FROM json_each(?) WHERE true ON CONFLICT(month,currency,kind) DO UPDATE SET units=excluded.units").bind(json([...months].map(([id,units])=>[...JSON.parse(id),String(units)])))
+    );
+    return output;
+  }
+}

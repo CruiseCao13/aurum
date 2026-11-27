@@ -1,0 +1,39 @@
+# Round 6 staging template. Copy to ignored .wrangler.private.toml after approval.
+name = "REPLACE_WITH_APPROVED_SEPARATE_WORKER"
+compatibility_date = "2026-11-01"
+main = "src/server/worker.ts"
+workers_dev = false
+preview_urls = false
+
+[build]
+command = "npm run build:incremental"
+
+[assets]
+directory = "./dist"
+binding = "ASSETS"
+run_worker_first = true
+
+[[d1_databases]]
+binding = "LEDGER"
+database_name = "REPLACE_WITH_APPROVED_D1"
+database_id = "REPLACE_WITH_APPROVED_D1_ID"
+migrations_dir = "migrations"
+
+[[r2_buckets]]
+binding = "PRIVATE_FILES"
+bucket_name = "REPLACE_WITH_APPROVED_PRIVATE_R2"
+
+[vars]
+APP_ORIGIN = "https://REPLACE_WITH_ACCESS_PROTECTED_HOST"
+
+# Add the approved Access-protected hostname route in staged config only.
+# Enable after the synthetic restore drill and reviewing quotas:
+# SCHEDULED_BACKUPS = "segmented"
+# MOOMOO_CONNECTION = "enabled"
+# [triggers]
+# crons = ["* * * * *"]
+#
+# Configure issuer, audience, owner and keys as Worker secrets.
+# Store MOOMOO_CLIENT_ID, MARKET_KEY_ID and MARKET_KEYS separately if approved.
+[observability]
+enabled = false
