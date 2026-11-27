@@ -25,7 +25,7 @@ export interface Env extends IdentityConfig {
   APP_ORIGIN?:string; FILE_KEY_ID?:string; FILE_KEYS?:string;
   BACKUP_KEY_ID?:string; BACKUP_KEYS?:string;
   SCHEDULED_BACKUPS?:string;
-  MOOMOO_CONNECTION?:string;MOOMOO_ACCOUNT_CONNECTION?:string;MOOMOO_CLIENT_ID?:string;TIGER_CONNECTION?:string;TIGER_CLIENT_ID?:string;MARKET_KEY_ID?:string;MARKET_KEYS?:string;
+  MOOMOO_CONNECTION?:string;MOOMOO_ACCOUNT_CONNECTION?:string;MOOMOO_CLIENT_ID?:string;TIGER_CONNECTION?:string;TIGER_ACCOUNT_CONNECTION?:string;TIGER_CLIENT_ID?:string;MARKET_KEY_ID?:string;MARKET_KEYS?:string;
 }
 const csp="default-src 'none'; script-src 'self'; worker-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
 const decoder=new TextDecoder('utf-8',{fatal:true});
@@ -111,7 +111,7 @@ function segmented(env:Env,ledger:IncrementalLedger) {
 }
 function market(env:Env,broker:Broker,account=false) {
   const clientId=broker==='tiger'?env.TIGER_CLIENT_ID:env.MOOMOO_CLIENT_ID;
-  const enabled=(broker==='tiger'?env.TIGER_CONNECTION:account?env.MOOMOO_ACCOUNT_CONNECTION:env.MOOMOO_CONNECTION)==='enabled';
+  const enabled=(broker==='tiger'?(account?env.TIGER_ACCOUNT_CONNECTION:env.TIGER_CONNECTION):account?env.MOOMOO_ACCOUNT_CONNECTION:env.MOOMOO_CONNECTION)==='enabled';
   if(!enabled||!env.LEDGER||!clientId||!env.APP_ORIGIN?.startsWith('https://')) return null;
   try {
     const encryption=new Encryption('market',env.MARKET_KEY_ID,env.MARKET_KEYS);
@@ -193,10 +193,10 @@ async function incremental(request:Request,env:Env,path:string,identity:{subject
     }
     return json({quotes,connected});
   }
-  const marketRoute=/^\/markets\/(tiger|moomoo|moomoo-account)\/(status|connect|disconnect|callback|quotes|snapshot)$/.exec(path);
+  const marketRoute=/^\/markets\/(tiger|moomoo|tiger-account|moomoo-account)\/(status|connect|disconnect|callback|quotes|snapshot)$/.exec(path);
   if(marketRoute) {
-    const account=marketRoute[1]==='moomoo-account';
-    const broker=account?'moomoo':marketRoute[1] as Broker,action=marketRoute[2];
+    const account=marketRoute[1].endsWith('-account');
+    const broker=marketRoute[1].startsWith('tiger')?'tiger':'moomoo',action=marketRoute[2];
     const configuration=market(env,broker,account);
     if(action==='status'&&request.method==='GET') return json({available:!!configuration,connected:configuration?await configuration.vault.connected():false});
     if(!configuration) throw new HttpError(503,'market_disabled');

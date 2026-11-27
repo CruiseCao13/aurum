@@ -68,3 +68,5 @@ Normalized CSV retains optional supplied activity, booking and settlement timest
 `POST /api/v2/archives` 可接受标准 UUID v4 的 `Idempotency-Key`，会复用同一加密归档头。逐段 `PUT`/ `GET` 保持原有顺序。客户端在内存续接，同一会话可以恢复网络中断，下载的 ZIP 使用现有 `.ae1` 段布局。授权和访问限制保持不变。
 
 `POST /api/v2/restore/verify` 对加密 ZIP 独立试恢复后返回创建时间、计数及绑定文件摘要的证明。长期数据管理使用 `/api/v2/data/` 下的备份偏好、历史、准备、覆盖和重置接口。覆盖和重置须经过近期签发的 Access 所有者会话、完整安全备份及二次确认。旧空库分段恢复仍支持 `If-Match` 以便续接。
+
+账单的预览确认在前端串接加密暂存和入账两个服务端请求。失败后读取权威修订和批次状态再续接。恢复接口在提交后返回完整性结果 `verified`，以及核验成功时的账本总览。重复提交相同确认令牌复用原收据，防止响应丢失导致二次覆盖。

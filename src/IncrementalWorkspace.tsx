@@ -273,7 +273,7 @@ export function IncrementalWorkspace({demo}:{demo:(exit:()=>void)=>ReactNode}) {
     <h1>{tr('Your wealth workspace','你的财富工作区')}</h1>
     <p role="status">{pending?tr('Opening your workspace…','正在打开工作区…'):tr('Your accounts, statements and reports, together.','账户、账单和财报都在这里。')}</p>
     {errorBox}
-    {restoring&&<PrivateRestorePanel tr={tr}/>}
+    {restoring&&<PrivateRestorePanel tr={tr} onRestored={load}/>}
     {!pending&&<button className="primary" onClick={()=>void load()}>{tr('Open workspace','打开工作区')}<ArrowRight size={17}/></button>}
   </div></main>;
 
@@ -361,10 +361,9 @@ export function IncrementalWorkspace({demo}:{demo:(exit:()=>void)=>ReactNode}) {
             newAccount={()=>open('account')} openStatus={()=>{setOpenReadiness(true);navigate('settings');}}/>
         </>}
         {tab==='markets'&&<WorkspaceMarkets tr={tr} masked={prefs.masked} format={format} watchlist={prefs.watchlist} setWatchlist={watchlist=>changePrefs({watchlist})}
-          importFiles={statementImport} newAccount={()=>navigate('assets')} ledgerBalance={groups(eligible.filter(row=>kindOf(row)==='investment'))}/>}
+          importFiles={statementImport} newAccount={()=>navigate('assets')} revision={view.revision} ledgerBalance={groups(eligible.filter(row=>kindOf(row)==='investment'))}/>}
         {tab==='settings'&&<WorkspaceSettings prefs={prefs} setPrefs={changePrefs} tr={tr} openDemo={enterDemo}
-          connections={()=>navigate('markets')} showReadiness={openReadiness} signOut={()=>open('logout')} onReset={next=>{setView(next);setRecent(null);setReturns([]);setStatement(null);setConflict(false);}}
-          restoreBase={view.revision===0||view.emptyAfterReset?view.revision:undefined}/>}
+          connections={()=>navigate('markets')} showReadiness={openReadiness} signOut={()=>open('logout')} onReset={next=>{setView(next);setRecent(null);setReturns([]);setStatement(null);setConflict(false);}}/>}
       </div>
     </main>
     {sheet&&<WorkspaceSheet title={operation?tr('Review','核对'):title} tr={tr} close={close}>

@@ -5,11 +5,21 @@ export type BackupDownload={id:string;parts:Uint8Array[];size:number};
 const intent={'X-Aurum-Intent':'write'};
 export const createBackupDownload=(id:string):BackupDownload=>({id,parts:[],size:0});
 
-export async function buildSafetyBackup(job:{id:string;next:number},progress:(done:number,total:number)=>void) {
+export async function buildSafetyBackup(job:{id:string;next:number},progress:(done:number,total:number)=>void,waiting:()=>void) {
   const headers={...intent,'Idempotency-Key':job.id};
-  const state=await requestV2<BackupInfo>('archives',{method:'POST',headers});
+  async function write<T>(path:string,method:string) {
+    for(let attempt=0;;attempt++) {
+      try {return await requestV2<T>(path,{method,headers});}
+      catch(error) {
+        if(attempt>=2||!(error instanceof LedgerHttpError)||error.status!==429) throw error;
+        waiting();
+        await new Promise(resolve=>setTimeout(resolve,60_000));
+      }
+    }
+  }
+  const state=await write<BackupInfo>('archives','POST');
   if(!state.complete) for(let part=job.next;part<state.parts;part++) {
-    await requestV2('archives/'+state.id+'/'+part,{method:'PUT',headers});
+    await write('archives/'+state.id+'/'+part,'PUT');
     job.next=part+1;
     progress(part+1,state.parts);
   }

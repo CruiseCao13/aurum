@@ -4,13 +4,13 @@ import type {Translate} from './WorkspaceForms.tsx';
 
 type Segment=ReturnType<typeof import('./backup-zip.ts').readBackupZip>;
 
-export function PrivateRestorePanel({tr,base=0}:{tr:Translate;base?:number}) {
+export function PrivateRestorePanel({tr,onRestored,base=0}:{tr:Translate;onRestored:()=>Promise<void>;base?:number}) {
   const [archive,setArchive]=useState<Segment|null>(null);
   const [busy,setBusy]=useState(false);
   const [message,setMessage]=useState('');
   const zh=tr('en','zh')==='zh';
   async function preview(file:File) {
-    setArchive(null);setBusy(true);setMessage('');
+    setArchive(null);setBusy(true);setMessage(tr('Reading the encrypted backup…','正在读取加密备份…'));
     try {
       const {backupZipLimit,readBackupZip}=await import('./backup-zip.ts');
       if(file.size>backupZipLimit+1024*1024) throw new Error();
@@ -34,16 +34,17 @@ export function PrivateRestorePanel({tr,base=0}:{tr:Translate;base?:number}) {
         revision=(await write(part,revision)).revision;
       }
       setArchive(null);
-      setMessage(tr('Backup restored. Reload to view the recovered workspace.','备份已恢复，重新加载即可查看恢复后的工作区。'));
+      setMessage(tr('Backup restored. Opening your ledger…','备份已恢复，正在打开账本…'));
+      await onRestored();
     } catch(error) {setMessage(describeLedgerError(error,zh));}
     finally {setBusy(false);}
   }
   return <div className="form private-backup">
-    <label>{tr('Restore an encrypted ZIP','恢复加密 ZIP')}<input type="file" accept=".zip,application/zip" disabled={busy} onChange={event=>{
+    <label>{tr('Restore an encrypted ZIP','恢复加密 ZIP')}<input className="file-choice" type="file" accept=".zip,application/zip" disabled={busy} onChange={event=>{
       const file=event.currentTarget.files?.[0];event.currentTarget.value='';
       if(file) void preview(file);
     }}/></label>
-    {archive&&<button className="secondary" disabled={busy} onClick={()=>void restore()}>{tr('Verify and restore backup','验证并恢复备份')}</button>}
+    {archive&&<button className="secondary" disabled={busy} onClick={()=>void restore()}>{tr('Continue interrupted restore','继续恢复账本')}</button>}
     {message&&<p role="status" className="message">{message}</p>}
   </div>;
 }

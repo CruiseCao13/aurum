@@ -5,7 +5,7 @@ import {UnifiedEvidence} from './unified-evidence.ts';
 import {archiveId,SegmentedArchives,verifyBackupZip} from './segments.ts';
 import {HttpError} from './state.ts';
 import {sha256,type Encryption} from './crypto.ts';
-import type {IncrementalLedger} from './incremental.ts';
+import {ledgerProjection,type IncrementalLedger} from './incremental.ts';
 import type {LedgerStorage} from './ledger-storage.ts';
 import type {Files} from './archive.ts';
 import {replacement} from './ledger-replacement.ts';
@@ -70,15 +70,28 @@ export class LedgerManagement {
     const receipt=()=>this.db.prepare('SELECT previous_revision FROM ledger_data_change WHERE id=?')
       .bind(permit.nonce).first<number>('previous_revision');
     const previous=await receipt();
-    if(previous!==null) return {revision:previous+1,recovery:permit.recovery};
-    if((await this.ledger.assertReadable()).revision!==permit.revision) throw new HttpError(409,'data_revision_changed');
-    if(!(await this.archives.status(permit.recovery)).complete) throw new HttpError(409,'recovery_backup_required');
+    if(previous===null) {
+      if((await this.ledger.assertReadable()).revision!==permit.revision) throw new HttpError(409,'data_revision_changed');
+      if(!(await this.archives.status(permit.recovery)).complete) throw new HttpError(409,'recovery_backup_required');
+    }
     let recovered:Awaited<ReturnType<typeof verifyBackupZip>>|undefined;
     if(action==='restore') {
       if(!bytes||!permit.target||await sha256(bytes)!==permit.target.digest) throw new HttpError(422,'backup_preview_changed');
       recovered=await verifyBackupZip(this.key,bytes);
       if(recovered.id!==permit.target.id) throw new HttpError(422,'backup_preview_changed');
     }
+    const result=async()=>{
+      const revision=permit.revision+1;
+      if(!recovered) return {revision,recovery:permit.recovery};
+      try {
+        const view=await this.confirmRestored(revision,recovered);
+        return {revision,recovery:permit.recovery,verified:true,view};
+      } catch {
+        // The replacement has committed. A failed read must not turn it into a new replacement attempt.
+        return {revision,recovery:permit.recovery,verified:false};
+      }
+    };
+    if(previous!==null) return result();
     const statements=await replacement(this.db,permit,recovered);
     for(const {expected,bytes} of recovered?.originals??[]) {
       if(!this.files) throw new HttpError(503,'storage_unavailable');
@@ -87,12 +100,34 @@ export class LedgerManagement {
     try {await this.db.batch(statements);}
     catch(error) {
       const prior=await receipt();
-      if(prior!==null) return {revision:prior+1,recovery:permit.recovery};
+      if(prior!==null) return result();
       if((await this.ledger.head()).revision!==permit.revision) throw new HttpError(409,'data_revision_changed');
       throw error;
     }
-    return {revision:permit.revision+1,recovery:permit.recovery,
-      view:action==='restore'?await this.ledger.overview(singaporeDate().slice(0,7)):undefined};
+    return result();
+  }
+  private async confirmRestored(revision:number,recovered:Awaited<ReturnType<typeof verifyBackupZip>>) {
+    const month=singaporeDate().slice(0,7);
+    const [view,state,count]=await Promise.all([
+      this.ledger.overview(month),this.ledger.backupStart(),
+      this.db.prepare('SELECT count(*) AS n FROM ledger_event').first<number>('n')
+    ]);
+    const {totals,months}=ledgerProjection(recovered.book,recovered.book.events);
+    const expectedMonths=[...months].flatMap(([key,units])=>{
+      const [period,currency,kind]=JSON.parse(key);
+      return period===month?[{month:period,currency,kind,units:String(units)}]:[];
+    });
+    const equal=(left:unknown,right:unknown)=>JSON.stringify(left)===JSON.stringify(right);
+    const ordered=<T>(rows:T[],key:(row:T)=>string)=>[...rows].sort((a,b)=>key(a)<key(b)?-1:key(a)>key(b)?1:0);
+    if(view.revision!==revision||state.revision!==revision||view.sequence!==recovered.through||count!==recovered.through||
+      !equal(ordered(state.accounts,row=>row.id),ordered(recovered.book.accounts,row=>row.id))||
+      !equal(state.evidence,recovered.snapshot.evidence)||
+      !equal(state.legacy,recovered.snapshot.legacy)||
+      !equal(state.originals??[],ordered(recovered.originals.map(row=>row.expected),row=>row.id))||
+      !equal(view.balances,ordered([...totals].map(([account,units])=>({account,units:String(units)})),row=>row.account))||
+      !equal(view.monthly,ordered(expectedMonths,row=>row.currency+'/'+row.kind))||
+      (await this.ledger.assertReadable()).revision!==revision) throw new HttpError(409,'restore_check_incomplete');
+    return view;
   }
   async confirmEmpty(revision:number,currency:Currency) {
     const today=singaporeDate(),month=today.slice(0,7),reads=new LedgerReads(this.storage,this.ledger);

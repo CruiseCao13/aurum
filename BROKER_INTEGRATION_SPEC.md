@@ -49,3 +49,9 @@ Tiger 已发布可撤销的个人 OAuth2 和 HTTPS MCP 报价。Aurum 仅请求 
 Moomoo 行情沿用独立的 `quote:read`。账户快照通过另一份 `trade:read` 授权，仅接受一个明确的 `accid:`，拒绝通配账户或写权限。服务端逐次核对授权账户，再查询资金与持仓并去除卡号和内部账户编号。历史成交和自动入账保留在后续真实机构适配范围。 [授权文档](https://open.moomoo.com/api/overview/getting-started) · [资金](https://open.moomoo.com/api/trading/account/get-funds) · [持仓](https://open.moomoo.com/api/trading/account/get-positions)
 
 Workers 继续使用现有独立市场密钥环。所需开关为 `TIGER_CONNECTION=enabled`、`MOOMOO_CONNECTION=enabled` 或独立的 `MOOMOO_ACCOUNT_CONNECTION=enabled`，需对应官方客户端 ID 和精确回调。回调分别为 `/api/v2/markets/tiger/callback`、`/api/v2/markets/moomoo/callback`、`/api/v2/markets/moomoo-account/callback`。权限与实户适用性需要所有者在官方页面完成。Aurum 根据授权读取报价和快照。真实订阅费用需在官方页面核对。无实户授权时保持结单导入可用。 [Moomoo 权限](https://open.moomoo.com/api/overview/api-authority) · [Moomoo 费用](https://open.moomoo.com/api/overview/api-fee)
+
+### Tiger 账户快照与动态持仓估值
+
+Tiger 账户入口有独立的 OAuth 授权、会话代次和 `/api/v2/markets/tiger-account/callback`。启用条件为 `TIGER_ACCOUNT_CONNECTION=enabled`、官方客户端 ID、已登记的回调和独立市场密钥环。服务端仅接受 `api.account:read`，先确认授权唯一账户，再调用固定的资产和股票持仓查询，仅返回展示所需字段。账户号留在服务端。授权完成后打开券商面板会自动读取快照。Tiger Remote MCP 回包需要在经批准的实户验证中与合成契约测试分开核对。 [Tiger Remote MCP](https://docs-en.itigerup.com/docs/remote-mcp) · [Tiger 资产和持仓字段](https://docs-en.itigerup.com/docs/accounts)
+
+持仓可使用较结单日更新、同证券同币种且未过期的授权行情估算市值。用结单数量和报价做精确十进制运算，保留数量日期、报价时间、来源和时效。该估算与账单市值、券商权益和历史账本分开，暂不做跨币种汇总。

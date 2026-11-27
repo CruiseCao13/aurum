@@ -30,7 +30,6 @@ export function UnifiedImportPanel({revision,refresh,zh,format,chart,newAccount,
   const [deleting,setDeleting]=useState<string>();
   const [signIn,setSignIn]=useState(false);
   const [visible,setVisible]=useState(20);
-  const [review,setReview]=useState<string[]>([]);
   const [storageFault,setStorageFault]=useState(false);
   const field=useRef<HTMLInputElement>(null);
   const chooser=useRef<ReturnType<typeof setTimeout>|undefined>(undefined);
@@ -71,9 +70,11 @@ export function UnifiedImportPanel({revision,refresh,zh,format,chart,newAccount,
 
   async function synchronize() {
     await refresh();
-    setContext(await requestV2<ReviewView>('evidence'));
+    const next=await requestV2<ReviewView>('evidence');
+    setContext(next);
+    return next;
   }
-  async function perform(effect:()=>Promise<void>) {
+  async function perform(effect:()=>Promise<unknown>) {
     if(active.current) return;
     active.current=true;setBusy(true);setMessage('');setFailed('');setStorageFault(false);setSignIn(false);
     try {await effect();}
@@ -109,6 +110,7 @@ export function UnifiedImportPanel({revision,refresh,zh,format,chart,newAccount,
     selector.value='';
     if(!files.length) {setMessage(tr('No file selected.','未选择文件。'));return;}
     void perform(async()=>{
+      setDrafts([]);setAssigned({});
       if(files.length>10) {setFailed(tr('Choose up to 10 files at a time.','每次最多选择 10 份文件。'));return;}
       const parsed:Draft[]=[],unread:string[]=[];
       const known=new Set<string>();
@@ -138,38 +140,61 @@ export function UnifiedImportPanel({revision,refresh,zh,format,chart,newAccount,
           unread.push(file.name+' · '+(detail??errors.file_read_failed));
         }
       }
-      if(parsed.length) {setDrafts(parsed);setAssigned({});}
-      setMessage(parsed.length?tr('Files ready. Check the preview before uploading.','文件已读取，请核对预览后上传。'):'');
+      setDrafts(parsed);
+      setMessage(parsed.length?tr('Files recognized. Review the details before confirming.','文件已识别。请核对明细后确认。'):'');
       if(unread.length) setFailed(unread.join('\n'));
     });
   }
-  function saveDrafts() {
+  function confirmDrafts() {
     void perform(async()=>{
-      let nextRevision=revision,saved=0,skipped=0;
+      let nextRevision=revision,posted=0,stored=0,skipped=0;
       const done=new Set<string>();
       try {
         for(const draft of drafts) {
-          const account=single(draft.doc)?selection(draft):undefined;
-          if(single(draft.doc)&&!account) throw new LedgerHttpError(422,'statement_account_mismatch');
-          setMessage(tr('Uploading to encrypted storage','正在上传至加密存储')+': '+draft.doc.name);
-          try {
-            const result=await unifiedWrite('evidence/stage',nextRevision,{batch:draft.id,mime:draft.mime,account:account||undefined,
-              document:draft.doc,bytes:encode(draft.bytes)});
-            nextRevision=result.revision;saved++;setReview(previous=>[...previous,draft.id]);
-          } catch(error) {
-            if(error instanceof LedgerHttpError&&error.code==='duplicate_original') skipped++;
-            else throw error;
+          const prior=context?.evidence.batches.find(batch=>batch.id===draft.id);
+          if(!prior) {
+            const account=single(draft.doc)?selection(draft):undefined;
+            if(single(draft.doc)&&!account) throw new LedgerHttpError(422,'statement_account_mismatch');
+            setMessage(tr('Encrypting and uploading…','正在加密上传…')+' '+draft.doc.name);
+            try {
+              const result=await unifiedWrite('evidence/stage',nextRevision,{batch:draft.id,mime:draft.mime,account:account||undefined,
+                document:draft.doc,bytes:encode(draft.bytes)});
+              nextRevision=result.revision;
+            } catch(error) {
+              if(!(error instanceof LedgerHttpError&&error.code==='duplicate_original')) throw error;
+              skipped++;
+              done.add(draft.id);
+              continue;
+            }
           }
+          if(!prior||prior.status==='pending') {
+            setMessage(tr('Confirming in the ledger…','正在确认入账…')+' '+draft.doc.name);
+            const result=await unifiedWrite('evidence/action',nextRevision,{action:'confirm',id:draft.id});
+            nextRevision=result.revision;
+          }
+          if(prior?.status==='reversed') skipped++;
+          else if(draft.doc.status==='unsupported') stored++;
+          else posted++;
           done.add(draft.id);
         }
+      } catch(error) {
+        // Recover the authoritative revision and whether upload or posting already committed.
+        try {await synchronize();}
+        catch { /* Keep the current draft for retry if the connection is still down. */ }
+        throw error;
       } finally {
         setDrafts(previous=>previous.filter(draft=>!done.has(draft.id)));
-        setMessage(tr('Checking encrypted upload','正在核对加密上传'));
-        try {await synchronize();}
-        catch(error) {setFailed(describeLedgerError(error,zh));}
       }
-      setMessage(tr('Encrypted files saved: '+saved,'已加密保存 '+saved+' 份')+
-        (skipped?tr(' · Duplicates: '+skipped,' · 重复 '+skipped+' 份'):''));
+      setMessage(tr('Refreshing balances and reports…','正在更新余额及财报…'));
+      try {await synchronize();}
+      catch(error) {
+        setFailed(describeLedgerError(error,zh));
+        setMessage(tr('Confirmation completed. Latest balances could not be loaded.','确认已完成，最新余额未能加载。'));
+        return;
+      }
+      setMessage(tr('Confirmed statements: '+posted,'已确认账单 '+posted+' 份')+
+        (stored?tr(' · Originals saved: '+stored,' · 已保留原件 '+stored+' 份'):'')+
+        (skipped?tr(' · Duplicates or withdrawn: '+skipped,' · 重复或已撤回 '+skipped+' 份'):''));
     });
   }
   function action(body:unknown) {
@@ -179,8 +204,8 @@ export function UnifiedImportPanel({revision,refresh,zh,format,chart,newAccount,
       setDeleting(undefined);
       setMessage(tr('Entry saved. Refreshing balances…','已入账，正在更新余额…'));
       try {await synchronize();}
-      catch {setFailed(tr('The entry is saved. Reload to see the latest balances.','已入账，请刷新查看最新余额。'));}
-      finally {setMessage(tr('Ledger updated.','账本已更新。'));}
+      catch {setFailed(tr('The entry is saved. Reload to see the latest balances.','已入账，请刷新查看最新余额。'));setMessage('');return;}
+      setMessage(tr('Ledger updated.','账本已更新。'));
     });
   }
   return <section className="panel statement-workflow">
@@ -207,9 +232,17 @@ export function UnifiedImportPanel({revision,refresh,zh,format,chart,newAccount,
         </select></label>}
         {single(draft.doc)&&!candidates(draft.doc).length&&newAccount&&<button className="secondary compact" onClick={newAccount}>{tr('Add a matching account','添加同币种账户')}</button>}
         {draft.doc.status==='unsupported'&&draft.doc.format!=='image'&&<p className="muted">{tr('The file can be kept as an original. Its contents cannot be posted automatically.','可保留文件原件，内容暂不能自动入账。')}</p>}
+        {!!draft.doc.statementCheck?.mismatch.length&&<p className="message error">{tr('The statement has a balance discrepancy. Review it before confirming.','账单余额无法对平，请核对后确认。')}</p>}
         {rows(draft.doc,3)}
+        {(draft.doc.rows?.length??0)>3&&<details className="unified-evidence-row">
+          <summary>{tr('Show more transactions','查看更多流水')}</summary>
+          {rows({...draft.doc,rows:draft.doc.rows?.slice(3)},100)}
+          {(draft.doc.rows?.length??0)>103&&<p className="muted">{tr('Showing the first 103 transactions.','预览显示前 103 笔流水。')}</p>}
+        </details>}
       </div>)}
-      <button className="primary" onClick={saveDrafts} disabled={busy||drafts.some(draft=>single(draft.doc)&&!selection(draft))}>{tr('Save for confirmation','保存待确认账单')}</button>
+      <button className="primary" onClick={confirmDrafts} disabled={busy||drafts.some(draft=>single(draft.doc)&&!selection(draft)&&
+        !context?.evidence.batches.some(batch=>batch.id===draft.id))}>{drafts.every(draft=>draft.doc.status==='unsupported')?
+          tr('Save originals','保存原件'):tr('Confirm import','确认导入')}</button>
     </div>}
     {!!context?.evidence.batches.length&&<h3 className="section-title">{tr('Statement history','账单记录')}</h3>}
     {context?.evidence.batches.some(batch=>batch.status==='reversed')&&<div className="form">
@@ -218,7 +251,7 @@ export function UnifiedImportPanel({revision,refresh,zh,format,chart,newAccount,
     {context?.evidence.batches.filter(batch=>removed||batch.status!=='reversed').slice(-visible).reverse().map(batch=>{
       const documents=context.evidence.documents.filter(doc=>batch.documents.includes(doc.id));
       const originalsOnly=documents.length>0&&documents.every(doc=>doc.status==='unsupported');
-      return <details className="unified-evidence-row" key={batch.id} open={review.includes(batch.id)&&batch.status==='pending' || undefined}>
+      return <details className="unified-evidence-row" key={batch.id} >
         <summary><span dir="auto">{documents.map(doc=>doc.name).join(', ')}</span><small>{batch.status==='pending'?tr('Pending review','待确认'):batch.status==='reversed'?tr('Reversed','已冲销'):tr('Confirmed','已确认')}</small></summary>
         <div className="form">
           {documents.map(doc=>{
@@ -246,7 +279,7 @@ export function UnifiedImportPanel({revision,refresh,zh,format,chart,newAccount,
           })}
           {batch.status!=='reversed'&&<button className="secondary compact" disabled={busy}
             onClick={()=>{setFailed('');setSignIn(false);setDeleting(batch.id);}}>{tr('Delete statement','删除账单')}</button>}
-          {batch.status==='pending'&&(originalsOnly||documents.some(doc=>doc.status==='parsed'))&&<button className="primary" disabled={busy}
+          {batch.status==='pending'&&!drafts.some(draft=>draft.id===batch.id)&&(originalsOnly||documents.some(doc=>doc.status==='parsed'))&&<button className="primary" disabled={busy}
             onClick={()=>action({action:'confirm',id:batch.id})}>{originalsOnly?tr('Keep original','保留原件'):tr('Confirm statement','确认入账')}</button>}
         </div>
       </details>;

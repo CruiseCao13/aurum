@@ -177,7 +177,7 @@ test('D1 Worker authentication, migration, guarded batches, replay, recovery and
           await button('Save account',dialog()).click();
           await page.getByRole('status').filter({hasText:'Account added.'}).waitFor();
         }
-        async function saveStatement(path,expected) {
+        async function saveStatement(path,expected,{originalOnly=false,capture=false,interrupt=false}={}) {
           const field=page.locator('input[aria-label="Choose files"]:enabled');
           if(path===original) {
             const [picker]=await Promise.all([page.waitForEvent('filechooser'),field.tap()]);
@@ -186,10 +186,24 @@ test('D1 Worker authentication, migration, guarded batches, replay, recovery and
           } else await field.setInputFiles(path);
           await page.getByRole('heading',{name:'Review files'}).waitFor();
           if(expected) await page.getByLabel('Statement account').selectOption({label:expected+' · SGD'});
-          await button('Save for confirmation').click();
-          await page.getByText(/Encrypted files saved: 1/).waitFor();
+          assert.equal(await button('Save for confirmation').count(),0);
+          if(capture) await page.screenshot({path:join(output,'04-statement.png'),fullPage:true});
+          const confirm=button(originalOnly?'Save originals':'Confirm import');
+          if(interrupt) {
+            await page.route('**/api/v2/evidence/action',route=>route.fulfill({status:503,json:{error:'storage_unavailable'}}),{times:1});
+          }
+          await confirm.click();
+          if(interrupt) {
+            await page.getByRole('alert').filter({hasText:'Private document storage is unavailable'}).waitFor();
+            const current=await ok(await get7(live,'evidence'));
+            const draft=current.evidence.documents.find(row=>row.name===path.split('/').at(-1));
+            assert.ok(current.evidence.batches.some(batch=>batch.status==='pending'&&batch.documents.includes(draft.id)));
+            await confirm.click();
+          }
+          await page.getByRole('status').filter({hasText:originalOnly?'Originals saved: 1':'Confirmed statements: 1'}).waitFor();
           const file=page.locator('details').filter({has:page.locator('summary').filter({hasText:path.split('/').at(-1)})});
-          await file.locator('summary + div').waitFor();
+          await file.locator('summary').waitFor();
+          assert.match(await file.locator('summary').innerText(),/Confirmed/);
           return file;
         }
         await page.goto(host);
@@ -239,13 +253,10 @@ test('D1 Worker authentication, migration, guarded batches, replay, recovery and
         const broken=page.getByLabel('Choose files');
         await broken.setInputFiles({name:'unreadable.pdf',mimeType:'application/pdf',buffer:Buffer.from('%PDF-broken document')});
         await page.getByRole('alert').filter({hasText:'This PDF could not be read'}).waitFor();
-        const bank=await saveStatement(original,'Daily account');
+        const bank=await saveStatement(original,'Daily account',{capture:true});
+        await bank.locator('summary').click();
         await bank.getByText('4 extracted transaction rows',{exact:true}).waitFor();
         assert.equal(await bank.locator('.message.error').count(),0);
-        await page.screenshot({path:join(output,'04-statement.png'),fullPage:true});
-        await button('Confirm statement',bank).click();
-        await page.getByText('Ledger updated.',{exact:true}).waitFor();
-        await bank.locator('summary').click();
         await bank.getByText('Balance reconciled',{exact:true}).waitFor();
         const afterUpload=await ok(await get7(live,'wealth-history?currency=SGD&range=ALL'));
         assert.equal(beforeUpload.points.at(-1).net,'141000');
@@ -257,25 +268,17 @@ test('D1 Worker authentication, migration, guarded batches, replay, recovery and
           selectedDates.map(()=>null));
         await page.locator('input[aria-label="Choose files"]:enabled').setInputFiles(original);
         await page.getByRole('heading',{name:'Review files'}).waitFor();
-        await button('Save for confirmation').click();
-        await page.getByText(/Encrypted files saved: 0 · Duplicates: 1/).waitFor();
+        await button('Confirm import').click();
+        await page.getByText(/Confirmed statements: 0 · Duplicates or withdrawn: 1/).waitFor();
 
-        const overlap=await saveStatement('tests/fixtures/round4/overlap.csv','Daily account');
-        await button('Confirm statement',overlap).click();
-        await page.getByText('Ledger updated.',{exact:true}).waitFor();
-        const photo=await saveStatement('tests/fixtures/round4/receipt.png');
-        await button('Keep original',photo).click();
-        await page.getByText('Ledger updated.',{exact:true}).waitFor();
-        const observation=await saveStatement('tests/fixtures/round4/receipt-ocr.json');
-        await button('Confirm statement',observation).click();
-        await page.getByText('Ledger updated.',{exact:true}).waitFor();
+        await saveStatement('tests/fixtures/round4/overlap.csv','Daily account',{interrupt:true});
+        await saveStatement('tests/fixtures/round4/receipt.png',undefined,{originalOnly:true});
+        await saveStatement('tests/fixtures/round4/receipt-ocr.json');
         const imageHash=createHash('sha256').update(readFileSync('tests/fixtures/round4/receipt.png')).digest('hex');
         const attached=await ok(await get7(live,'evidence'));
         assert.ok(attached.evidence.links.some(link=>link.document===imageHash&&link.locator==='I1'));
 
-        const tiger=await saveStatement('tests/fixtures/round8/tiger-sample.pdf');
-        await button('Confirm statement',tiger).click();
-        await page.getByText('Ledger updated.',{exact:true}).waitFor();
+        await saveStatement('tests/fixtures/round8/tiger-sample.pdf');
         const overview=await ok(await get7(live,'overview?month=2026-11'));
         const byName=Object.fromEntries(overview.chart.map(row=>[row.label,row.id]));
         const amounts=Object.fromEntries(overview.balances.map(row=>[row.account,row.units]));
@@ -283,19 +286,36 @@ test('D1 Worker authentication, migration, guarded batches, replay, recovery and
         assert.equal(amounts[byName['Reserve account']],'21000');
         assert.equal(overview.sequence,8);
 
+        const quoteAt='2026-11-30T15:00:00.000Z';
+        await page.clock.setFixedTime(new Date(quoteAt));
+        await page.route('**/api/v2/markets/quotes?*',route=>route.fulfill({json:{connected:true,quotes:[{
+          symbol:'US.TEST',name:'Synthetic stock',currency:'USD',date:quoteAt.slice(0,10),time:quoteAt,price:'250.00',
+          freshness:'delayed',broker:'tiger'
+        }]}}));
+        await page.route('**/api/v2/markets/tiger-account/status',route=>route.fulfill({json:{available:true,connected:true}}));
+        await page.route('**/api/v2/markets/tiger-account/snapshot',route=>route.fulfill({json:{
+          observedAt:quoteAt,broker:'Tiger',currency:'USD',funds:{total_assets:'200.00',cash:'51.25'},positions:[]
+        }}));
         await nav('markets');
         await page.getByText('US.TEST',{exact:true}).waitFor();
         await page.locator('.holding-row summary').click();
         await page.getByText('USD 208.80',{exact:true}).waitFor();
+        await page.getByText('Estimated value at latest quote',{exact:true}).waitFor();
+        await page.getByText('USD 1,500.00',{exact:true}).waitFor();
         await page.getByLabel('Watch symbol').fill('US.AAPL');await button('Add').click();
         await button('US.AAPL').waitFor();
         await page.screenshot({path:join(output,'05-markets.png'),fullPage:true});
         await page.getByRole('button',{name:/Tiger/}).click();
+        await dialog().getByText('USD 51.25',{exact:true}).waitFor();
         await dialog().getByRole('link',{name:'Official authorization requirements'}).waitFor();
         await button('Close',dialog()).click();
         await page.getByRole('button',{name:/Moomoo/}).click();
         await dialog().getByRole('link',{name:'Official authorization requirements'}).waitFor();
         await button('Close',dialog()).click();
+        await page.unroute('**/api/v2/markets/quotes?*');
+        await page.unroute('**/api/v2/markets/tiger-account/status');
+        await page.unroute('**/api/v2/markets/tiger-account/snapshot');
+        await page.clock.setFixedTime(new Date());
 
         await nav('assets');
         await page.getByRole('button',{name:/Daily account/}).click();
@@ -366,7 +386,7 @@ test('D1 Worker authentication, migration, guarded batches, replay, recovery and
         await page.getByLabel('基准币种').selectOption('SGD');
         await page.getByLabel('外观').selectOption('light');
         await page.getByLabel('语言').selectOption('en');
-        await page.getByText('Workspace status',{exact:true}).click();await button('Check connection').click();
+        await page.getByText('Workspace status',{exact:true}).click();
         await page.locator('.readiness-list').getByText('Available',{exact:true}).first().waitFor();
         await page.screenshot({path:join(output,'06-settings.png'),fullPage:true});
 
@@ -417,7 +437,6 @@ test('D1 Worker authentication, migration, guarded batches, replay, recovery and
         await desktop.close();
         assert.deepEqual(uncaught,[]);
         const beforeReset=await ok(await get7(live,'overview?month=2026-11'));
-        const intactZip=readFileSync(downloaded);
         const corrupted={...bundle};
         const last=entries.at(-1)[0];
         const envelope=JSON.parse(Buffer.from(corrupted[last]).toString());
@@ -432,10 +451,15 @@ test('D1 Worker authentication, migration, guarded batches, replay, recovery and
         const staleIdentity=await token(firstKeys.privateKey,{iat:Math.floor(Date.now()/1000)-3600});
         assert.deepEqual(await ok(await r7(live,'data/identity',{headers:headers(staleIdentity)})),{recent:false});
         const zipField=page.getByLabel('Select an encrypted ZIP to verify');
+        await zipField.setInputFiles({name:'broken.zip',mimeType:'application/zip',buffer:Buffer.from(corrupt)});
+        await page.locator('#restore-backup').getByRole('alert').filter({hasText:'Recovery failed.'}).waitFor();
+        assert.equal(await page.locator('#reset-ledger').getByRole('alert').count(),0);
+        assert.equal(await button('Restore backup').isDisabled(),true);
         const [zipChooser]=await Promise.all([page.waitForEvent('filechooser'),zipField.tap()]);
         await zipChooser.setFiles(downloaded);
-        await button('Verify recovery').click();
-        await page.getByText('Independent recovery check passed.',{exact:true}).waitFor();
+        await page.locator('#restore-backup').getByRole('status').filter({hasText:'Independent recovery check passed.'}).waitFor();
+        assert.equal(await button('Verify recovery').count(),0);
+        assert.equal(await page.locator('#reset-ledger').getByRole('status').count(),0);
         await page.getByText(/2 accounts · 8 entries · 5 evidence records · 5 originals/).waitFor();
         assert.deepEqual(await ok(await get7(live,'overview?month=2026-11')),beforeReset);
 
@@ -458,20 +482,20 @@ test('D1 Worker authentication, migration, guarded batches, replay, recovery and
         const recoveryRequired=await ok(await write7(live,'data/prepare',0,{action:'reset',recovery:randomUUID()}),404);
         assert.equal(recoveryRequired.error,'segment_missing');
         assert.equal((await write7(live,'data/reset',0,{permit:'no-confirmation'})).status,422);
-        const proof=await ok(await write7(live,'restore/verify',0,intactZip,'POST','application/zip'));
+        const proof=await ok(await write7(live,'restore/verify',0,readFileSync(downloaded),'POST','application/zip'));
         assert.equal((await write7(live,'data/reset',0,{permit:proof.proof,confirmation:'reset-ledger'})).status,422);
 
-        await button('Review ledger reset').click();
+        await button('Reset ledger').click();
         await dialog().getByRole('heading',{name:'Reset ledger?'}).waitFor();
-        assert.equal(await button('Confirm ledger reset',dialog()).isDisabled(),true);
+        await dialog().getByText('All accounts, transactions and evidence will be cleared.',{exact:false}).waitFor();
+        assert.equal(await dialog().getByRole('status').count(),0);
         await page.screenshot({path:join(output,'12-clear-confirmation.png')});
         await button('Close',dialog()).click();
         assert.deepEqual(await ok(await get7(live,'overview?month=2026-11')),beforeReset);
 
         const localDb=await live.getD1Database('LEDGER');
         await localDb.prepare("CREATE TRIGGER synthetic_abort_reset BEFORE DELETE ON ledger_event BEGIN SELECT RAISE(ABORT,'synthetic_stop'); END").run();
-        await button('Review ledger reset').click();
-        await dialog().getByRole('checkbox',{name:'I understand the effect on the current ledger.'}).check();
+        await button('Reset ledger').click();
         await button('Confirm ledger reset',dialog()).click();
         await dialog().getByRole('alert').waitFor();
         assert.deepEqual(await ok(await get7(live,'overview?month=2026-11')),beforeReset);
@@ -490,16 +514,13 @@ test('D1 Worker authentication, migration, guarded batches, replay, recovery and
         await page.screenshot({path:join(output,'13-empty-verified.png')});
         await page.reload();
         await page.getByText('Backup and recovery',{exact:true}).click();
-        await button('Recheck empty workspace').click();
-        await page.getByText('Accounts, transactions, evidence, chart and reports are empty.',{exact:true}).waitFor();
+        assert.equal(await button('Recheck empty workspace').count(),0);
         await page.getByLabel('Select an encrypted ZIP to verify').setInputFiles(downloaded);
-        await button('Verify recovery').click();
-        await button('Review restore').click();
-        await dialog().getByRole('checkbox',{name:'I understand the effect on the current ledger.'}).check();
+        await button('Restore backup').click();
         await button('Confirm restore',dialog()).click();
-        await page.getByText(/Backup restored/).waitFor();
-        // The next phase starts a new ordinary-read window. Keep production's 90/minute guard.
-        await localDb.prepare("DELETE FROM throttle WHERE slot LIKE 'read:%'").run();
+        await page.locator('#restore-backup').getByRole('status').filter({hasText:'Backup restored and verified.'}).waitFor();
+        // Start a fresh request window for the independent, nonempty-ledger recovery scenario.
+        await localDb.prepare("DELETE FROM throttle WHERE slot LIKE 'read:%' OR slot LIKE 'verify-backup:%'").run();
         const restored=await ok(await get7(live,'overview?month=2026-11'));
         assert.deepEqual(restored.balances,beforeReset.balances);
         assert.equal(restored.sequence,8);
@@ -533,18 +554,15 @@ test('D1 Worker authentication, migration, guarded batches, replay, recovery and
         assert.equal(evidenceAfter.evidence.batches.find(batch=>batch.id===pendingImage.id).status,'reversed');
         await page.reload();await page.getByText('Backup and recovery',{exact:true}).click();
         await page.getByLabel('Select an encrypted ZIP to verify').setInputFiles(downloaded);
-        await button('Verify recovery').click();
-        await button('Review restore').click();
-        await dialog().getByRole('checkbox',{name:'I understand the effect on the current ledger.'}).check();
+        await button('Restore backup').click();
         await button('Confirm restore',dialog()).click();
-        await page.getByText(/Backup restored/).waitFor();
+        await page.locator('#restore-backup').getByRole('status').filter({hasText:'Backup restored and verified.'}).waitFor();
         assert.deepEqual((await ok(await get7(live,'overview?month=2026-11'))).balances,beforeReset.balances);
         const audit=(await localDb.prepare('SELECT action,recovery_id FROM ledger_data_change ORDER BY previous_revision').all()).results;
         assert.deepEqual(audit.map(item=>item.action),['reset','restore','restore']);
         assert.ok((await ok(await get7(live,'archives/'+audit.at(-1).recovery_id))).through>8);
 
-        await button('Review ledger reset').click();
-        await dialog().getByRole('checkbox',{name:'I understand the effect on the current ledger.'}).check();
+        await button('Reset ledger').click();
         await button('Confirm ledger reset',dialog()).click();
         await page.getByText('Accounts, transactions, evidence, chart and reports are empty.',{exact:true}).waitFor();
         assert.equal(await localDb.prepare("SELECT count(*) AS n FROM ledger_data_change WHERE action='reset'").first('n'),2);
@@ -597,7 +615,10 @@ test('D1 Worker authentication, migration, guarded batches, replay, recovery and
     const tenth='0010_ledger_lifecycle.sql';
     cpSync('migrations/'+tenth,join(migrationFolder,tenth));
     migrate('upgrade',migrationConfig);
-    const broken='0011_failure_test.sql';
+    const eleventh='0011_tiger_account.sql';
+    cpSync('migrations/'+eleventh,join(migrationFolder,eleventh));
+    migrate('upgrade',migrationConfig);
+    const broken='0012_failure_test.sql';
     writeFileSync(join(migrationFolder,broken),"DELETE FROM ledger_original;\nINSERT INTO absent_probe_table VALUES (1);");
     const failedMigration=spawnSync(cli,['d1','migrations','apply','LEDGER','--local','--config',migrationConfig,'--persist-to',join(temporary,'upgrade')],{
       env:{...process.env,CI:'true',WRANGLER_SEND_METRICS:'false'},encoding:'utf8'
@@ -606,7 +627,7 @@ test('D1 Worker authentication, migration, guarded batches, replay, recovery and
     const upgraded=boot('upgrade');
     const upgradeDb=await upgraded.getD1Database('LEDGER');
     assert.equal(await upgradeDb.prepare('SELECT count(*) AS n FROM ledger_original').first('n'),1);
-    assert.deepEqual((await upgradeDb.prepare('SELECT name FROM d1_migrations ORDER BY id').all()).results.map(row=>row.name),[...earlier,sixth,seventh,eighth,ninth,tenth]);
+    assert.deepEqual((await upgradeDb.prepare('SELECT name FROM d1_migrations ORDER BY id').all()).results.map(row=>row.name),[...earlier,sixth,seventh,eighth,ninth,tenth,eleventh]);
     await upgraded.dispose();running.delete(upgraded);
     rmSync(join(migrationFolder,broken));
     migrate('upgrade',migrationConfig);

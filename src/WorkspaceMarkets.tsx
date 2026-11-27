@@ -1,15 +1,15 @@
 import {ArrowUpRight,ChartNoAxesCombined,ChevronRight,Plus,Star,Trash2} from 'lucide-react';
 import {useEffect,useState,type FormEvent} from 'react';
 import type {Currency} from './core.ts';
-import type {BrokerPerformance} from './finance/broker.ts';
+import {indicatedHoldingValue,type BrokerPerformance} from './finance/broker.ts';
 import {requestV2,describeLedgerError} from './incremental-client.ts';
 import type {Quote} from './server/moomoo.ts';
-import {MoomooAccountPanel} from './MoomooAccountPanel.tsx';
+import {BrokerageAccountPanel} from './BrokerageAccountPanel.tsx';
 import {QuotePanel,quoteFreshness} from './QuotePanel.tsx';
 import {WorkspaceSheet,type Translate} from './WorkspaceForms.tsx';
 
-export function WorkspaceMarkets({tr,masked,format,watchlist,setWatchlist,importFiles,newAccount,ledgerBalance}:{tr:Translate;masked:boolean;format:(amount:bigint,currency:Currency)=>string;
-  watchlist:string[];setWatchlist:(list:string[])=>void;importFiles:()=>void;newAccount:()=>void;ledgerBalance:string}) {
+export function WorkspaceMarkets({tr,masked,format,watchlist,setWatchlist,importFiles,newAccount,ledgerBalance,revision}:{tr:Translate;masked:boolean;format:(amount:bigint,currency:Currency)=>string;
+  watchlist:string[];setWatchlist:(list:string[])=>void;importFiles:()=>void;newAccount:()=>void;ledgerBalance:string;revision:number}) {
   const [holdings,setHoldings]=useState<BrokerPerformance[]|null>(null);
   const [error,setError]=useState('');
   const [broker,setBroker]=useState<'Tiger'|'Moomoo'|null>(null);
@@ -25,7 +25,7 @@ export function WorkspaceMarkets({tr,masked,format,watchlist,setWatchlist,import
     void requestV2<{holdings:BrokerPerformance[]}>('portfolio').then(data=>{if(active)setHoldings(data.holdings);},
       error=>{if(active)setError(describeLedgerError(error,zh));});
     return ()=>{active=false;};
-  },[zh]);
+  },[zh,revision]);
   const rows=holdings??[];
   const symbols=[...new Set([...watchlist,...rows.map(row=>row.symbol)])].filter(code=>/^(US|HK)\.[A-Z0-9.-]{1,20}$/.test(code));
   const key=symbols.slice(0,12).join(',');
@@ -83,17 +83,24 @@ export function WorkspaceMarkets({tr,masked,format,watchlist,setWatchlist,import
     {ledgerBalance!=='—'&&<p className="finance-note">{tr('Brokerage account balances in your ledger','账本中的证券账户余额')} · {ledgerBalance}</p>}
     {error&&<p role="alert" className="message error">{error}</p>}
     {rows.length>0&&<section className="finance-section"><h2>{tr('Holdings','证券持仓')}</h2>
-      <div className="panel">{rows.map(row=><details className="unified-evidence-row holding-row" key={row.broker+row.account+row.symbol+row.currency}>
+      <div className="panel">{rows.map(row=>{
+        const quote=live.find(item=>item.symbol===row.symbol);
+        const mark=quote?indicatedHoldingValue(row,quote):null;
+        return <details className="unified-evidence-row holding-row" key={row.broker+row.account+row.symbol+row.currency}>
         <summary><span><strong>{row.symbol}</strong><small>{row.broker} · {row.asOf}{row.quantity?tr(' · ',' · ')+(masked?'••••':row.quantity)+tr(' units',' 股'):''}</small></span><b>{optional(row.marketValue,row.currency)}</b></summary>
         <dl className="compact-metrics"><div><dt>{tr('Cost basis','持仓成本')}</dt><dd>{optional(row.cost,row.currency)}</dd></div>
           <div><dt>{tr('Realized return','已实现收益')}</dt><dd>{optional(row.realized,row.currency)}</dd></div>
           <div><dt>{tr('Unrealized return','未实现收益')}</dt><dd>{optional(row.unrealized,row.currency)}</dd></div></dl>
+        {mark!==null&&<dl className="compact-metrics"><div>
+          <dt>{tr('Estimated value at latest quote','按最新报价估算')}</dt><dd>{format(mark,row.currency)}</dd>
+          <small>{tr('Using the quantity from ','持仓数量来自 ')+row.asOf}</small>
+        </div></dl>}
         {quoteRow(row.symbol)}
         <a className="text-action" href={'/api/v2/evidence/originals/'+row.source} download>{tr('Open source statement','打开原始结单')}<ArrowUpRight size={15}/></a>
-      </details>)}</div>
+      </details>;})}</div>
     </section>}
     <section className="finance-section"><h2>{tr('Brokerages','券商账户')}</h2>
-      <div className="panel broker-list">{(['Tiger','Moomoo'] as const).map(name=><button className="row" key={name} onClick={()=>setBroker(name)}>
+      <div className="panel broker-list">{(['Tiger','Moomoo'] as const).map(name=><button className="row" key={name} onClick={()=>{setSymbol('');setBroker(name);}}>
         <span className={'broker-mark '+name.toLowerCase()}>{name==='Tiger'?'T':'M'}</span>
         <span className="row-label"><strong>{name}</strong><small>{rows.some(row=>row.broker===name)?tr('Statement history available','已有结单记录'):tr('Statements and connection options','结单与连接方式')}</small></span><ChevronRight size={18}/>
       </button>)}</div>
@@ -106,7 +113,7 @@ export function WorkspaceMarkets({tr,masked,format,watchlist,setWatchlist,import
           tr('Authorize Tiger or Moomoo to see quotes.','授权 Tiger 或 Moomoo 后可查看报价。'):
           tr('Quotes are temporarily unavailable. Last available quotes remain visible.','行情暂不可用，已取得的报价仍会显示。')}</p>}
         {watchlist.length===0&&<p className="section-title muted">{tr('Save a symbol for quick access to quotes.','保存证券代码，方便查看行情。')}</p>}
-        {watchlist.map(item=><div className="row" key={item}><Star size={16}/><button className="row-label text-action" onClick={()=>{setSymbol(item);setBroker(live.find(quote=>quote.symbol===item)?.broker==='tiger'?'Tiger':'Moomoo');}}>{item}{quoteRow(item)}</button>
+        {watchlist.map(item=><div className="row" key={item}><Star size={16}/><button className="row-label text-action" onClick={()=>{setSymbol(item);setBroker(live.find(quote=>quote.symbol===item)?.broker==='moomoo'?'Moomoo':'Tiger');}}>{item}{quoteRow(item)}</button>
           <button className="icon-btn" aria-label={tr('Remove ','移除 ')+item} onClick={()=>setWatchlist(watchlist.filter(value=>value!==item))}><Trash2 size={16}/></button></div>)}
         <form className="watch-input" onSubmit={addSymbol}><input name="symbol" aria-label={tr('Watch symbol','自选代码')} placeholder="US.AAPL" maxLength={23} pattern="[A-Za-z]{2}\.[A-Za-z0-9][A-Za-z0-9.\-]{0,18}" required/>
           <button type="submit" className="secondary compact"><Plus size={16}/>{tr('Add','添加')}</button></form>
@@ -120,7 +127,7 @@ export function WorkspaceMarkets({tr,masked,format,watchlist,setWatchlist,import
       </div>
       <QuotePanel zh={zh} masked={masked} initialSymbol={symbol} broker={broker==='Tiger'?'tiger':'moomoo'}
         updated={()=>setRequest(value=>value+1)}/>
-      {broker==='Moomoo'&&<MoomooAccountPanel tr={tr} masked={masked}/>}
+      <BrokerageAccountPanel key={broker} broker={broker} tr={tr} masked={masked}/>
     </WorkspaceSheet>}
   </>;
 }

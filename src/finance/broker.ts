@@ -31,6 +31,20 @@ export type BrokerPerformance={broker:'Tiger'|'Moomoo';account:string;symbol:str
   cost:string|null;realized:string|null;unrealized:string|null;marketValue:string|null;source:string;
   status:'verified'|'missing_history'|'conflicting_statements'|'missing_valuation'};
 
+export function indicatedHoldingValue(position:BrokerPerformance,quote:{
+  symbol:string;currency:string;date:string;time:string;price:string;freshness:string
+},now=Date.now()) {
+  const at=Date.parse(quote.time);
+  if(position.status==='conflicting_statements'||!position.quantity||
+     quote.symbol!==position.symbol||quote.currency!==position.currency||quote.date<=position.asOf||
+     !Number.isFinite(at)||at>now+60_000||now-at>30*60_000||quote.freshness==='stale') return null;
+  const size=decimal.safeParse(position.quantity),price=decimal.safeParse(quote.price);
+  if(!size.success||!price.success) return null;
+  const quantity=exactDecimal(size.data),unit=exactDecimal(price.data);
+  if(quantity.coefficient<=0n||unit.coefficient<=0n) return null;
+  return roundRatio(quantity.coefficient*unit.coefficient*100n,quantity.scale*unit.scale);
+}
+
 const dayAfter=(date:string)=>new Date(Date.parse(date)+86400000).toISOString().slice(0,10);
 
 export function brokeragePerformance(evidence:Evidence,from:string,to:string):BrokerPerformance[] {

@@ -74,14 +74,18 @@ export function describeLedgerError(error:unknown,zh:boolean) {
   const detail=error.detail?' · '+error.detail:'';
   if(['storage_unavailable','encryption_unavailable','r2_get_failed','r2_put_failed'].includes(error.code??'')) return text(
     'Private document storage is unavailable. Your file has not been posted.','私有文件存储暂不可用，文件未入账。')+(detail||' · '+error.code);
+  if(error.code==='broker_account_unavailable') return text('The broker did not return a usable account snapshot. Check the authorization, then try again.','暂时无法读取券商账户，请核对授权后重试。');
+  if(error.code==='quote_not_connected') return text('The broker authorization expired. Connect again to continue.','券商授权已失效，请重新连接。');
+  if(error.code==='market_unavailable') return text('Broker access is temporarily unavailable.','券商连接暂不可用。');
   if(error.code==='backup_unavailable') return text('Encrypted backup is unavailable.','加密备份暂不可用。')+detail;
   if(error.code==='invalid_verification_backup') return text('Recovery failed. Check that the ZIP is complete and its recovery key is available.',
     '试恢复失败。请核对 ZIP 是否完整、对应备份密钥是否可用。');
   if(error.code==='verification_limit') return text(
-    'This request exceeds the size limit. For larger backups, use segmented recovery.','本次请求超过容量上限。较大的备份请使用分段恢复。');
+    'This backup exceeds the in-app verification limit. The current ledger is unchanged.','该备份超过 App 内校验上限，当前账本未变更。');
   if(['data_proof_expired','data_revision_changed','recovery_backup_required'].includes(error.code??'')) return text(
-    'The authorization expired or the ledger changed. Prepare the operation again.','确认已过期或账本已变更，请重新准备操作。');
+    'The ledger or authorization changed. Confirm again to continue safely.','账本或授权已变更，请再次确认后继续。');
   if(error.code==='backup_preview_changed') return text('Choose and verify the same backup again.','请重新选择并验证同一份备份。');
+  if(error.code==='backup_source_changed') return text('The ledger changed while backing up. Confirm again to protect the latest version.','备份期间账本已更新。请再次确认，以便保护最新版本。');
   if(error.code==='replacement_limit') return text('This backup is too large for an atomic overwrite.','这份备份超过原子覆盖上限。');
   if(error.code==='legacy_workspace') return text('This workspace needs its saved records migrated before use.','此工作区需要先迁移已保存的记录。');
   if(error.code==='restore_in_progress') return text('A backup restore is unfinished. Re-select that backup to continue.','备份恢复尚未完成。请重新选择同一备份继续。');

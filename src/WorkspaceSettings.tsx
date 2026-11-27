@@ -1,5 +1,5 @@
 import {ChevronRight,Cloud,Database,FlaskConical,Lock,LogOut,SlidersHorizontal} from 'lucide-react';
-import {useState,type ReactNode} from 'react';
+import {useEffect,useRef,useState,type ReactNode} from 'react';
 import {currencies,type Currency} from './core.ts';
 import type {Language,Theme} from './store.ts';
 import type {LedgerView} from './finance/incremental.ts';
@@ -17,18 +17,26 @@ export function SettingsAction({icon,title,detail,onClick}:{icon:ReactNode;title
   return <button className="row" onClick={onClick}><span className="row-icon">{icon}</span><span className="row-label">{title}{detail&&<small>{detail}</small>}</span><ChevronRight className="chevron" size={17}/></button>;
 }
 
-export function WorkspaceSettings({prefs,setPrefs,tr,openDemo,connections,signOut,restoreBase,showReadiness,onReset}:{prefs:Preferences;setPrefs:(patch:Partial<Preferences>)=>void;tr:Translate;
-  openDemo:()=>void;connections:()=>void;signOut:()=>void;restoreBase?:number;showReadiness:boolean;onReset:(view:LedgerView)=>void}) {
+export function WorkspaceSettings({prefs,setPrefs,tr,openDemo,connections,signOut,showReadiness,onReset}:{prefs:Preferences;setPrefs:(patch:Partial<Preferences>)=>void;tr:Translate;
+  openDemo:()=>void;connections:()=>void;signOut:()=>void;showReadiness:boolean;onReset:(view:LedgerView)=>void}) {
   const [readiness,setReadiness]=useState<Readiness|null>(null);
   const [status,setStatus]=useState('');
   const [working,setWorking]=useState(false);
+  const checked=useRef(false);
+  const details=useRef<HTMLDetailsElement>(null);
   const zh=tr('en','zh')==='zh';
   async function check() {
-    setWorking(true);setStatus('');setReadiness(null);
+    checked.current=true;
+    setWorking(true);setStatus('');
     try {setReadiness(await requestV2<Readiness>('readiness',{method:'POST',headers:{'X-Aurum-Intent':'write'}}));}
     catch(error) {setStatus(describeLedgerError(error,zh));}
     finally {setWorking(false);}
   }
+  useEffect(()=>{
+    if(showReadiness) {
+      details.current?.scrollIntoView({block:'center'});
+    }
+  },[showReadiness]);
   return <div className="settings-stack">
     <SettingsGroup title={tr('Preferences','偏好设置')}>
       <label className="setting-row"><span>{tr('Language','语言')}</span><select value={prefs.language} onChange={event=>setPrefs({language:event.target.value as Language})}>
@@ -44,8 +52,10 @@ export function WorkspaceSettings({prefs,setPrefs,tr,openDemo,connections,signOu
     <SettingsGroup title={tr('Privacy and connections','隐私与连接')}>
       <label className="setting-row"><span><Lock size={16}/>{tr('Hide amounts','隐藏金额')}</span><input className="switch" type="checkbox" checked={prefs.masked} onChange={event=>setPrefs({masked:event.target.checked})}/></label>
       <SettingsAction icon={<SlidersHorizontal size={17}/>} title={tr('Data sources','数据来源')} detail={tr('Statements and brokerage connections','账单与券商连接')} onClick={connections}/>
-      <details className="settings-detail" open={showReadiness||undefined}><summary><Cloud size={17}/>{tr('Workspace status','工作区状态')}</summary>
-        <div className="form"><button className="secondary compact" disabled={working} onClick={()=>void check()}>{working?tr('Checking…','检查中…'):tr('Check connection','检查连接')}</button>
+      <details ref={details} className="settings-detail" open={showReadiness||undefined}
+        onToggle={event=>{if(event.currentTarget.open&&!checked.current) void check();}}><summary><Cloud size={17}/>{tr('Workspace status','工作区状态')}</summary>
+        <div className="form">
+          {working&&<p role="status">{tr('Checking your workspace…','正在检查工作区…')}</p>}
           {status&&<p role="alert">{status}</p>}
           {readiness&&<>
             <ul className="readiness-list" role="status">
@@ -67,12 +77,13 @@ export function WorkspaceSettings({prefs,setPrefs,tr,openDemo,connections,signOu
             </dl>}
             {(!readiness.originals||!readiness.backup)&&<p className="muted">{tr('Share only the fault codes shown here.','如需排查，只需提供此处的故障代码。')}</p>}
           </>}
+          {checked.current&&!working&&<button className="text-action" onClick={()=>void check()}>{tr('Refresh status','刷新状态')}</button>}
         </div>
       </details>
     </SettingsGroup>
     <SettingsGroup title={tr('Data and session','数据与会话')}>
       <details className="settings-detail"><summary><Database size={17}/>{tr('Backup and recovery','备份与恢复')}</summary>
-        <BackupVerificationPanel tr={tr} currency={prefs.currency} onReset={onReset} emptyRevision={restoreBase===0?undefined:restoreBase}/>
+        <BackupVerificationPanel tr={tr} currency={prefs.currency} onReset={onReset}/>
       </details>
       <SettingsAction icon={<FlaskConical size={17}/>} title={tr('Explore demo','体验演示')} detail={tr('Separate sample workspace','独立合成数据工作区')} onClick={openDemo}/>
       <SettingsAction icon={<LogOut size={17}/>} title={tr('Sign out','退出登录')} onClick={signOut}/>

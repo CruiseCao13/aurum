@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {brokeragePerformance} from '../src/finance/broker.ts';
+import {brokeragePerformance,indicatedHoldingValue,type BrokerPerformance} from '../src/finance/broker.ts';
 import {stageBatch,emptyEvidence,validateEvidence} from '../src/finance/evidence.ts';
 import {emptyBook} from '../src/finance/journal.ts';
 import {confirmBatch} from '../src/finance/reconciliation.ts';
@@ -48,4 +48,21 @@ test('bank tables preserve explicit activity and booking times and leave date-on
   values[0]='2026-10-31 23:58:02+09:00';
   lines[7]=line(values,375);
   assert.throws(()=>bankStatement(lines),/inconsistentDocumentTimeZone/);
+});
+
+test('indicative valuations use exact quantities and exclude stale, mismatched and contradictory sources',()=>{
+  const holding:BrokerPerformance={broker:'Tiger',account:'synthetic',symbol:'US.AAPL',currency:'USD',asOf:'2026-11-25',quantity:'1.005',
+    status:'verified',source:'synthetic',marketValue:'101',cost:'95',realized:'0',unrealized:'6'};
+  const time='2026-11-26T15:35:00Z';
+  const quote={symbol:'US.AAPL',currency:'USD',price:'1',date:'2026-11-26',time,freshness:'delayed'};
+  const now=Date.parse(time)+900_000;
+  assert.equal(indicatedHoldingValue(holding,quote,now),101n);
+  assert.equal(indicatedHoldingValue(holding,{...quote,price:'1.99999999999999'},now),201n);
+  assert.equal(indicatedHoldingValue(holding,quote,now+900_001),null);
+  assert.equal(indicatedHoldingValue(holding,{...quote,freshness:'stale'},now),null);
+  assert.equal(indicatedHoldingValue(holding,{...quote,currency:'HKD'},now),null);
+  assert.equal(indicatedHoldingValue(holding,{...quote,symbol:'US.MSFT'},now),null);
+  assert.equal(indicatedHoldingValue(holding,{...quote,date:holding.asOf},now),null);
+  assert.equal(indicatedHoldingValue({...holding,status:'conflicting_statements'},quote,now),null);
+  assert.equal(indicatedHoldingValue({...holding,quantity:'0'},quote,now),null);
 });

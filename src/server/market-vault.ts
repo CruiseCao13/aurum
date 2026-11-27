@@ -1,6 +1,6 @@
 import type {LedgerSession,LedgerStorage} from './ledger-storage.ts';
 import {beginQuoteAuthorization,exchangeQuoteGrant,moomooAccountSnapshot,quoteProvider,type Pending} from './moomoo.ts';
-import {beginTigerAuthorization,exchangeTigerGrant,tigerQuoteProvider} from './tiger.ts';
+import {beginTigerAuthorization,exchangeTigerGrant,tigerQuoteProvider,tigerAccountSnapshot} from './tiger.ts';
 import {Encryption,sha256} from './crypto.ts';
 import {HttpError} from './state.ts';
 
@@ -20,8 +20,9 @@ export class MarketVault {
   private readonly purpose:'quotes'|'account';
   constructor(database:LedgerStorage,key:Encryption,transport:typeof fetch=fetch,broker:Broker='moomoo',purpose:'quotes'|'account'='quotes') {
     this.db=database.withSession('first-primary');this.key=key;this.transport=transport;this.broker=broker;
-    this.control=broker==='tiger'?'tiger_market_control':purpose==='account'?'moomoo_account_control':'market_control';
-    this.purpose=purpose;this.namespace=purpose==='account'?'moomoo-account':broker;
+    this.control=purpose==='account'?(broker==='tiger'?'tiger_account_control':'moomoo_account_control'):
+      broker==='tiger'?'tiger_market_control':'market_control';
+    this.purpose=purpose;this.namespace=purpose==='account'?broker+'-account':broker;
     this.grantId=this.namespace+'/quote-grant';
   }
   async begin(clientId:string,host:string) {
@@ -69,9 +70,9 @@ export class MarketVault {
     return grant;
   }
   async accountSnapshot() {
-    if(this.purpose!=='account'||this.broker!=='moomoo') throw new HttpError(404,'not_found');
+    if(this.purpose!=='account') throw new HttpError(404,'not_found');
     const grant=await this.readGrant();
-    try {return await moomooAccountSnapshot(grant,this.transport);}
+    try {return await (this.broker==='tiger'?tigerAccountSnapshot:moomooAccountSnapshot)(grant,this.transport);}
     catch {throw new HttpError(502,'broker_account_unavailable');}
   }
   async disconnect() {

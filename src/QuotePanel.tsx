@@ -14,10 +14,22 @@ export function QuotePanel({zh,masked,initialSymbol='',broker='moomoo',updated}:
   const tr=(en:string,han:string)=>zh?han:en;
   useEffect(()=>{
     let current=true;
-    void requestV2<{available:boolean;connected:boolean}>(path+'status')
-      .then(result=>{if(current)setMarket(result);}).catch(()=>{if(current)setError(true);});
+    async function load() {
+      try {
+        const result=await requestV2<{available:boolean;connected:boolean}>(path+'status');
+        if(!current) return;
+        setMarket(result);
+        if(result.connected&&initialSymbol) {
+          setPending(true);
+          const response=await requestV2<{quotes:Quote[]}>(path+'quotes?'+new URLSearchParams({symbol:initialSymbol}));
+          if(current) setQuotes(response.quotes);
+        }
+      } catch {if(current)setError(true);}
+      finally {if(current)setPending(false);}
+    }
+    void load();
     return ()=>{current=false;};
-  },[attempt,path]);
+  },[attempt,path,initialSymbol]);
   async function perform(action:()=>Promise<void>) {
     if(pending) return;
     setPending(true);setError(false);
@@ -47,7 +59,7 @@ export function QuotePanel({zh,masked,initialSymbol='',broker='moomoo',updated}:
     {market?.available ? market.connected ?
       <><form className="form" onSubmit={read}>
         <label>{tr('Symbol','行情代码')}<input name="symbol" defaultValue={initialSymbol} placeholder="US.AAPL" autoCapitalize="characters" maxLength={23} required/></label>
-        <button className="primary" disabled={pending}>{tr('Look up quote','查询行情')}</button>
+        <button className="primary" disabled={pending}>{pending?tr('Loading quote…','正在读取行情…'):tr('Look up quote','查询行情')}</button>
       </form>
       {quotes.map(item=><div className="row" key={item.symbol}>
         <span className="row-label">{item.symbol} · {item.name}<small>{new Date(item.time).toLocaleString()} · {quoteFreshness(item,tr)}</small></span>
