@@ -92,6 +92,10 @@ test('broker cash and holdings sections retain activity by statement account and
   ]);
   const document={...single,format:'pdf' as const,status:'parsed' as const,id:'a'.repeat(64),importedAt:'2026-11-28T00:00:00Z',name:'proof.pdf'};
   assert.ok(cleanStatement(document));
+  const pending=emptyEvidence();
+  pending.documents.push(document);
+  pending.batches.push({id:'broker-cash',status:'pending',at:document.importedAt,documents:[document.id],events:[]});
+  assert.equal(validateEvidence(pending,emptyBook()).documents[0].rows?.length,4);
 
   const extra=[['Account ID: synthetic-second'],['Cash Currency: SGD'],['Opening Cash Balance: 50.00'],fields,
     ['2026-11-10','Buy Settlement','-20.00','30.00','T1','ORDER-1'],

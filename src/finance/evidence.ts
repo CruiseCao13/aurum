@@ -265,8 +265,8 @@ export function validateEvidence(raw:unknown,book:Book): Evidence {
     if ((document.extraction&&(!['image','pdf'].includes(document.format)||document.parser!==geometryBankParser||!document.report||
       !document.rows?.length||!document.scanReview||document.scanReview.count!==document.rows.length||
       document.scanReview.opening!==document.report.opening||document.scanReview.closing!==document.report.closing||
-      document.rows.some(row=>row.observedBalance===undefined))) || (!document.extraction&&document.scanReview) || (document.statementCheck && (!['dbs-posb-text-v1','sg-bank-columns-v2','aurum-exchange-draft-0.1'].includes(document.parser) || !document.report || !document.rows)) ||
-      (['dbs-posb-text-v1','sg-bank-columns-v2'].includes(document.parser) && (!document.statementCheck || !document.rows)) ||
+      document.rows.some(row=>row.observedBalance===undefined))) || (!document.extraction&&document.scanReview) || (document.statementCheck && (!['dbs-posb-text-v1','sg-bank-columns-v2','aurum-exchange-draft-0.1',brokerCashParser].includes(document.parser) || !document.report || !document.rows)) ||
+      (['dbs-posb-text-v1','sg-bank-columns-v2',brokerCashParser].includes(document.parser) && (!document.statementCheck || !document.rows)) ||
       (document.status === 'parsed') !== matched) throw new Error('invalidEvidence');
   }
   for (const link of data.links) {
