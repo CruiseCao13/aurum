@@ -1,7 +1,7 @@
 import Papa from 'papaparse';
 import {z} from 'zod';
 import {currencies, isDate, parseAmount} from '../core.ts';
-import {moment,type Book} from './journal.ts';
+import {decimal,exactDecimal,moment,type Book} from './journal.ts';
 import {payroll,payrollTotals} from './payroll.ts';
 
 const identifier = z.string().min(1).max(100);
@@ -14,23 +14,40 @@ const row = z.strictObject({
   institution:identifier, account:identifier, reference:identifier, activity:moment,
   posted:date, value:date.optional(), currency:accountCurrency, amount:minor.refine(value => BigInt(value) !== 0n),
   type:z.enum(['salary','interest','income','expense','transfer','unknown','refund','dividend','fee','tax']),
+  balance:minor.optional(),
+  fx:z.strictObject({rate:decimal.refine(value => exactDecimal(value).coefficient > 0n),source:identifier}).optional(),
+  location:z.strictObject({page:z.number().int().positive().max(24),row:z.number().int().positive().max(250),y:z.number().int()}).optional(),
   description:z.string().max(180), counterparty:identifier.optional(), transferRef:identifier.optional()
-}).refine(item => (['salary','interest','income','refund','dividend'].includes(item.type) ? BigInt(item.amount) > 0n :
+}).refine(item => (!item.fx || (item.type === 'transfer' && BigInt(item.amount) < 0n)) && (['salary','interest','income','refund','dividend'].includes(item.type) ? BigInt(item.amount) > 0n :
   ['expense','fee','tax'].includes(item.type) ? BigInt(item.amount) < 0n : true));
 const payrollForm = z.strictObject({format:z.literal('aurum-payroll-v1'),institution:identifier,account:identifier,slip:payroll});
 const reportForm = z.strictObject({
   format:z.literal('aurum-balance-v1'),institution:identifier,account:identifier,currency:accountCurrency,
   from:date,to:date,opening:minor,closing:minor
 }).refine(report => report.from <= report.to);
+const observation = z.strictObject({institution:identifier,account:identifier,reference:identifier,
+  currency:accountCurrency,posted:date,amount:minor,locator:z.literal('I1')});
+const imageExtract=z.strictObject({format:z.literal('aurum-image-observation-v1'),engine:identifier,imageHash:hash,
+  observations:z.array(observation).length(1)});
+export type Observation = z.infer<typeof observation>;
 const fileName = z.string().min(1).max(200);
 const documentSchema = z.strictObject({
   id:hash, name:fileName, importedAt:timestamp,
-  format:z.enum(['csv','payroll','balance','pdf','image','unsupported']),
+  format:z.enum(['csv','payroll','balance','pdf','image','image-note','unsupported']),
   parser:identifier, status:z.enum(['parsed','unsupported']),
+  wealth:z.strictObject({asOf:date,positions:z.array(z.strictObject({
+    account:identifier,product:identifier,currency:accountCurrency,balance:minor,locator:identifier})).min(1).max(250)}).optional(),
+  statementCheck:z.strictObject({discrepancy:minor,mismatch:z.array(identifier)}).optional(),
+  reportLocator:identifier.optional(),
+  imageExtract:imageExtract.optional(),
   rows:z.array(row).max(250).optional(), payroll:payrollForm.optional(), report:reportForm.optional()
 });
 const location = z.string().min(1).max(80);
 const relationId = z.string().min(1).max(400);
+const rule=z.strictObject({id:relationId,decision:relationId,at:timestamp,disabledAt:timestamp.optional(),
+  institution:identifier,account:identifier,currency:accountCurrency,description:z.string().min(1).max(180),
+  action:z.enum(['income','expense'])});
+export type VerifiedRule = z.infer<typeof rule>;
 export const evidenceSchema = z.strictObject({
   version:z.literal(1),
   documents:z.array(documentSchema),
@@ -39,6 +56,7 @@ export const evidenceSchema = z.strictObject({
     status:z.enum(['pending','confirmed','reversed']), events:z.array(relationId), reversedAt:timestamp.optional()
   })),
   links:z.array(z.strictObject({document:hash,locator:location,event:relationId})),
+  rules:z.array(rule).optional(),
   decisions:z.array(z.strictObject({
     id:relationId, item:relationId, at:timestamp, action:z.enum(['expense','income','transfer','loan','defer','undo']),
     event:relationId.optional(), reverses:relationId.optional()
@@ -53,16 +71,18 @@ export const emptyEvidence = (): Evidence => ({version:1,documents:[],batches:[]
 export const maxEvidenceFile = 256*1024;
 export const maxBatchFiles = 10;
 export const bankHeader = 'institution,account_id,reference,activity_date,posted_date,value_date,currency,amount,type,description,counterparty,transfer_ref';
-export const bankSource = (item:BankRow) => 'bank/'+JSON.stringify([item.institution,item.account,item.reference]);
+export const bankSource = (item:Pick<BankRow,'institution'|'account'|'reference'>) => 'bank/'+JSON.stringify([item.institution,item.account,item.reference]);
 
 export function bankRows(csv:string): BankRow[] {
   const {data,errors} = Papa.parse<string[]>(csv,{delimiter:',',skipEmptyLines:'greedy'});
-  if (errors.length || data.shift()?.join(',') !== bankHeader || !data.length || data.length > 250) throw new Error('invalidEvidence');
+  const header=data.shift()?.join(',');
+  const extended=header === bankHeader+',fx_rate,fx_source';
+  if (errors.length || (!extended && header !== bankHeader) || !data.length || data.length > 250) throw new Error('invalidEvidence');
   const rows = data.map(item => {
-    if (item.length !== 12) throw new Error('invalidEvidence');
-    const [institution,account,reference,activity,posted,value,currency,amount,type,description,counterparty,transferRef] = item;
+    if (item.length !== (extended ? 14 : 12)) throw new Error('invalidEvidence');
+    const [institution,account,reference,activity,posted,value,currency,amount,type,description,counterparty,transferRef,rate,source] = item;
     return row.parse({institution,account,reference,activity:{date:activity},posted,value:value || undefined,
-      currency,amount:String(parseAmount(amount)),type,description,counterparty:counterparty || undefined,transferRef:transferRef || undefined});
+      currency,amount:String(parseAmount(amount)),type,description,fx:rate || source ? {rate,source} : undefined,counterparty:counterparty || undefined,transferRef:transferRef || undefined});
   });
   if (new Set(rows.map(bankSource)).size !== rows.length) throw new Error('invalidEvidence');
   return rows;
@@ -75,6 +95,12 @@ export async function fileDigest(bytes:ArrayBuffer) {
 
 export interface EvidenceFile {name:string;size:number;arrayBuffer():Promise<ArrayBuffer>}
 export type FileResult = {name:string;state:'parsed'|'unsupported'|'duplicate'|'failed';document?:string};
+let workerUrl: string | undefined;
+export function configurePdf(url:string) {workerUrl=url;}
+
+export const rowLocator = (row:BankRow,index:number) => row.location
+  ? `P${row.location.page}:R${row.location.row}` : 'R'+(index+1);
+
 export async function stageBatch(previous:Evidence,files:EvidenceFile[],id:string,at:string,progress:(item:FileResult) => void): Promise<Evidence> {
   if (!files.length || files.length > maxBatchFiles || previous.batches.some(batch => batch.id === id)) throw new Error('invalidEvidence');
   const documents: EvidenceDocument[] = [];
@@ -92,13 +118,22 @@ export async function stageBatch(previous:Evidence,files:EvidenceFile[],id:strin
         const base = {id:digest,name:file.name.slice(0,200),importedAt:at};
         let document:EvidenceDocument;
         if (prefix.startsWith('%PDF-') || /^\.?(png|jpeg|jpg|webp)$/i.test(file.name.split('.').at(-1) ?? '')) {
-          document = {...base,format:prefix.startsWith('%PDF-') ? 'pdf' : 'image',parser:'none',status:'unsupported'};
+          const format = prefix.startsWith('%PDF-') ? 'pdf' : 'image';
+          document = {...base,format,parser:'none',status:'unsupported'};
+          if (format === 'pdf') {
+            const {extractPdf} = await import('./documents/index.ts');
+            const extracted = await extractPdf(bytes,workerUrl);
+            if (extracted) document = {...base,...extracted,format,status:'parsed'};
+          }
         } else {
           const text = new TextDecoder('utf-8',{fatal:true}).decode(bytes);
           if (text.trimStart().startsWith('{')) {
             const raw:unknown = JSON.parse(text);
             const slip = payrollForm.safeParse(raw);
-            if (slip.success) {
+            const screenshot=imageExtract.safeParse(raw);
+            if (screenshot.success) {
+              document={...base,format:'image-note',parser:screenshot.data.engine,status:'parsed',imageExtract:screenshot.data};
+            } else if (slip.success) {
               payrollTotals(slip.data.slip);
               document = {...base,format:'payroll',parser:'aurum-payroll-v1',status:'parsed',payroll:slip.data};
             } else {
@@ -135,14 +170,24 @@ export function validateEvidence(raw:unknown,book:Book): Evidence {
     throw new Error('invalidEvidence');
   }
   for (const document of data.documents) {
-    const matched = document.rows?.length ? document.format === 'csv' :
-      document.payroll ? document.format === 'payroll' : document.report ? document.format === 'balance' : false;
-    if ((document.status === 'parsed') !== matched) throw new Error('invalidEvidence');
+    const matched = document.format === 'pdf' ? Boolean(document.report || document.payroll || document.wealth) :
+      document.format === 'csv' ? Boolean(document.rows?.length) :
+      document.format === 'payroll' ? Boolean(document.payroll) :
+      document.format === 'balance' ? Boolean(document.report) :
+      document.format === 'image-note' && Boolean(document.imageExtract);
+    if ((document.statementCheck && (document.parser !== 'dbs-posb-text-v1' || !document.report || !document.rows)) ||
+      (document.parser === 'dbs-posb-text-v1' && (!document.statementCheck || !document.rows)) ||
+      (document.status === 'parsed') !== matched) throw new Error('invalidEvidence');
   }
   for (const link of data.links) {
     const doc = documents.get(link.document);
-    const valid = doc?.rows ? /^R[1-9]\d*$/.test(link.locator) && Number(link.locator.slice(1)) <= doc.rows.length :
-      Boolean(doc?.payroll && link.locator === 'P1');
+    const valid = Boolean(doc?.rows?.some((row,index) => rowLocator(row,index) === link.locator) ||
+      (doc?.payroll && link.locator === 'P1') || (doc?.reportLocator && doc.reportLocator === link.locator) ||
+      (doc?.format === 'image' && data.documents.some(note => note.imageExtract?.imageHash === doc.id &&
+        note.imageExtract.observations.some(item => item.locator === link.locator &&
+          events.get(link.event)?.sourceKeys.includes(bankSource(item)) &&
+          events.get(link.event)?.posted === item.posted &&
+          events.get(link.event)?.postings.some(line => line.account === 'account/'+item.account && line.units === item.amount)))));
     if (!valid || !events.has(link.event)) throw new Error('invalidEvidence');
   }
   for (const decision of data.decisions) {
@@ -150,11 +195,21 @@ export function validateEvidence(raw:unknown,book:Book): Evidence {
       (decision.reverses && !decisionIds.has(decision.reverses))) throw new Error('invalidEvidence');
     decisionIds.add(decision.id);
   }
+  const rules=data.rules ?? [];
+  if (new Set(rules.map(item => item.id)).size !== rules.length || rules.some(item => {
+    const decision=data.decisions.find(decision => decision.id === item.decision);
+    return !decision || decision.action !== item.action || !decision.event || events.get(decision.event)?.kind !== 'classify' ||
+      !data.documents.some(doc => doc.rows?.some(row => bankSource(row) === decision.item &&
+        row.institution === item.institution && row.account === item.account && row.currency === item.currency &&
+        ruleDescription(row.description) === item.description && (BigInt(row.amount) < 0n) === (item.action === 'expense')));
+  })) throw new Error('invalidEvidence');
   return data;
 }
 
 export function evidenceRange(document:EvidenceDocument) {
   const days = document.rows?.map(item => item.posted).sort() ?? [];
   const paid = document.payroll?.slip.paidOn.date;
-  return {from:document.report?.from ?? paid ?? days[0],to:document.report?.to ?? paid ?? days.at(-1)};
+  return {from:document.report?.from ?? paid ?? document.wealth?.asOf ?? days[0],to:document.report?.to ?? paid ?? document.wealth?.asOf ?? days.at(-1)};
 }
+
+export function ruleDescription(value:string) {return value.trim().replace(/\s+/g,' ').toLowerCase();}

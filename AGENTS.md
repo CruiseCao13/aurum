@@ -31,3 +31,7 @@ Preserve PR #1. Commit preview feasibility, brand/Overview/Assets, remaining UI,
 ## Round 3 engineering
 
 Preserve the PR #2 branch and commit the audit, journal, import, reconciliation and UI independently. Use original synthetic inputs only. Financial regressions include balance invariants, idempotency, source ancestry, opposite movements at different dates, exact FX and report differences. Evidence unsupported by a parser remains explicitly marked. No AI or browser route can bypass the deterministic posting validator.
+
+## Round 4 verification
+
+Keep the PR #3 base untouched. Report parser and matching denominators against checked-in synthetic data. Check PDF upload through the bundled same-origin worker in Chromium and WebKit. Package only verified static output. No real financial input or cloud configuration changes are part of synthetic verification.

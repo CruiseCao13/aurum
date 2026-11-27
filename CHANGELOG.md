@@ -29,3 +29,10 @@
 - V0.2.1 added exact, balanced and append-only journal operations, origin uniqueness, legacy migration, and local SQLite transaction verification.
 - V0.2.2 added structured evidence, resumable file selection, hash deduplication and separate batch review.
 - V0.2.3 alpha.1 added two-sided matching, suspense choices, transparent statement differences, and original document-to-event locations in Capture and Assets.
+
+## V0.2.4
+
+- Extracted supported DBS/POSB, OCBC and SMRT text PDFs with provenance and exact reconciliation.
+- Added PDF/CSV/image evidence links, explicit opening anchors and checked historical account balances.
+- Expanded transfer matching and added bulk confirmations, deferrals and user-confirmed classification rules.
+- Added a checked ZIP export for Cloudflare Workers Static Assets.

@@ -51,3 +51,7 @@ V0.2 can ship in independent slices. Alpha.1 implements local synthetic ledger i
 ## Round 3 product direction
 
 Evidence first, ledger first, automation first, exceptions only, and selection over input. The default workflow is upload, process, review the exceptions and confirm, then inspect reconciled results. Round 3 keeps the same brand and navigation. The ledger distinguishes beneficial ownership from registration, captures dates and original currencies, and preserves correction and evidence ancestry. The default automation level is Level 1. No new access to real records, institution accounts or paid services is authorized.
+
+## Round 4 product scope
+
+Support deterministic, supported-layout text PDF extraction and local screenshot observations in V0.2.4. Treat unknown bank layouts and contradictory statements as exceptions. Verify first-period anchors and maintain Level 1 confirmations. The distributable is a static preview restricted to synthetic data pending storage, identity and security acceptance.

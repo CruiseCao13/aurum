@@ -51,3 +51,5 @@ Single fresh localhost samples from the screenshot generator, measured from navi
 A Linux WebKit execution verifies the engine. Real iPhone Safari safe-area insets, Share → Add to Home Screen, standalone runtime, user usability and human entry time still require the owner's device. The environment reports an HTTP portal without an external URL. See [the private preview options](PREVIEW.md). No external deployment was made.
 
 [Round 3 financial foundation and evidence verification](ROUND3-VERIFICATION.md)
+
+[Round 4 document intelligence verification](ROUND4-VERIFICATION.md)

@@ -1,6 +1,8 @@
-import {bankSource,type BankRow,type Evidence,type EvidenceDocument,validateEvidence} from './evidence.ts';
+import {bankSource,rowLocator,type BankRow,type Evidence,type EvidenceDocument,validateEvidence} from './evidence.ts';
 import {accountKey,append,balancesOn,reversal,systemAccount,type Book,type JournalAccount,type JournalEvent} from './journal.ts';
-import {movement,pair,type Batch,type Header} from './operations.ts';
+import {exchange,movement,pair,type Batch,type Header} from './operations.ts';
+import {planTransfers} from './transfer-plan.ts';
+import {cleanStatement,dayBefore} from './history.ts';
 import {singaporeDate} from '../core.ts';
 
 type Located = {row:BankRow;document:string;locator:string};
@@ -12,7 +14,8 @@ const activeEvents = (book:Book) => {
   return book.events.filter(event => !event.reverses && !reversed.has(event.id));
 };
 const locatedRows = (docs: EvidenceDocument[]): Located[] =>
-  docs.flatMap(doc => doc.rows?.map((row,i) => ({row,document:doc.id,locator:'R'+(i+1)})) ?? []);
+  docs.flatMap(doc => (!doc.statementCheck || cleanStatement(doc))
+    ? doc.rows?.map((row,i) => ({row,document:doc.id,locator:rowLocator(row,i)})) ?? [] : []);
 const confirmedDocs = (evidence:Evidence,id?:string) => {
   const accepted = new Set(evidence.batches.filter(item => item.status === 'confirmed' || item.id === id).flatMap(item => item.documents));
   return evidence.documents.filter(doc => accepted.has(doc.id));
@@ -20,6 +23,17 @@ const confirmedDocs = (evidence:Evidence,id?:string) => {
 const locatorId = (item:Located) => item.document+'/'+item.locator;
 const accountFor = (book:Book,row:BankRow) => book.accounts.find(account =>
   account.id === accountKey(row.account) && account.role === 'asset' && account.currency === row.currency);
+function sameBankTransaction(first:BankRow,second:BankRow) {
+  return first.amount === second.amount && first.currency === second.currency &&
+    first.posted === second.posted && first.activity.date === second.activity.date &&
+    (!('instant' in first.activity) || !('instant' in second.activity) || first.activity.instant === second.activity.instant) &&
+    (!first.value || !second.value || first.value === second.value) &&
+    (!first.balance || !second.balance || first.balance === second.balance) &&
+    (!first.counterparty || !second.counterparty || first.counterparty === second.counterparty) &&
+    (!first.transferRef || !second.transferRef || first.transferRef === second.transferRef) &&
+    (!first.fx || !second.fx || (first.fx.rate === second.fx.rate && first.fx.source === second.fx.source)) &&
+    (first.type === second.type || first.type === 'unknown' || second.type === 'unknown');
+}
 const uniqueBankRows = (items:Located[]) => {
   const unique = new Map<string,Located>();
   const conflicts = new Set<string>();
@@ -27,22 +41,14 @@ const uniqueBankRows = (items:Located[]) => {
     const key = bankSource(item.row);
     const first = unique.get(key);
     if (!first) unique.set(key,item);
-    else if (JSON.stringify(first.row) !== JSON.stringify(item.row)) conflicts.add(key);
+    else if (!sameBankTransaction(first.row,item.row)) conflicts.add(key);
+    else unique.set(key,{...first,row:{...first.row,type:first.row.type === 'unknown' ? item.row.type : first.row.type,
+      value:first.row.value ?? item.row.value,counterparty:first.row.counterparty ?? item.row.counterparty,
+      transferRef:first.row.transferRef ?? item.row.transferRef,fx:first.row.fx ?? item.row.fx}});
   }
   return {unique,conflicts};
 };
 function difference(a:string,b:string) {return (Date.parse(b)-Date.parse(a))/86400000;}
-
-export function transferMatch(out:BankRow,credit:BankRow,book:Book) {
-  if (out.type !== 'transfer' || credit.type !== 'transfer' || !out.transferRef || out.transferRef !== credit.transferRef ||
-    out.account === credit.account || out.counterparty !== credit.account || credit.counterparty !== out.account ||
-    out.currency !== credit.currency || BigInt(out.amount) >= 0n || BigInt(credit.amount) !== -BigInt(out.amount) ||
-    difference(out.posted,credit.posted) < 0 || difference(out.posted,credit.posted) > 7) return false;
-  return [out,credit].every(row => {
-    const ownership = accountFor(book,row)?.ownership;
-    return ownership?.scope === 'included' && ownership.ppm === 1000000 && ownership.beneficial !== 'custodial';
-  });
-}
 
 function bankEvent(header:Header,account:JournalAccount,row:BankRow):Batch {
   const amount = BigInt(row.amount);
@@ -89,37 +95,40 @@ export function confirmBatch(book:Book,evidence:Evidence,id:string,at:string) {
     memo:item.row.description
   });
 
-  for (const out of candidates.filter(item => BigInt(item.row.amount) < 0n)) {
-    const matches = candidates.filter(item => transferMatch(out.row,item.row,book));
-    if (matches.length !== 1) continue;
-    const [incoming] = matches;
-    if (!pendingDocs.has(out.document) && !pendingDocs.has(incoming.document)) continue;
-    if (candidates.filter(item => transferMatch(item.row,incoming.row,book)).length !== 1) continue;
-    const sides = [out,incoming] as const;
+  for (const plan of planTransfers(candidates,book)) {
+    const sides=[...plan.sent,...plan.received];
+    if (!sides.some(item => pendingDocs.has(item.document))) continue;
     const prior = sides.map(item => sources.get(bankSource(item.row)));
     if (prior.every(Boolean) || prior.some((event,index) => event && (
       event.kind !== 'unknown' || !approved.has(event.id) || latestDecision(evidence,bankSource(sides[index].row))?.event
     ))) continue;
-    const flow = bankSource(out.row);
+    const flow=bankSource(plan.sent[0].row);
     for (const [index,item] of sides.entries()) {
       const date = header(item);
       const original = prior[index];
       const amount = BigInt(item.row.amount);
+      const outgoing=amount < 0n;
       if (!original) {
-        add(item,movement(index === 0 ? date : {...date,dates:{...date.dates,settled:{date:item.row.posted}}},
-          index === 0 ? 'send' : 'receive',accountFor(book,item.row)!,flow,index === 0 ? -amount : amount));
+        add(item,movement(outgoing ? date : {...date,dates:{...date.dates,settled:{date:item.row.posted}}},
+          outgoing ? 'send' : 'receive',accountFor(book,item.row)!,flow,outgoing ? -amount : amount));
       } else {
         const suspense = book.accounts.find(account => account.role === 'suspense' &&
           original.postings.some(line => line.account === account.id))!;
         const transit = systemAccount('transit',item.row.currency,'transit/'+flow);
         const event = {...pair({...date,id:'match/'+original.id+'/'+id,sourceKeys:[]},'classify',
-          index === 0 ? transit : suspense,index === 0 ? suspense : transit,index === 0 ? -amount : amount),flow};
+          outgoing ? transit : suspense,outgoing ? suspense : transit,outgoing ? -amount : amount),flow};
         accounts.push(transit);
         events.push(event);
         for (const locatedItem of located.filter(candidate => bankSource(candidate.row) === bankSource(item.row))) {
           matchLinks.push(link(locatedItem.document,locatedItem.locator,event.id));
         }
       }
+    }
+    if (plan.fx) {
+      const batch=exchange({id:'exchange/'+flow,posted:plan.lastSend,recordedAt:at,sourceKeys:[]},
+        flow,plan.from,plan.to,plan.sentAmount,plan.receivedAmount,plan.fx.rate,plan.fx.source);
+      accounts.push(...batch.accounts);
+      events.push(...batch.events);
     }
   }
   for (const item of candidates) {
@@ -140,6 +149,21 @@ export function confirmBatch(book:Book,evidence:Evidence,id:string,at:string) {
     const event = matches.length === 1 ? sources.get(bankSource(matches[0].row)) : undefined;
     if (event && approved.has(event.id) && (pendingDocs.has(doc.id) || !priorSources.has(bankSource(matches[0].row)))) {
       linkOnce(link(doc.id,'P1',event.id));
+    }
+  }
+  const images=new Map(docs.filter(doc => doc.format === 'image').map(doc => [doc.id,doc]));
+  const observations=docs.flatMap(doc => doc.imageExtract ? [doc.imageExtract] : []);
+  for (const observation of observations) {
+    if (!images.has(observation.imageHash) || observations.filter(item => item.imageHash === observation.imageHash).length !== 1) continue;
+    for (const item of observation.observations) {
+      const source=bankSource(item);
+      const event=sources.get(source);
+      const candidate=unique.get(source)?.row;
+      if (event && approved.has(event.id) && !conflicts.has(source) && candidate?.posted === item.posted &&
+        candidate.currency === item.currency && candidate.amount === item.amount &&
+        event.postings.some(line => line.account === accountKey(item.account) && line.units === item.amount)) {
+        linkOnce(link(observation.imageHash,item.locator,event.id));
+      }
     }
   }
   const posted = append(book,accounts,events);
@@ -225,7 +249,7 @@ export type BalanceReport = NonNullable<EvidenceDocument['report']>;
 export function reconcileBalance(book:Book,report:BalanceReport) {
   const account = book.accounts.find(item => item.id === accountKey(report.account) && item.currency === report.currency);
   if (!account) return null;
-  const previousDay = new Date(Date.parse(report.from)-86400000).toISOString().slice(0,10);
+  const previousDay = dayBefore(report.from);
   const ledgerOpening = balancesOn(book,previousDay).get(account.id)!;
   const ledgerClosing = balancesOn(book,report.to).get(account.id)!;
   const movement = ledgerClosing-ledgerOpening;

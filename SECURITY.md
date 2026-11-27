@@ -21,3 +21,7 @@ The current branch includes the local synthetic-data slice. Identity, production
 ## Round 3 preview boundary
 
 The Level 1 PWA remains a synthetic-only browser demo. Evidence bytes are hashed locally and discarded after parsing. Browser storage and backups retain normalized evidence, file names and hashes in plaintext. Use fictitious institution, account and transaction IDs only. Unsupported PDFs/images remain metadata-only. No extraction request leaves the device. Underlying SQLite rollback was tested locally with temporary synthetic data. No production service, credentials or hosted database has been created. Cloudflare Access is a preview access boundary and is not authorization for the eventual financial API.
+
+## V0.2.4 document handling
+
+PDF.js and its same-origin worker run with bounded synthetic inputs, no rendering of PDFs, no dynamic-code eval path, and no optional network resource packs. The screenshot workflow uses a local CLI and a structured observation tied to the image hash. The observation has no posting path. The static ZIP is allowlisted and contains built assets and synthetic samples. Real document ingestion still requires formal storage, authentication and separate security acceptance.

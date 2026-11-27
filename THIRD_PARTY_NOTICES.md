@@ -19,3 +19,7 @@ Market and FX fixtures are synthetic. Open-source software licenses do not grant
 
 - Zod 4.6.7 · MIT · [notice](licenses/zod.txt)
 - Papa Parse 5.7.1 · MIT · [notice](licenses/papaparse.txt)
+
+## Round 4
+
+The static build includes Mozilla PDF.js `pdfjs-dist` 5.4.624 (Apache-2.0), including its worker and [license](public/licenses/pdfjs.txt). The optional local OCR script calls a separately installed Tesseract executable. The browser bundle does not distribute Tesseract or the ReportLab/Pillow fixture-generation tools.

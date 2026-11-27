@@ -271,3 +271,63 @@ test('evidence-first workflow confirms once, opens exceptions, and shows the acc
   await expect(dialogue.getByText(/bank.csv · R5/)).toBeVisible();
   await expect(dialogue.getByText(/Linked event.*2026-10-31/)).toBeVisible();
 });
+
+test('Round 4 PDF worker, three-format evidence, anchored history and reload work in the PWA', async ({page},testInfo) => {
+  await page.clock.setFixedTime(new Date('2026-12-01T04:00:00Z'));
+  await enter(page);
+  await go(page,'Capture');
+  await page.getByLabel('Choose evidence files').setInputFiles([
+    'posb-monthly.pdf','ocbc-wealth.pdf','smrt-payslip.pdf','overlap.csv','receipt.png','receipt-ocr.json'
+  ].map(name=>'tests/fixtures/round4/'+name));
+  await expect(page.getByText('Files processed 6/6')).toBeVisible();
+  await expect(page.getByText(/Failed · choose/)).toHaveCount(0);
+  // The file results and the detailed document list are both rendered.
+  const providerReport=page.locator('details.evidence-file').filter({hasText:'posb-monthly.pdf'});
+  await providerReport.locator('summary').click();
+  await expect(providerReport.getByText(/P1:R1.*SYN-PUR-1.*1,187.57/)).toBeVisible();
+  if (process.env.AURUM_R4_EVIDENCE) {
+    await providerReport.scrollIntoViewIfNeeded();
+    await page.screenshot({path:process.env.AURUM_R4_EVIDENCE+'/'+testInfo.project.name+'-pdf.png'});
+  }
+  await page.getByRole('button',{name:'Confirm batch',exact:true}).click();
+  await expect(page.getByText('Batch confirmed',{exact:true})).toBeVisible();
+  await go(page,'Assets');
+  await page.getByRole('button',{name:/Statement sandbox/}).click();
+  const dialog=page.getByRole('dialog');
+  await dialog.getByText(/Balance discrepancy/).click();
+  await dialog.getByRole('button',{name:'Confirm statement opening'}).click();
+  await expect(dialog.getByText(/Balances verified/)).toBeVisible();
+  await dialog.getByLabel('Balance date').fill('2026-11-02');
+  await expect(dialog.getByText(/SGD\s+1,175.14/)).toBeVisible();
+  await dialog.getByText(/CARD PURCHASE Depot/).last().click();
+  await expect(dialog.getByText(/receipt.png · I1/)).toBeVisible();
+  if (process.env.AURUM_R4_EVIDENCE) {
+    await dialog.getByText(/receipt.png · I1/).scrollIntoViewIfNeeded();
+    await page.screenshot({path:process.env.AURUM_R4_EVIDENCE+'/'+testInfo.project.name+'-history.png'});
+  }
+  await page.reload();
+  await page.getByRole('button',{name:/Statement sandbox/}).click();
+  await expect(page.getByRole('dialog').getByText(/Balances verified/)).toBeVisible();
+});
+
+test('Round 4 bulk confirmation saves a scoped rule and requires confirmation for its suggestion', async ({page}) => {
+  await enter(page);
+  await go(page,'Capture');
+  const header='institution,account_id,reference,activity_date,posted_date,value_date,currency,amount,type,description,counterparty,transfer_ref';
+  const rows=['A1','A2','A3'].map(id=>`POSB,everyday,${id},2026-11-05,2026-11-06,,SGD,-3.25,unknown,Synthetic merchant,,`);
+  await page.getByLabel('Choose evidence files').setInputFiles({name:'round4.csv',mimeType:'text/csv',buffer:Buffer.from([header,...rows].join('\n'))});
+  await page.getByRole('button',{name:'Confirm batch',exact:true}).click();
+  const boxes=page.getByRole('checkbox',{name:'Unidentified transaction'});
+  await expect(boxes).toHaveCount(3);
+  await boxes.nth(0).check();
+  await boxes.nth(1).check();
+  await page.getByRole('button',{name:'Confirm selected expenses'}).click();
+  await expect(boxes).toHaveCount(1);
+  await page.getByText('Review decisions',{exact:true}).click();
+  await page.getByRole('button',{name:'Save classification rule'}).first().click();
+  await expect(page.getByText('Verified rule suggests:',{exact:false})).toBeVisible();
+  await expect(boxes).toHaveCount(1);
+  await boxes.check();
+  await page.getByRole('button',{name:'Confirm suggested classifications'}).click();
+  await expect(page.getByText('No exceptions to review.')).toBeVisible();
+});
