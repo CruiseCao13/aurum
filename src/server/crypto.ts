@@ -4,12 +4,20 @@ import {HttpError} from './state.ts';
 const utf8=new TextEncoder();
 export const sha256=async (bytes:Uint8Array<ArrayBuffer>) =>
   Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),value=>value.toString(16).padStart(2,'0')).join('');
+const NativeBytes=Uint8Array as typeof Uint8Array&{fromBase64?(value:string):Uint8Array<ArrayBuffer>};
 export function base64(bytes:Uint8Array) {
+  const native=(bytes as Uint8Array&{toBase64?():string}).toBase64;
+  if(native) return native.call(bytes);
   let value='';
   for(let offset=0;offset<bytes.length;offset+=8192) value+=String.fromCharCode(...bytes.subarray(offset,offset+8192));
   return btoa(value);
 }
 export function decode(value:string) {
+  if(NativeBytes.fromBase64) {
+    const bytes=NativeBytes.fromBase64(value);
+    if(base64(bytes)!==value) throw new Error('invalid_base64');
+    return bytes;
+  }
   const binary=atob(value);
   if(btoa(binary)!==value) throw new Error('invalid_base64');
   return Uint8Array.from(binary,byte=>byte.charCodeAt(0));

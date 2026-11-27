@@ -1,6 +1,7 @@
 import {z} from 'zod';
 import type {R2Bucket} from '@cloudflare/workers-types';
 import {base64,decode,Encryption,sha256} from './crypto.ts';
+import {maxEvidenceFile} from '../finance/evidence.ts';
 import {HttpError,validateState} from './state.ts';
 import type {FileRecord,Repository} from './repository.ts';
 
@@ -18,7 +19,7 @@ const archiveSchema=z.strictObject({
     stored_at:z.iso.datetime(),bytes:z.string()})).max(1024)
 });
 
-export const maxUnifiedFileBytes=2*1024*1024;
+export const maxUnifiedFileBytes=maxEvidenceFile;
 export function supportedFile(bytes:Uint8Array,mime:string,limit=maxFileBytes) {
   if (!bytes.length || bytes.length>limit) return false;
   const signature=(values:number[])=>values.every((value,index)=>bytes[index]===value);

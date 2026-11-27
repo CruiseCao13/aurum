@@ -47,3 +47,7 @@ Keep the five-tab shell, accepted themes, native dates and tabular amounts. Capt
 ## V0.6-alpha.1 界面微调
 
 保留 Aurum 品牌、主题和五个导航入口。报表以原币展示并把对照值放在同一行，微型条形提供相对幅度，具体数字和负值含义有文字。展示已记录的投资凭证，并将原件入口放在展开明细内。表单和展开行的触控高度至少 44 CSS 像素，延续 iPhone 安全区域和 reduced-motion 处理。参考 [Apple 排版](https://developer.apple.com/design/human-interface-guidelines/typography)、[无障碍](https://developer.apple.com/design/human-interface-guidelines/accessibility) 与 [图表](https://developer.apple.com/design/human-interface-guidelines/charts)。
+
+## V0.7-alpha.1 私有账本
+
+净资产下增加可展开的六个月账本走势。数据不足、未解决归属或缺有效兑换来源的月份留下空段，不跨缺口画线，缺数据时提示原因。用途与余额的辅助标签采用系统文本层级，无单独颜色编码要求。导入页区分流水、工资、财富报告和图片证据。备份准备、暂停续接及文件就绪给出即时、具体的状态文字。 [Apple 图表](https://developer.apple.com/design/human-interface-guidelines/charts) · [反馈](https://developer.apple.com/design/human-interface-guidelines/feedback)

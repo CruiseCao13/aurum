@@ -70,7 +70,7 @@ export type Evidence = z.infer<typeof evidenceSchema>;
 export type EvidenceBatch = Evidence['batches'][number];
 
 export const emptyEvidence = (): Evidence => ({version:1,documents:[],batches:[],links:[],decisions:[]});
-export const maxEvidenceFile = 2*1024*1024;
+export const maxEvidenceFile = 4*1024*1024;
 export const maxBatchFiles = 10;
 export const bankHeader = 'institution,account_id,reference,activity_date,posted_date,value_date,currency,amount,type,description,counterparty,transfer_ref';
 export const bankSource = (item:Pick<BankRow,'institution'|'account'|'reference'>) => 'bank/'+JSON.stringify([item.institution,item.account,item.reference]);

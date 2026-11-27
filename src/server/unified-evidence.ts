@@ -1,3 +1,4 @@
+import {packMetadata,unpackMetadata} from './evidence-metadata.ts';
 import {z} from 'zod';
 import type {LedgerSession,LedgerStorage} from './ledger-storage.ts';
 import type {FileRecord} from './repository.ts';
@@ -36,7 +37,7 @@ export class UnifiedEvidence {
     this.db=storage.withSession('first-primary');this.ledger=ledger;
   }
   async evidence():Promise<Evidence> {
-    return evidenceSchema.parse(JSON.parse((await this.db.prepare('SELECT payload FROM ledger_evidence').first<string>('payload'))!));
+    return evidenceSchema.parse(await unpackMetadata((await this.db.prepare('SELECT payload FROM ledger_evidence').first<string>('payload'))!));
   }
   private async originalIds() {
     return (await this.db.prepare('SELECT id FROM ledger_original').all<{id:string}>()).results.map(row=>row.id);
@@ -75,10 +76,8 @@ export class UnifiedEvidence {
     await this.ledger.assertReadable();
     return this.db.prepare('SELECT id,mime,size,stored_at FROM ledger_original WHERE id=?').bind(id).first<FileRecord>();
   }
-  metadataWrite(evidence:Evidence) {
-    const raw=JSON.stringify(evidence);
-    if(encoder.encode(raw).length>maxMetadata) throw new HttpError(413,'evidence_metadata_limit');
-    return this.db.prepare('UPDATE ledger_evidence SET payload=?').bind(raw);
+  async metadataWrite(evidence:Evidence) {
+    return this.db.prepare('UPDATE ledger_evidence SET payload=?').bind(await packMetadata(evidence));
   }
   fileWrite(record:FileRecord,revision:number) {
     return this.db.prepare('INSERT INTO ledger_original (id,mime,size,stored_at,revision) VALUES (?,?,?,?,?)')
@@ -125,8 +124,9 @@ export class UnifiedEvidence {
       batches:[...evidence.batches,{id:batch,at,documents:[document.id],status:'pending',events:[]}]};
     const validated=this.checked(next,await this.ledger.matchingBook(next));
     const record={id:document.id,mime,size:bytes.length,stored_at:at};
+    const proof=await this.metadataWrite(validated);
     await files.save(record,bytes);
-    const result=await this.ledger.commit(move,{},undefined,{writes:[this.metadataWrite(validated),this.fileWrite(record,move.revision+1)]});
+    const result=await this.ledger.commit(move,{},undefined,{writes:[proof,this.fileWrite(record,move.revision+1)]});
     return {...result,document:document.id,batch};
   }
   async action(move:Move,raw:unknown) {
@@ -153,7 +153,7 @@ export class UnifiedEvidence {
       else result=undoDecision(book,evidence,item.id,'undo-review/'+crypto.randomUUID(),at,false);
     } catch {throw new HttpError(422,'invalid_evidence_action');}
     return this.ledger.commit(move,{},undefined,{
-      writes:[this.metadataWrite(result.evidence)],
+      writes:[await this.metadataWrite(result.evidence)],
       legacy:{accounts:result.book.accounts.slice(book.accounts.length),events:result.book.events.slice(book.events.length)}
     });
   }
@@ -171,7 +171,7 @@ export class UnifiedEvidence {
       return {...item,label:item.label??record.name,ownership:item.ownership?{...item.ownership,purpose}:item.ownership};
     });
     const writes=[this.legacyWrite(legacy)];
-    if(evidence) writes.push(this.metadataWrite(evidence));
+    if(evidence) writes.push(await this.metadataWrite(evidence));
     for(const item of originals) await files.save(item.file,item.bytes);
     if(originals.length) writes.push(this.db.prepare("INSERT INTO ledger_original SELECT value->>'$.id',value->>'$.mime',value->>'$.size',value->>'$.stored_at',? FROM json_each(?)")
       .bind(move.revision+1,JSON.stringify(originals.map(item=>item.file))));

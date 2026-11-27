@@ -19,13 +19,28 @@ export async function pdfLines(bytes:ArrayBuffer):Promise<TextLine[]> {
     const lines:TextLine[] = [];
     let textUnits=0;
     for (let page=1;page<=document.numPages;page++) {
-      const content = await (await document.getPage(page)).getTextContent();
-      if (content.items.length > 5000) throw new Error('documentTooLong');
-      const ordered = content.items.flatMap(item => 'str' in item && item.str.trim()
-        ? [{x:item.transform[4],y:item.transform[5],text:item.str.trim()}] : [])
-        .sort((a,b) => b.y-a.y || a.x-b.x);
-      textUnits+=ordered.reduce((sum,item)=>sum+item.text.length,0);
-      if(textUnits>500_000) throw new Error('documentTooLong');
+      const reader=(await document.getPage(page)).streamTextContent().getReader();
+      const ordered:Array<{x:number;y:number;text:string}>=[];
+      let items=0;
+      try {
+        for(;;) {
+          const chunk=await reader.read();
+          if(chunk.done) break;
+          items+=chunk.value.items.length;
+          if(items>5000) throw new Error('documentTooLong');
+          for(const item of chunk.value.items) {
+            if(!('str' in item)) continue;
+            textUnits+=item.str.length;
+            if(textUnits>500_000) throw new Error('documentTooLong');
+            const cleaned=item.str.trim();
+            if(cleaned) ordered.push({x:item.transform[4],y:item.transform[5],text:cleaned});
+          }
+        }
+      } catch(error) {
+        await reader.cancel().catch(()=>{});
+        throw error;
+      } finally {reader.releaseLock();}
+      ordered.sort((a,b) => b.y-a.y || a.x-b.x);
       const pageLines:TextLine[] = [];
       for (const item of ordered) {
         const last = pageLines.at(-1);

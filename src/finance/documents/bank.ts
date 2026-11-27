@@ -59,6 +59,7 @@ export function bankStatement(lines:TextLine[]):ExtractedDocument {
     const transfer=explicit&&((explicit[1].toUpperCase()==='TO')===(signed<0n));
     const type = transfer?'transfer':/^(?:GIRO )?SALARY\b/i.test(description) && signed > 0n ? 'salary' :
       /^INTEREST\b/i.test(description) && signed > 0n ? 'interest' :
+      /^CARD REFUND\b/i.test(description) && signed > 0n ? 'refund' :
       /^(?:CARD PURCHASE|DEBIT CARD PURCHASE)\b/i.test(description) && signed < 0n ? 'expense' : 'unknown';
     rows.push({institution,account,reference,activity,posted:booking,booking:'instant' in booked?booked:undefined,value:value ? calendar(value) : undefined,
       currency,amount:String(signed),balance:String(running),type,description,

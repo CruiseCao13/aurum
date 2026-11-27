@@ -297,3 +297,15 @@ dialog > .recovery-action {margin:0 .65rem .65rem}
 .incremental .unified-evidence-row summary::after {content:'';position:absolute;inset-inline-end:.2rem;inset-block-start:calc(50% - .23rem);width:.45rem;height:.45rem;border:solid var(--muted);border-width:0 1.5px 1.5px 0;transform:rotate(-45deg)}
 .incremental .unified-evidence-row[open] > summary::after {transform:rotate(45deg)}
 @media (prefers-reduced-motion:reduce) {.report-compare i {transition:none}}
+
+.private-wealth-chart {margin:.35rem 0 0;padding:0 1rem .5rem}
+.private-wealth-chart figcaption,.wealth-caption {font-size:.82rem;color:var(--muted);line-height:1.45}
+.wealth-caption {margin:0;padding:0 1rem .65rem}
+.private-wealth-chart svg {display:block;inline-size:100%;max-block-size:104px;margin:.55rem 0;color:var(--accent)}
+.private-wealth-chart line {stroke:currentColor;stroke-width:2;stroke-linecap:round}
+.private-wealth-chart circle {fill:currentColor}
+.private-wealth-chart .wealth-grid {stroke:var(--line);stroke-width:1}
+.wealth-axis {display:flex;justify-content:space-between;font-size:.72rem;font-variant-numeric:tabular-nums}
+.private-wealth-chart .unified-evidence-row {margin-block-start:.4rem;padding:.1rem 0;border-top:0}
+.private-wealth-chart summary {font-size:.85rem}
+.private-backup .message {margin:0}

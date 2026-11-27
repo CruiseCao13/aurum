@@ -49,3 +49,15 @@ PDF text extraction disables worker network prefetch, image decoding, font activ
 The same owner and origin checks apply to V2 evidence, migration, reports and original downloads. Files are bounded, hashed and encrypted in private R2. Direct originals download as attachment with no-store and nosniff. A file uploaded during an unsuccessful journal mutation can leave an unreachable object. Only a guarded D1 index makes a file available. A restore exposes no files or ledger rows until the authenticated seal and referenced events validate.
 
 PDF text extraction runs in the browser with local, bounded parsing. The Worker validates the extracted representation and origin hash, and requires the owner to confirm the batch. The raw PDF and its representation are retained distinctly. The server derives CSV and structured JSON fields from bytes. Contradictory balances and materially inconsistent overlapping source rows stay unresolved. Cloudflare Access, encryption and billing limits remain subject to agreed remote and device validation. [Isolation](docs/ROUND7-STAGING.md)
+
+## V0.7-alpha.1 隔离审查
+
+| 边界 | 已实现和本地验证 | 远端或后续验收 |
+| --- | --- | --- |
+| 所有者身份 / 入口 | 规范 origin 校验；应用壳、静态资源、凭证、财报、备份均经过 RS256、issuer、audience、subject 和有效期校验。合成身份验证拒绝欠缺/错误的令牌以及不同 origin。 | 实际 Access 登录、非所有者拒绝、备用入口、登出及 PWA。 |
+| 请求与 D1 | 写入使用同源 Origin、自定义意图、修订条件及大多数财务操作的幂等键；数据查询使用固定 SQL 和参数。并发及重放不会重复入账；失败的迁移回滚。 | 真实 Workers Free CPU、D1 和 R2 指标；访问策略和 Token 最小权限。 |
+| 上载与图片 | 加密前验证上限、内容类型提示、签名、哈希及结构。原件下载为附件及不可共享缓存。PDF 只抽取文本，禁 eval、Wasm、字体和网络特殊加载，最多 24 页，逐块限制文本。 | PDF 结构和文字仍在设备侧解析，服务端核对文件哈希及入账约束；须用批准的真实样本独立核对。图像只作为附件，原生 OCR 未启用。 |
+| 密文及缓存 | 文件和备份各用独立 AES-GCM 密钥环，按 ID 绑定密文。静态私有资源和所有数据响应禁缓存。手机 ZIP 内只有密文段；挂载内存中的 ZIP 链接卸载会释放。 | 所有者保管、轮换与恢复；ZIP 在真实设备上的「文件」流程。 |
+| 行情 | 既有 OAuth 按实际范围限定，仅开行情读取能力。没有交易或资金操作。 | 地区、费用、实际授权和账户读取验证。 |
+
+密钥与完整原件不写日志、不纳入 UI 错误报告。V0.7 的较大元数据以带上限的 gzip 格式保存，解包限制输出。耗用偏大的文件和档案不能由本地测量推断免费计划可运行。本轮增量备份链维持关闭。
