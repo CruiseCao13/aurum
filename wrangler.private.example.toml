@@ -1,4 +1,4 @@
-# Copy outside the repo, replace placeholders and retain Access before deploying.
+# Copy to ignored .wrangler.private.toml in repo root. Set placeholders only for an approved isolated environment.
 name = "REPLACE_WITH_APPROVED_SEPARATE_WORKER"
 compatibility_date = "2026-11-01"
 main = "src/server/worker.ts"

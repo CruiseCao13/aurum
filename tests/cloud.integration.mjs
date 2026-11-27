@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
-import {mkdtempSync, readFileSync, rmSync} from 'node:fs';
+import {mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createHash,randomBytes,randomUUID} from 'node:crypto';
@@ -47,10 +47,10 @@ test('D1 Worker authentication, migration, guarded batches, replay, recovery and
   const valid=await token(firstKeys.privateKey);
   const fileKey=randomBytes(32).toString('base64');
   const backupKey=randomBytes(32).toString('base64');
-  function boot(location,readingKey=fileKey,filesKeyId='f1') {
+  function boot(location,readingKey=fileKey,filesKeyId='f1',browser=false) {
     const root=join(temporary,location);
     const runtime=new Miniflare(convertV4MiniflareOptions({
-      resourcePersistencePath:join(root,"v3"),workers:[{name:'aurum-test',modules:[{type:'ESModule',path:'worker.mjs',contents:readFileSync(sandbox,'utf8')}],compatibilityDate:'2026-11-01',
+      resourcePersistencePath:join(root,'v3'),...(browser?{host:'127.0.0.1',port:3195}:{}),workers:[{name:'aurum-test',modules:[{type:'ESModule',path:'worker.mjs',contents:readFileSync(sandbox,'utf8')}],compatibilityDate:'2026-11-01',
       d1Databases:{LEDGER:database},
       r2Buckets:{PRIVATE_FILES:'aurum-local-synthetic'},
       bindings:{
@@ -59,7 +59,15 @@ test('D1 Worker authentication, migration, guarded batches, replay, recovery and
         FILE_KEY_ID:filesKeyId,FILE_KEYS:JSON.stringify({[filesKeyId]:readingKey}),
         BACKUP_KEY_ID:'b1',BACKUP_KEYS:JSON.stringify({b1:backupKey})
       },
-      serviceBindings:{ASSETS:()=>new Response('<title>Aurum</title>',{headers:{'Content-Type':'text/html'}})}
+      serviceBindings:{ASSETS:request=>{
+        if(!browser) return new Response('<title>Aurum</title>',{headers:{'Content-Type':'text/html'}});
+        const pathname=new URL(request.url).pathname;
+        const file=pathname==='/'?'index.html':pathname.slice(1);
+        if(!/^(?:assets\/)?[\w.-]+$/.test(file)) return new Response(null,{status:404});
+        const types={html:'text/html; charset=utf-8',js:'text/javascript',mjs:'text/javascript',css:'text/css',png:'image/png',webmanifest:'application/manifest+json'};
+        try {return new Response(new Uint8Array(readFileSync(join('dist',file))),{headers:{'Content-Type':types[file.split('.').at(-1)]??'application/octet-stream'}});}
+        catch {return new Response(null,{status:404});}
+      }}
     }]}));
     running.add(runtime);
     return runtime;
@@ -93,7 +101,7 @@ test('D1 Worker authentication, migration, guarded batches, replay, recovery and
     assert.equal((await request(source,'state',{headers:{'Cf-Access-Authenticated-User-Email':'synthetic@example.test'}})).status,401);
     assert.equal((await request(source,'files/'+fileId)).status,401);
     assert.equal((await request(source,'state',{method:'PUT',body:'{}'})).status,401);
-    for(const claim of [{exp:1},{aud:'other'},{iss:'https://wrong.cloudflareaccess.com'}])
+    for(const claim of [{exp:1},{iat:Math.floor(Date.now()/1000)+86400},{aud:'other'},{iss:'https://wrong.cloudflareaccess.com'}])
       assert.equal((await request(source,'state',{headers:headers(await token(firstKeys.privateKey,claim))})).status,401);
     assert.equal((await request(source,'state',{headers:headers(await token(forged.privateKey))})).status,401);
     assert.equal((await request(source,'state',{headers:headers(await token(firstKeys.privateKey,{sub:'other-member'}))})).status,403);
@@ -152,6 +160,13 @@ test('D1 Worker authentication, migration, guarded batches, replay, recovery and
     assert.match(exported.headers.get('cache-control'),/no-store/);
     assert.ok(!backup.includes('Synthetic staging'));
     assert.equal(JSON.parse(backup).kid,'b1');
+    const archivePath=join(temporary,'portable.ae1'), keyPath=join(temporary,'keys.json'), output=join(temporary,'standalone');
+    writeFileSync(archivePath,backup,{mode:0o600});
+    writeFileSync(keyPath,JSON.stringify({b1:backupKey}),{mode:0o600});
+    execFileSync(process.execPath,['--experimental-transform-types','scripts/recover-archive.ts',archivePath,keyPath,output],{stdio:'pipe'});
+    assert.deepEqual(JSON.parse(readFileSync(join(output,'ledger.json'),'utf8')),original.state);
+    assert.deepEqual(readFileSync(join(output,'files',fileId)),fixture);
+    assert.equal(JSON.parse(readFileSync(join(output,'manifest.json'),'utf8')).revision,original.revision);
 
     await source.dispose();running.delete(source);
     source=boot('source');
@@ -175,6 +190,79 @@ test('D1 Worker authentication, migration, guarded batches, replay, recovery and
     assert.deepEqual(Buffer.from(await restored.arrayBuffer()),fixture);
     assert.equal((await change(recovered,'restore',1,backup,{method:'POST',type:'application/octet-stream'})).status,409);
     console.log('Workerd/D1 migration, competing writers, rollback/retry, encrypted R2, restart and independently keyed restore passed.');
+    if(process.env.AURUM_CLOUD_BROWSER) {
+      migrate('browser');
+      const live=boot('browser',fileKey,'f1',true);
+      await live.ready;
+      const {chromium,webkit}=await import('@playwright/test');
+      const browser=process.env.AURUM_WEBKIT
+        ? await webkit.launch({executablePath:process.env.WEBKIT_PATH})
+        : await chromium.launch({executablePath:process.env.CHROMIUM_PATH});
+      try {
+        const context=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true,
+          extraHTTPHeaders:headers(),locale:'en-SG',colorScheme:'light',reducedMotion:'reduce'});
+        const page=await context.newPage();
+        const output=process.env.EVIDENCE_DIR??'test-results/screenshots-private';
+        mkdirSync(output,{recursive:true});
+        await page.goto(host,{waitUntil:'networkidle'});
+        await page.getByRole('button',{name:'Open workspace'}).click();
+        await page.getByRole('heading',{name:'Overview',exact:true}).waitFor();
+        assert.equal(await page.locator('.net-number').textContent(),'—');
+        assert.equal(await page.evaluate(()=>localStorage.getItem('aurum.v1')),null);
+        assert.deepEqual(await page.evaluate(async()=>await caches.keys()),[]);
+        await page.screenshot({path:join(output,'01-private-empty-overview.png')});
+        assert.equal((await change(live,'migrate',0,legacy,{method:'POST'})).status,200);
+        await page.reload();
+        await page.getByRole('button',{name:'Open workspace'}).click();
+        await page.locator('nav a[href="#capture"]').click();
+        const timings=[];
+        for(const [type,value] of [['Income','12345.67'],['Expense','40.00']]) {
+          await page.getByRole('button',{name:type,exact:true}).click();
+          await page.getByLabel('Amount',{exact:true}).fill(value);
+          await page.getByRole('button',{name:'Review entry',exact:true}).click();
+          await page.getByRole('dialog').waitFor();
+          let release;
+          const gate=new Promise(resolve=>{release=resolve;});
+          let observed;
+          const seen=new Promise(resolve=>{observed=resolve;});
+          await page.route('**/api/v1/state',async route=>{
+            if(route.request().method()!=='PUT') return route.continue();
+            observed();await gate;await route.continue();
+          });
+          await page.getByRole('dialog').getByRole('button',{name:'Confirm and post'}).click();
+          await seen;
+          await page.getByRole('dialog').getByRole('status').waitFor();
+          await page.screenshot({path:join(output,'02-private-sync-'+type.toLowerCase()+'.png')});
+          const start=performance.now();
+          release();
+          await page.getByText('Entry posted',{exact:false}).first().waitFor();
+          timings.push({type,convergenceMs:+(performance.now()-start).toFixed(1)});
+          await page.unroute('**/api/v1/state');
+        }
+        await page.locator('nav a[href="#overview"]').click();
+        const net=await page.locator('.net-number').textContent();
+        assert.match(net,/12,306/);
+        const fresh=await context.newPage();
+        await fresh.goto(host);
+        await fresh.getByRole('button',{name:'Open workspace'}).click();
+        assert.equal(await fresh.locator('.net-number').textContent(),net);
+        await page.screenshot({path:join(output,'03-private-confirmed-overview.png')});
+        await page.locator('nav a[href="#capture"]').click();
+        await page.getByLabel('Choose evidence files').setInputFiles('tests/fixtures/round4/posb-monthly.pdf');
+        await page.getByText('Ready for confirmation',{exact:true}).waitFor();
+        const pdf=page.locator('details.evidence-file').filter({hasText:'posb-monthly.pdf'});
+        assert.match(await pdf.textContent(),/Parsed/);
+        await page.waitForResponse(response=>response.url().endsWith('/files/'+fileId)&&response.request().method()==='PUT'
+          && response.status()===201,{timeout:3000}).catch(async()=>{
+          assert.equal((await request(live,'files/'+fileId,{headers:headers()})).status,200);
+        });
+        await page.screenshot({path:join(output,'04-private-evidence-preview.png')});
+        await context.setOffline(true);
+        await page.getByText(/offline.*server confirmation/i).waitFor();
+        await page.screenshot({path:join(output,'05-private-offline.png')});
+        console.log(JSON.stringify({browser:browser.version(),viewport:'390×844',timings}));
+      } finally {await browser.close();}
+    }
   } finally {
     await Promise.all([...running].map(runtime=>runtime.dispose()));
     rmSync(temporary,{force:true,recursive:true});

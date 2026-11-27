@@ -13,7 +13,6 @@ export interface Env extends IdentityConfig {
   SCHEDULED_BACKUPS?:string;
 }
 const csp="default-src 'none'; script-src 'self' 'sha256-nZawsLVTkwdI+TFGMxLW1/jRKSZcR5Q4i6cyMq2ypM8='; worker-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
-const utf8=new TextEncoder();
 const decoder=new TextDecoder('utf-8',{fatal:true});
 function security(headers:Headers) {
   headers.set('Content-Security-Policy',csp);
@@ -91,8 +90,10 @@ export function createWorker(localKeys?:JWTVerifyGetKey) {
       const path=new URL(request.url).pathname;
       if(path!=='/api' && !path.startsWith('/api/')) {
         const raw=await env.ASSETS.fetch(request as never);
+        const headers=new Headers([...raw.headers]);
+        const html=headers.get('Content-Type')?.startsWith('text/html');
         return new Response(raw.body as ReadableStream<Uint8Array>|null,{
-          status:raw.status,statusText:raw.statusText,headers:security(new Headers([...raw.headers]))
+          status:raw.status,statusText:raw.statusText,headers:html?privateHeaders(headers):security(headers)
         });
       }
       try {

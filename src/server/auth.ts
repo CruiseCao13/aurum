@@ -16,6 +16,7 @@ export async function authenticate(request:Request,env:IdentityConfig,localKeys?
   }
   try {
     const {payload}=await jwtVerify(token,verifier,{issuer,audience,algorithms:['RS256'],requiredClaims:['sub','iat','exp']});
+    if(typeof payload.iat!=='number' || payload.iat>Math.floor(Date.now()/1000)+5) throw new HttpError(401,'invalid_identity');
     if(payload.sub!==owner) throw new HttpError(403,'owner_required');
     return {subject:owner};
   } catch(error) {

@@ -71,6 +71,7 @@ export async function openArchive(raw:string,key:Encryption) {
       files.push({file,bytes});
       seen.add(file.id);
     }
-    return {state,files};
+    return {state,files,manifest:{format:archive.format,createdAt:archive.createdAt,revision:archive.revision,
+      stateDigest:archive.stateDigest,files:files.map(item=>item.file)}};
   } catch {throw new HttpError(422,'invalid_archive');}
 }
