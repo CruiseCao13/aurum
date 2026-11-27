@@ -1,10 +1,5 @@
-name = "aurum"
+# Workers Builds checks this name against the connected Worker.
+# Run npm run deploy:staging to use the guarded staging deployment configuration.
+name = "aurum-staging"
 compatibility_date = "2026-11-01"
 preview_urls = false
-
-# Cloudflare Access for the existing production hostname is managed in the dashboard.
-[build]
-command = "npm run build"
-
-[assets]
-directory = "./dist"
