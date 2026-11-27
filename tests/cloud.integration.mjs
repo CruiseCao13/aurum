@@ -236,6 +236,8 @@ test('D1 Worker authentication, migration, guarded batches, replay, recovery and
         const output=process.env.EVIDENCE_DIR??'test-results/screenshots-private';
         mkdirSync(output,{recursive:true});
         await page.goto(host,{waitUntil:'networkidle'});
+        await page.getByRole('button',{name:'Open workspace'}).waitFor();
+        await page.screenshot({path:join(output,'00-private-login.png')});
         await page.getByRole('button',{name:'Open workspace'}).click();
         await page.getByRole('heading',{name:'Overview',exact:true}).waitFor();
         await page.locator('.top-brand img').evaluate(image=>image.decode());
@@ -261,11 +263,23 @@ test('D1 Worker authentication, migration, guarded batches, replay, recovery and
             if(route.request().method()!=='PUT') return route.continue();
             observed();await gate;await route.continue();
           });
-          const action=performance.now();
+          await page.evaluate(()=>{
+            window.aurumTestPending=new Promise(resolve=>{
+              document.addEventListener('click',()=>{
+                const start=performance.now();
+                const timer=new MutationObserver(()=>{
+                  if(!document.querySelector('dialog [role="status"]')) return;
+                  timer.disconnect();
+                  resolve(performance.now()-start);
+                });
+                timer.observe(document.body,{childList:true,subtree:true});
+              },{once:true,capture:true});
+            });
+          });
           await page.getByRole('dialog').getByRole('button',{name:'Confirm and post'}).click();
           await seen;
           await page.getByRole('dialog').getByRole('status').waitFor();
-          const pendingMs=+(performance.now()-action).toFixed(1);
+          const pendingMs=+(await page.evaluate(()=>window.aurumTestPending)).toFixed(1);
           await page.screenshot({path:join(output,'02-private-sync-'+type.toLowerCase()+'.png')});
           const start=performance.now();
           release();

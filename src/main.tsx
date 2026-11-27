@@ -475,7 +475,7 @@ function App() {
   const errorBox = error && <>
     <p className="message error" role="alert">{t(error)}</p>
     {privateMode && logged && (error==='cloudConflict' || error==='cloudFailed') &&
-      <button className="secondary compact" disabled={syncing} onClick={() => void openPrivate(true)}>{t('cloudRefresh')}</button>}
+      <button className="secondary compact recovery-action" disabled={syncing} onClick={() => void openPrivate(true)}>{t('cloudRefresh')}</button>}
   </>;
   const syncBox = syncing && <p className="message sync-message" role="status">{t('cloudSyncing')}</p>;
   const entryLabel = (entry: Entry) => entry.source === 'fixture' && ['salary','rent','living'].includes(entry.id) ? t(entry.id as Key) :

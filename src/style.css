@@ -264,3 +264,4 @@ dialog > .message {margin:.65rem}
 :where(button,input,select):disabled {cursor:default}
 button:disabled {opacity:.65}
 .sync-message {font-size:var(--text-secondary)}
+dialog > .recovery-action {margin:0 .65rem .65rem}
