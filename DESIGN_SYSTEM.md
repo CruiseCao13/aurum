@@ -29,3 +29,9 @@ Desktop uses a quiet sidebar. Mobile uses a fixed five-tab bar with a safe-area 
 ## Quality gates
 
 Review actual Safari-family and Chromium renders, 320 px layouts, iPhone-style viewports, tablet and desktop, English/Chinese, all appearances, large type and long values. Check parsing and recovery failures, offline entry, safe area and modal scrolling. Cold and interaction latency measurements must name the browser and test conditions. Device-level Safari and standalone PWA acceptance remains a separate check.
+
+## Round 5 refinement
+
+Keep the existing brand colors, layouts and page density. Secondary text, amount tracking, touch targets and interaction duration share CSS tokens. Keep quiet supplementary information legible and Chinese heading tracking natural. Confirmations show a textual pending state inside the dialog and avoid animation delays. Financial values remain stable until a commit is acknowledged. Private mode shows empty history and unavailable markets when the account has no verified evidence. Retain reduced-motion behavior, safe-area padding, native controls and focus cues.
+
+[Typography](https://developer.apple.com/design/human-interface-guidelines/typography) · [Layout](https://developer.apple.com/design/human-interface-guidelines/layout) · [Accessibility](https://developer.apple.com/design/human-interface-guidelines/accessibility) · [Motion](https://developer.apple.com/design/human-interface-guidelines/motion) · [Color](https://developer.apple.com/design/human-interface-guidelines/color) · [Charts](https://developer.apple.com/design/human-interface-guidelines/charts) · [Feedback](https://developer.apple.com/design/human-interface-guidelines/feedback) · [Materials](https://developer.apple.com/design/human-interface-guidelines/materials)

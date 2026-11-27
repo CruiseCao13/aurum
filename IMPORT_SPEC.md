@@ -30,3 +30,7 @@ PDF.js reads born-digital PDF text with page and XY coordinates. The parsers che
 The PDF worker is bundled and same-origin. Extraction stays local, disables eval and external resource packs, and bounds file size, pages, text items and time. Unknown layouts are retained as unsupported and known malformed layouts fail validation. Browser uploads retain structured fields and hashes, without retaining source bytes. Round 3 backups retain their original format and are accepted. New optional source-location fields coexist with legacy Rn CSV locators.
 
 Reproduce the labelled screenshot extraction with `python scripts/ocr-evidence.py tests/fixtures/round4/receipt.png`. Reproduce the PDF fixtures with `python scripts/round4-fixtures.py` using ReportLab. All samples are synthetic. Proprietary template changes and production documents need independent verification.
+
+## Round 5 private mode
+
+Parsing remains client-side through the same bounded adapters and is confirmed through the Worker. Parsed evidence is revisioned. Stored PDF, PNG and JPEG originals are separately encrypted after a valid signed upload, with a retry path and an explicit failure if originals could not be stored. Limit is 256 KiB per original. No real statement corpus was used. Tiger and Moomoo statement parsing and automatic browser OCR remain pending. See [API](API_SPEC.md).

@@ -1,0 +1,3 @@
+{"count":1000,"analytics":{"medianMs":0.847,"worstMs":1.726},"cachedProjection":{"medianMs":0.001,"worstMs":0.004},"history":{"medianMs":0.117,"worstMs":0.234},"journalBytes":210144,"rssMB":69.7}
+{"count":10000,"analytics":{"medianMs":2.961,"worstMs":7.739},"cachedProjection":{"medianMs":0,"worstMs":0.001},"history":{"medianMs":0.634,"worstMs":0.879},"journalBytes":2109144,"rssMB":87.2}
+{"count":100000,"analytics":{"medianMs":40.092,"worstMs":213.374},"cachedProjection":{"medianMs":0,"worstMs":0.001},"history":{"medianMs":7.785,"worstMs":9.739},"journalBytes":21189144,"rssMB":254.2}

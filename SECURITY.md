@@ -25,3 +25,15 @@ The Level 1 PWA remains a synthetic-only browser demo. Evidence bytes are hashed
 ## V0.2.4 document handling
 
 PDF.js and its same-origin worker run with bounded synthetic inputs, no rendering of PDFs, no dynamic-code eval path, and no optional network resource packs. The screenshot workflow uses a local CLI and a structured observation tied to the image hash. The observation has no posting path. The static ZIP is allowlisted and contains built assets and synthetic samples. Real document ingestion still requires formal storage, authentication and separate security acceptance.
+
+## Round 5 security boundary
+
+| Control | Evidence |
+| --- | --- |
+| Edge Access on existing production | Anonymous root redirected to login. Deployment and policy unchanged. |
+| Access-signed private API | Isolated RSA test rejected absent, expired, future-issued, forged, wrong audience and issuer, and other subjects. Actual Cloudflare audience and iPhone flow remain a staging gate. |
+| Mutation, request and cache policy | Exact origin, intent header, revision/idempotency checks, scoped D1 limits, bounded bodies, safe errors, CSP, immutable file lookup, private no-store and no private service worker. Tested local Workerd and private browser path. |
+| Storage | D1 platform encryption protects storage at rest in hosting; the D1 ledger remains decrypted to authorized service processes. AES-GCM additionally protects original R2 documents and portable archives. Distinct keyrings, ciphertext integrity and independent restore were tested. |
+| Exposures still to verify | Deployed origin variants, alternate Cloudflare bindings and live JWT rotation, Safari installed app logout and cache cleanup from older versions, encrypted test restore under production limits and automated backup retention. |
+
+Financial attachment bytes are MIME/signature checked, size bounded and served as downloads. Extraction runs client-side in the existing bounded same-origin PDF worker. Screenshots can be recorded via existing structured observation imports; automatic in-app OCR and Tiger/Moomoo real statement acceptance remain pending. The route publishes no financial records to shared caches. Redaction of real PDF metadata and known personal identifiers needs a separate real-data acceptance design. Choose purposeful account identifiers before any migration and review all source export/download paths on the device. See [backup](BACKUP_RECOVERY_SPEC.md) and [deployment](RELEASE_SPEC.md).
