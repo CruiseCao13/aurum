@@ -1,7 +1,7 @@
 {
   "name": "aurum",
   "private": true,
-  "version": "0.5.0-alpha.1",
+  "version": "0.6.0-alpha.1",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -14,7 +14,8 @@
     "test:cloud": "node --experimental-transform-types --test tests/cloud.integration.mjs",
     "build:private": "tsc --noEmit && VITE_AURUM_PRIVATE=true vite build",
     "build:incremental": "tsc --noEmit && VITE_AURUM_PRIVATE=true VITE_AURUM_INCREMENTAL=true vite build",
-    "test:scale": "node --experimental-transform-types --test tests/incremental.integration.mjs"
+    "test:scale": "node --experimental-transform-types --test tests/incremental.integration.mjs",
+    "deploy:staging": "node scripts/staging-deploy.mjs"
   },
   "dependencies": {
     "jose": "6.2.3",
