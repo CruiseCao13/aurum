@@ -57,7 +57,7 @@ test('D1 Worker authentication, migration, guarded batches, replay, recovery and
   const valid=await token(firstKeys.privateKey);
   const fileKey=randomBytes(32).toString('base64');
   const backupKey=randomBytes(32).toString('base64');
-  function boot(location,readingKey=fileKey,filesKeyId='f1',browser=false,withoutKeys=false) {
+  function boot(location,readingKey=fileKey,filesKeyId='f1',browser=false,withoutKeys=false,overrides={}) {
     const root=join(temporary,location);
     const runtime=new Miniflare(convertV4MiniflareOptions({
       resourcePersistencePath:join(root,'v3'),...(browser?{host:'127.0.0.1',port}:{}),workers:[{name:'aurum-test',modules:[{type:'ESModule',path:'worker.mjs',contents:readFileSync(sandbox,'utf8')}],compatibilityDate:'2026-11-01',
@@ -67,7 +67,7 @@ test('D1 Worker authentication, migration, guarded batches, replay, recovery and
         APP_ORIGIN:host,ACCESS_ISSUER:issuer,ACCESS_AUDIENCE:audience,ACCESS_OWNER_SUB:owner,
         SYNTHETIC_JWKS:JSON.stringify({keys:[publicKey]}),
         ...(withoutKeys?{}:{FILE_KEY_ID:filesKeyId,FILE_KEYS:JSON.stringify({[filesKeyId]:readingKey}),
-          BACKUP_KEY_ID:'b1',BACKUP_KEYS:JSON.stringify({b1:backupKey})})
+          BACKUP_KEY_ID:'b1',BACKUP_KEYS:JSON.stringify({b1:backupKey})}),...overrides
       },
       serviceBindings:{ASSETS:request=>{
         if(!browser) return new Response('<title>Aurum</title>',{headers:{'Content-Type':'text/html'}});
@@ -126,14 +126,18 @@ test('D1 Worker authentication, migration, guarded batches, replay, recovery and
         checks:{r2:[],mode:'read_write',file:'ok',backup:'ok',separation:'ok'}});
       assert.equal((await (await live.getR2Bucket('PRIVATE_FILES')).list({prefix:'aurum-readiness/'})).objects.length,0);
       const {chromium,webkit}=await import('@playwright/test');
+      const packaged=process.env.AURUM_BUILD_CHROMIUM?(await import('@sparticuz/chromium')).default:null;
       const browser=process.env.AURUM_WEBKIT?await webkit.launch({executablePath:process.env.WEBKIT_PATH}):
-        await chromium.launch({executablePath:process.env.CHROMIUM_PATH});
+        await chromium.launch(packaged?{executablePath:await packaged.executablePath()}:
+          {executablePath:process.env.CHROMIUM_PATH});
       try {
         const output=process.env.EVIDENCE_DIR??'test-results/unified';
         mkdirSync(output,{recursive:true});
-        const context=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true,
+        const context=await browser.newContext({viewport:{width:375,height:812},isMobile:true,hasTouch:true,
           extraHTTPHeaders:headers(),locale:'en-SG',colorScheme:'light',reducedMotion:'reduce'});
         const page=await context.newPage();
+        const uncaught=[];
+        page.on('pageerror',error=>uncaught.push(error.message));
         page.setDefaultTimeout(10000);
         page.on('response',async response=>{
           if(response.status()>=400&&response.url().includes('/api/v2/')) {
@@ -142,7 +146,10 @@ test('D1 Worker authentication, migration, guarded batches, replay, recovery and
           }
         });
         await page.clock.setFixedTime(new Date('2026-11-27T10:00:00.000Z'));
-        const nav=async key=>page.locator('nav a[href="#'+key+'"]').click();
+        const nav=async key=>{
+          await page.locator('nav a[href="#'+key+'"]').click();
+          assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth-document.documentElement.clientWidth),0,key+' overflows the viewport');
+        };
         const button=(name,root=page)=>root.getByRole('button',{name,exact:true});
         const dialog=()=>page.getByRole('dialog');
         const original='tests/fixtures/round4/posb-monthly.pdf';
@@ -172,14 +179,15 @@ test('D1 Worker authentication, migration, guarded batches, replay, recovery and
           const field=page.locator('input[aria-label="Choose files"]:enabled');
           if(path===original) {
             const [picker]=await Promise.all([page.waitForEvent('filechooser'),field.tap()]);
+            await page.getByRole('status').filter({hasText:'Waiting for file selection…'}).waitFor();
             await picker.setFiles(path);
           } else await field.setInputFiles(path);
           await page.getByRole('heading',{name:'Review files'}).waitFor();
           if(expected) await page.getByLabel('Statement account').selectOption({label:expected+' · SGD'});
           await button('Save for confirmation').click();
-          await page.getByText(/Saved 1 files/).waitFor();
+          await page.getByText(/Encrypted files saved: 1/).waitFor();
           const file=page.locator('details').filter({has:page.locator('summary').filter({hasText:path.split('/').at(-1)})});
-          await file.locator('summary').click();
+          await file.locator('summary + div').waitFor();
           return file;
         }
         await page.goto(host);
@@ -190,6 +198,14 @@ test('D1 Worker authentication, migration, guarded batches, replay, recovery and
         await dialog().getByRole('heading',{name:'Add an account first'}).waitFor();
         await button('Add account',dialog()).click();
         await saveAccount('Daily account','1210',{institution:'DBS / POSB'});
+        await nav('overview');
+        await button('ALL').click();
+        const history=page.locator('.private-wealth-chart');
+        const range=page.getByRole('slider',{name:'Explore historical balances'});
+        await range.waitFor();
+        assert.equal(await history.locator('svg circle').count(),1);
+        assert.match(await range.getAttribute('aria-valuetext'),/1,210\.00/);
+        await page.screenshot({path:join(output,'01-single-point.png')});
         await nav('assets');
         await button('Add account').click();
         await saveAccount('Savings account','0',{kind:'savings',institution:'OCBC'});
@@ -215,17 +231,32 @@ test('D1 Worker authentication, migration, guarded batches, replay, recovery and
         await capture('Income','250','Reserve account');
         await capture('Expense','50','Reserve account');
         await capture('Transfer','10','Daily account','Reserve account');
-        await page.getByRole('button',{name:/Upload statements/}).click();
+        assert.equal(await page.getByRole('heading',{name:'Upload statements'}).count(),1);
+        assert.equal(await page.getByText('Private workspace',{exact:true}).count(),0);
+        const beforeUpload=await ok(await get7(live,'wealth-history?currency=SGD&range=ALL'));
+        const broken=page.getByLabel('Choose files');
+        await broken.setInputFiles({name:'unreadable.pdf',mimeType:'application/pdf',buffer:Buffer.from('%PDF-broken document')});
+        await page.getByRole('alert').filter({hasText:'This PDF could not be read'}).waitFor();
         const bank=await saveStatement(original,'Daily account');
         await bank.getByText('4 extracted transaction rows',{exact:true}).waitFor();
+        assert.equal(await bank.locator('.message.error').count(),0);
         await page.screenshot({path:join(output,'04-statement.png'),fullPage:true});
         await button('Confirm statement',bank).click();
         await page.getByText('Ledger updated.',{exact:true}).waitFor();
+        await bank.locator('summary').click();
         await bank.getByText('Balance reconciled',{exact:true}).waitFor();
+        const afterUpload=await ok(await get7(live,'wealth-history?currency=SGD&range=ALL'));
+        assert.equal(beforeUpload.points.at(-1).net,'141000');
+        assert.equal(afterUpload.points.at(-1).net,'176154');
+        assert.equal((await get7(live,'wealth-history?currency=SGD&range=INVALID')).status,400);
+        const selectedDates=afterUpload.points.map(point=>point.date);
+        assert.ok(selectedDates.includes('2026-11-03'));
+        assert.deepEqual(await ok(await get7(live,'wealth-history?currency=USD&range=ALL')).then(data=>data.points.map(point=>point.net)),
+          selectedDates.map(()=>null));
         await page.locator('input[aria-label="Choose files"]:enabled').setInputFiles(original);
         await page.getByRole('heading',{name:'Review files'}).waitFor();
         await button('Save for confirmation').click();
-        await page.getByText(/Saved 0 files.*1 skipped/).waitFor();
+        await page.getByText(/Encrypted files saved: 0 · Duplicates: 1/).waitFor();
 
         const overlap=await saveStatement('tests/fixtures/round4/overlap.csv','Daily account');
         await button('Confirm statement',overlap).click();
@@ -271,11 +302,27 @@ test('D1 Worker authentication, migration, guarded batches, replay, recovery and
         await button('Close',dialog()).click();
         await nav('overview');
         assert.equal(await page.locator('.net-number').textContent(),'SGD 1,761.54');
-        const range=page.getByRole('slider',{name:'Explore historical balances'});
-        await range.waitFor();
-        await range.focus();await range.press('ArrowLeft');
+        for(const period of ['1W','1M','3M','6M','YTD','1Y','ALL']) {
+          await button(period).click();
+          await range.waitFor();
+          assert.equal(await button(period).getAttribute('aria-pressed'),'true');
+        }
+        await range.focus();await range.press('Home');
         assert.match(await range.getAttribute('aria-valuetext'),/1,210\.00/);
-        await range.press('End');
+        await range.press('ArrowRight');
+        assert.match(await range.getAttribute('aria-valuetext'),/1,210\.00/);
+        const day=await range.getAttribute('aria-valuetext');
+        const width=(await range.boundingBox()).width;
+        await range.tap({position:{x:width-4,y:35}});
+        assert.notEqual(await range.getAttribute('aria-valuetext'),day);
+        assert.match(await range.getAttribute('aria-valuetext'),/1,761\.54/);
+        const track=await range.boundingBox();
+        await page.mouse.move(track.x+5,track.y+35);
+        await page.mouse.down();
+        assert.match(await range.getAttribute('aria-valuetext'),/1,210\.00/);
+        await page.mouse.move(track.x+track.width-4,track.y+35,{steps:8});
+        await page.mouse.up();
+        assert.match(await range.getAttribute('aria-valuetext'),/1,761\.54/);
         await range.blur();
         await page.screenshot({path:join(output,'01-overview.png'),fullPage:true});
         await button('Personal statement').click();
@@ -355,6 +402,7 @@ test('D1 Worker authentication, migration, guarded batches, replay, recovery and
         await desktop.locator('.net-number').waitFor();
         await desktop.screenshot({path:join(output,'10-desktop.png')});
         await desktop.close();
+        assert.deepEqual(uncaught,[]);
         await live.dispose();running.delete(live);
         migrate('product-restore');
         const recovery=boot('product-restore',fileKey,'f1',true);
@@ -406,7 +454,10 @@ test('D1 Worker authentication, migration, guarded batches, replay, recovery and
     const seventh='0007_account_profile.sql';
     cpSync('migrations/'+seventh,join(migrationFolder,seventh));
     migrate('upgrade',migrationConfig);
-    const broken='0008_failure_test.sql';
+    const eighth='0008_wealth_history.sql';
+    cpSync('migrations/'+eighth,join(migrationFolder,eighth));
+    migrate('upgrade',migrationConfig);
+    const broken='0009_failure_test.sql';
     writeFileSync(join(migrationFolder,broken),"DELETE FROM ledger_original;\nINSERT INTO absent_probe_table VALUES (1);");
     const failedMigration=spawnSync(cli,['d1','migrations','apply','LEDGER','--local','--config',migrationConfig,'--persist-to',join(temporary,'upgrade')],{
       env:{...process.env,CI:'true',WRANGLER_SEND_METRICS:'false'},encoding:'utf8'
@@ -415,7 +466,7 @@ test('D1 Worker authentication, migration, guarded batches, replay, recovery and
     const upgraded=boot('upgrade');
     const upgradeDb=await upgraded.getD1Database('LEDGER');
     assert.equal(await upgradeDb.prepare('SELECT count(*) AS n FROM ledger_original').first('n'),1);
-    assert.deepEqual((await upgradeDb.prepare('SELECT name FROM d1_migrations ORDER BY id').all()).results.map(row=>row.name),[...earlier,sixth,seventh]);
+    assert.deepEqual((await upgradeDb.prepare('SELECT name FROM d1_migrations ORDER BY id').all()).results.map(row=>row.name),[...earlier,sixth,seventh,eighth]);
     await upgraded.dispose();running.delete(upgraded);
     rmSync(join(migrationFolder,broken));
     migrate('upgrade',migrationConfig);
@@ -584,6 +635,15 @@ test('D1 Worker authentication, migration, guarded batches, replay, recovery and
     assert.equal((await r7(noKeys,'readiness',{method:'POST',headers:headers()})).status,403);
     assert.deepEqual(await ok(await get7(noKeys,'readiness')),{ledger:true,originals:false,backup:false,
       checks:{r2:[],mode:'head_only',file:'key_id_missing',backup:'key_id_missing',separation:'key_separation_not_tested'}});
+    migrate('invalid-keys');
+    const invalidKeys=boot('invalid-keys',fileKey,'f1',false,false,{FILE_KEYS:'invalid-synthetic-keyring',BACKUP_KEYS:'invalid-synthetic-keyring'});
+    const brokenKeys=await ok(await write7(invalidKeys,'readiness',0,{}));
+    assert.deepEqual(brokenKeys.checks,{r2:[],mode:'read_write',file:'keyring_json_invalid',backup:'keyring_json_invalid',separation:'key_separation_not_tested'});
+    assert.deepEqual(await ok(await write7(invalidKeys,'evidence/stage',0,{}),503),
+      {error:'encryption_unavailable',detail:'keyring_json_invalid'});
+    assert.deepEqual(await ok(await write7(invalidKeys,'archives',0,{}),503),
+      {error:'backup_unavailable',detail:'keyring_json_invalid'});
+    await invalidKeys.dispose();running.delete(invalidKeys);
     const checkedNoKeys=await ok(await write7(noKeys,'readiness',0,{}));
     assert.deepEqual(checkedNoKeys.checks,{r2:[],mode:'read_write',file:'key_id_missing',backup:'key_id_missing',separation:'key_separation_not_tested'});
     await ok(await write7(noKeys,'evidence/stage',0,{}),503).then(body=>assert.equal(body.error,'encryption_unavailable'));

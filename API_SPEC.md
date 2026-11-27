@@ -41,7 +41,7 @@ The current V2 private build binds receipt, match results, file index, journal a
 | --- | --- |
 | POST /api/v2/migrate | Accept a supported encrypted V1 archive, including historical metadata, evidence and originals, with revision 0. |
 | GET /api/v2/evidence | Evidence batches, exceptions, statement checks and available originals. |
-| POST /api/v2/evidence/stage | Stage one source document with base64 bytes and hash verification. The UI queues up to 30 files. |
+| POST /api/v2/evidence/stage | Stage one source document with base64 bytes and hash verification. The private UI accepts up to 10 files per selection and saves one at a time. |
 | POST /api/v2/evidence/action | Confirm, resolve, anchor or reverse using deterministic reconciliation and the shared posting validator. |
 | GET /api/v2/evidence/links?event= | Authenticated exhibit links and source transaction references. |
 | GET /api/v2/evidence/originals/{sha256} | Authenticated download with no cache and no inline rendering. |
@@ -61,6 +61,8 @@ Normalized CSV retains optional supplied activity, booking and settlement timest
 
 所有 Worker 资源（主页、图标、清单、JS、PDF Worker 和 API）采用同一个规范 origin 和 Access JWT 校验，并返回 `private, no-store`。V2 原件上限为 4 MiB，证据上传 JSON 请求上限为 6 MiB，每份结构化凭证仍最多 250 行。证据元数据超过 1,000,000 字节后可压缩，解压后的上限是 4 MiB，数据库内编码后的上限是 1,750,000 字节。大型档案仍需分表及分页设计。
 
-`GET /api/v2/wealth-history?currency=SGD` 返回最多六个账本历史日期及整数最小币种单位。不填缺月、无历史证据、归属未确定或需要跨币种历史汇率的数值。该曲线使用已记账余额，已核验的旧快照仍可在财报查看。
+`GET /api/v2/wealth-history?currency=SGD&range=1M` 返回 `{from,to,points:[{date,net}]}`。周期为 `1W`、`1M`、`3M`、`6M`、`YTD`、`1Y`、`ALL`。服务端按新加坡账本日期读取每日余额变动，`net` 为整数最小币种单位或 `null`。同一天只保留日终值。入账日期间没有余额变动时，可沿用前一日的账面余额。首个记录之前留空，缺少汇率、已知期初日期或归属的日期返回 `null`。旧客户端省略 `range` 时继续收到数组。经核验的旧快照仍可在财报查看。
+
+加密上传和备份发生配置故障时，错误响应可带固定诊断代码 `detail`。主动诊断 `POST /api/v2/readiness` 需要现有 Access 所有者验证和同源保护。探针使用合成数据检查密钥及 R2 读写。
 
 `POST /api/v2/archives` 可接受标准 UUID v4 的 `Idempotency-Key`，会复用同一加密归档头。逐段 `PUT`/ `GET` 保持原有顺序。客户端在内存续接，同一会话可以恢复网络中断，下载的 ZIP 使用现有 `.ae1` 段布局。授权和访问限制保持不变。

@@ -53,7 +53,7 @@ export function IncrementalWorkspace({demo}:{demo:(exit:()=>void)=>ReactNode}) {
   const [statement,setStatement]=useState<LedgerPage|null>(null);
   const [recent,setRecent]=useState<LedgerPage|null>(null);
   const [returns,setReturns]=useState<BrokerPerformance[]>([]);
-  const [showImport,setShowImport]=useState(false);
+  const [openReadiness,setOpenReadiness]=useState(false);
   const [showArchived,setShowArchived]=useState(false);
   const [filter,setFilter]=useState<AccountKind|''>('');
   const [demoOpen,setDemoOpen]=useState(false);
@@ -230,7 +230,7 @@ export function IncrementalWorkspace({demo}:{demo:(exit:()=>void)=>ReactNode}) {
   const entryName=(event:JournalEvent)=>event.kind==='opening'?tr('Opening balance','期初余额'):
     event.memo||({income:tr('Income','收入'),expense:tr('Expense','支出'),transfer:tr('Transfer','转账'),refund:tr('Refund','退款'),
       reversal:tr('Reversal','冲销'),unknown:tr('To review','待核对')} as Partial<Record<JournalEvent['kind'],string>>)[event.kind]||tr('Ledger entry','入账记录');
-  const statementImport=()=>{setShowImport(true);navigate('capture');};
+  const statementImport=()=>navigate('capture');
   const eligible=wallets.filter(row=>row.ownership?.scope!=='excluded'&&row.ownership?.ppm!==null);
   const groups=(rows:JournalAccount[])=>{
     const amounts=new Map<Currency,bigint>();
@@ -283,7 +283,6 @@ export function IncrementalWorkspace({demo}:{demo:(exit:()=>void)=>ReactNode}) {
     </aside>
     <main className="workspace" id="workspace">
       <header className="top"><a className="top-brand" href="#overview" onClick={()=>navigate('overview')}><BrandIcon/><span className="wordmark">Aurum</span></a>
-        <span className="top-context">{tr('Private workspace','私人工作区')}</span>
         <button type="button" className="icon-btn privacy-eye" aria-label={prefs.masked?tr('Show amounts','显示金额'):tr('Hide amounts','隐藏金额')}
           aria-pressed={prefs.masked} onClick={()=>changePrefs({masked:!prefs.masked})}>{prefs.masked?<EyeOff size={20}/>:<Eye size={20}/>}</button>
       </header>
@@ -355,17 +354,14 @@ export function IncrementalWorkspace({demo}:{demo:(exit:()=>void)=>ReactNode}) {
           <button className="secondary compact" onClick={()=>open('transactions')}>{tr('All transactions','全部交易')}<ChevronRight size={16}/></button>
         </>}
         {tab==='capture'&&<>
-          <div className="capture-choices">
-            <button className="panel capture-choice" aria-label={tr('Manual entry','手动记账')} onClick={()=>open('entry')}><span className="visual-icon"><NotebookPen size={21}/></span><span><strong>{tr('Manual entry','手动记账')}</strong><small>{tr('Income, spending and transfers','收入、支出及转账')}</small></span><ChevronRight size={18}/></button>
-            <button className="panel capture-choice" aria-expanded={showImport} onClick={()=>setShowImport(value=>!value)}><span className="visual-icon"><Upload size={21}/></span><span><strong>{tr('Upload statements','上传账单')}</strong><small>{tr('Bank and brokerage files','银行及券商文件')}</small></span><ChevronRight size={18}/></button>
-          </div>
-          {showImport&&<UnifiedImportPanel revision={view.revision} refresh={refresh} zh={zh} masked={prefs.masked} chart={chart} newAccount={()=>open('account')}/>}
-          {!showImport&&!cash.length&&<div className="guided-inline"><p>{tr('For a manual entry, first add an account for your money.','手动记账前，请先为资金添加一个账户。')}</p><button className="text-action" onClick={()=>open('account')}>{tr('Add account','添加账户')}<ArrowRight size={16}/></button></div>}
+          <button className="panel capture-choice" aria-label={tr('Manual entry','手动记账')} onClick={()=>open('entry')}><span className="visual-icon"><NotebookPen size={21}/></span><span><strong>{tr('Manual entry','手动记账')}</strong><small>{tr('Income, spending and transfers','收入、支出及转账')}</small></span><ChevronRight size={18}/></button>
+          <UnifiedImportPanel revision={view.revision} refresh={refresh} zh={zh} masked={prefs.masked} chart={chart}
+            newAccount={()=>open('account')} openStatus={()=>{setOpenReadiness(true);navigate('settings');}}/>
         </>}
         {tab==='markets'&&<WorkspaceMarkets tr={tr} masked={prefs.masked} format={format} watchlist={prefs.watchlist} setWatchlist={watchlist=>changePrefs({watchlist})}
           importFiles={statementImport} newAccount={()=>navigate('assets')} ledgerBalance={groups(eligible.filter(row=>kindOf(row)==='investment'))}/>}
         {tab==='settings'&&<WorkspaceSettings prefs={prefs} setPrefs={changePrefs} tr={tr} openDemo={enterDemo}
-          connections={()=>navigate('markets')} signOut={()=>open('logout')} canRestore={view.revision===0&&view.sequence===0&&chart.length===0}/>}
+          connections={()=>navigate('markets')} showReadiness={openReadiness} signOut={()=>open('logout')} canRestore={view.revision===0&&view.sequence===0&&chart.length===0}/>}
       </div>
     </main>
     {sheet&&<WorkspaceSheet title={operation?tr('Review','核对'):title} tr={tr} close={close}>

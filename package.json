@@ -15,7 +15,8 @@
     "build:private": "tsc --noEmit && VITE_AURUM_PRIVATE=true vite build",
     "build:incremental": "tsc --noEmit && VITE_AURUM_PRIVATE=true VITE_AURUM_INCREMENTAL=true vite build",
     "test:scale": "node --experimental-transform-types --test tests/incremental.integration.mjs",
-    "deploy:staging": "node scripts/staging-deploy.mjs"
+    "deploy:staging": "node scripts/staging-deploy.mjs",
+    "ci:staging": "npm run lint && npm run typecheck && npm test && AURUM_UNIFIED_BROWSER=1 AURUM_BUILD_CHROMIUM=1 npm run test:cloud"
   },
   "dependencies": {
     "fflate": "0.8.3",
@@ -30,6 +31,7 @@
   "devDependencies": {
     "@cloudflare/workers-types": "5.20261127.1",
     "@playwright/test": "1.65.1",
+    "@sparticuz/chromium": "158.0.0",
     "@types/node": "24.19.4",
     "@types/papaparse": "5.5.2",
     "@types/react": "19.3.3",

@@ -7,7 +7,8 @@ export {emptyState} from '../store.ts';
 export class HttpError extends Error {
   readonly status:number;
   readonly code:string;
-  constructor(status:number,code:string) {super(code);this.status=status;this.code=code;}
+  readonly detail?:string;
+  constructor(status:number,code:string,detail?:string) {super(code);this.status=status;this.code=code;this.detail=detail;}
 }
 export function validateState(input:unknown,allowLegacy:boolean):State {
   if (!input || typeof input !== 'object') throw new HttpError(422,'invalid_state');

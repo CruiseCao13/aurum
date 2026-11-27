@@ -17,19 +17,22 @@ function credentials() {
 type Step='head'|'put'|'get'|'delete';
 function bucketWithFailure(failed?:Step|'missing'|'collision'|'mismatch') {
   const actions:Step[]=[];
-  const objects=new Set<string>();
+  const objects=new Map<string,string>();
   const storage={
     async head() {
       actions.push('head');
       if(failed==='head') throw new Error('non-public runtime detail');
       return null;
     },
-    async put(name:string,bytes:Uint8Array) {
+    async put(name:string,bytes:string|Uint8Array) {
       actions.push('put');
       assert.match(name,/^aurum-readiness\/[a-f0-9-]{36}$/);
-      assert.equal(bytes.byteLength,0);
+      if(typeof bytes==='string') {
+        assert.ok(JSON.parse(bytes).ciphertext.length>0);
+        assert.doesNotMatch(bytes,/aurum-r2-readiness-v2/);
+      } else assert.equal(bytes.byteLength,0);
       if(failed==='collision') return null;
-      objects.add(name);
+      objects.set(name,typeof bytes==='string'?bytes:'');
       if(failed==='put') throw new Error('non-public runtime detail');
       return {};
     },
@@ -37,7 +40,7 @@ function bucketWithFailure(failed?:Step|'missing'|'collision'|'mismatch') {
       actions.push('get');
       if(failed==='get') throw new Error('non-public runtime detail');
       if(failed==='missing'||!objects.has(name)) return null;
-      return {arrayBuffer:async()=>new ArrayBuffer(failed==='mismatch'?1:0)};
+      return {text:async()=>failed==='mismatch'?'changed':objects.get(name)};
     },
     async delete(name:string) {
       actions.push('delete');
@@ -48,7 +51,7 @@ function bucketWithFailure(failed?:Step|'missing'|'collision'|'mismatch') {
   return {bucket:storage as unknown as R2Bucket,actions,objects};
 }
 
-test('diagnostics round-trip both configured AES keys; an active R2 probe creates and removes only an empty object',async()=>{
+test('diagnostics round-trip both configured AES keys; an active R2 probe creates and removes a synthetic encrypted object',async()=>{
   const {bucket,actions,objects}=bucketWithFailure();
   const env={...credentials(),PRIVATE_FILES:bucket};
   const passive=await privateStorageReadiness(env,false);

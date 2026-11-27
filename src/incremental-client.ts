@@ -8,7 +8,8 @@ export async function requestV2<T>(path:string,init?:RequestInit,transport:typeo
       if(!response.ok) {
         const body:unknown=await response.json().catch(()=>null);
         const code=body&&typeof body==='object'&&'error' in body&&typeof body.error==='string'?body.error:undefined;
-        throw new LedgerHttpError(response.type==='opaqueredirect'?401:response.status,code,response.headers.get('cf-ray')?.split('-')[0]);
+        const detail=body&&typeof body==='object'&&'detail' in body&&typeof body.detail==='string'&&/^[a-z_0-9]{1,64}$/.test(body.detail)?body.detail:undefined;
+        throw new LedgerHttpError(response.type==='opaqueredirect'?401:response.status,code,response.headers.get('cf-ray')?.split('-')[0],detail);
       }
       return await response.json() as T;
     } finally {clearTimeout(timer);}
@@ -36,7 +37,12 @@ export function ledgerHttp(transport:typeof fetch=fetch):LedgerPort {
 }
 export class LedgerHttpError extends Error {
   readonly status:number;
-  constructor(status:number,readonly code?:string,readonly trace?:string) {super('Private ledger request failed');this.status=status;}
+  readonly code?:string;
+  readonly trace?:string;
+  readonly detail?:string;
+  constructor(status:number,code?:string,trace?:string,detail?:string) {
+    super('Private ledger request failed');this.status=status;this.code=code;this.trace=trace;this.detail=detail;
+  }
 }
 
 export async function unifiedWrite(path:string,revision:number,body:unknown) {
@@ -45,7 +51,7 @@ export async function unifiedWrite(path:string,revision:number,body:unknown) {
   }};
   try {return await requestV2<{revision:number}>(path,init);}
   catch(error) {
-    if(error instanceof LedgerHttpError&&error.status<500) throw error;
+    if(error instanceof LedgerHttpError&&(error.status<500||error.status===503&&Boolean(error.code))) throw error;
     return requestV2<{revision:number}>(path,init);
   }
 }
@@ -53,12 +59,15 @@ export async function unifiedWrite(path:string,revision:number,body:unknown) {
 export function describeLedgerError(error:unknown,zh:boolean) {
   const text=(en:string,cn:string)=>zh?cn:en;
   if(!(error instanceof LedgerHttpError)) return text('The connection was interrupted. Check your network and try again.','连接中断。请检查网络后重试。');
+  if(error.code==='origin_denied') return text('Open the workspace from its original address and try again.','请使用工作区的原始网址打开并重试。');
   if([401,403].includes(error.status)) return text('Your session has expired. Reload and sign in again.','会话已失效，请重新加载并登录。');
   if(error.code==='invalid_account') return text('This account change is not allowed. Check the name and account type.','无法保存此账户更改。请核对名称和账户类型。');
   if(error.code==='invalid_posting') return text('The ledger could not verify this entry. Check the date, amount and accounts.','无法核对这笔交易。请检查日期、金额和账户。');
   if(error.code==='statement_account_mismatch') return text('Choose an active account with the same currency as the statement.','请选择与账单币种相同的未归档账户。');
-  if(error.code==='storage_unavailable'||error.code==='encryption_unavailable') return text('Private document storage is unavailable. Your file has not been posted.','私有文件存储暂不可用，文件未入账。');
-  if(error.code==='backup_unavailable') return text('Encrypted backup is unavailable.','加密备份暂不可用。');
+  const detail=error.detail?' · '+error.detail:'';
+  if(['storage_unavailable','encryption_unavailable','r2_get_failed','r2_put_failed'].includes(error.code??'')) return text(
+    'Private document storage is unavailable. Your file has not been posted.','私有文件存储暂不可用，文件未入账。')+(detail||' · '+error.code);
+  if(error.code==='backup_unavailable') return text('Encrypted backup is unavailable.','加密备份暂不可用。')+detail;
   if(error.code==='legacy_workspace') return text('This workspace needs its saved records migrated before use.','此工作区需要先迁移已保存的记录。');
   if(error.code==='restore_in_progress') return text('A backup restore is unfinished. Re-select that backup to continue.','备份恢复尚未完成。请重新选择同一备份继续。');
   if(error.status===409) return text('The workspace changed. Reload the latest balances and try again.','工作区已更新，请刷新余额后重试。');

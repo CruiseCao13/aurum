@@ -32,6 +32,15 @@ function run(...args) {
   const child=spawnSync('./node_modules/.bin/wrangler',args,{stdio:'inherit'});
   if(child.error||child.status!==0) throw new Error('Wrangler stopped at '+args.slice(0,2).join(' '));
 }
+if(!local) {
+  // Only the deployment subprocess needs the existing Cloudflare build credentials.
+  const env={CI:'true',WRANGLER_SEND_METRICS:'false'};
+  for(const name of ['PATH','HOME','TMPDIR','NODE_OPTIONS','NODE_EXTRA_CA_CERTS','SSL_CERT_FILE','SSL_CERT_DIR']) {
+    if(process.env[name]!==undefined) env[name]=process.env[name];
+  }
+  const gate=spawnSync('npm',['run','ci:staging'],{stdio:'inherit',env});
+  if(gate.error||gate.status!==0) throw new Error('Staging quality checks failed; the database and Worker were not changed.');
+}
 writeFileSync(path,JSON.stringify(config,null,2));
 try {
   run('deploy','--config',path,'--dry-run');

@@ -1,4 +1,4 @@
-# V0.8-alpha.1 产品验收
+# V0.8-alpha.1 产品验证记录
 
 基线为 V0.2.4 界面和已部署 V0.7 私人工作区。保留 Meridian 标志、偏好主题、原币记账、坏账待审、D1 与私有 R2。
 
@@ -34,3 +34,18 @@ Staging 仍用 `codex/aurum-v0-7-staging` 和原部署脚本。环境变量、Ac
 [移动总览](round10/screenshots/01-overview.png) · [资产](round10/screenshots/02-assets.png) · [录入](round10/screenshots/03-capture.png) · [账单预览](round10/screenshots/04-statement.png) · [市场](round10/screenshots/05-markets.png) · [中文设置](round10/screenshots/06-settings-zh.png) · [加密恢复](round10/screenshots/11-restore.png)。
 
 远端部署状态以该提交的 Workers Builds 检查为准。真机验证需由已授权所有者进入 staging。使用合成样本验证成功后再决定真实文件兼容性验收。没有有效的历史汇率时，跨币种净资产保持待补齐状态。
+
+
+## iPhone 反馈修复与复验
+
+所有者真机确认账本可用。此前 R2 探测通过，文件与备份分别报告 `keyring_json_invalid`。所有者确认当时的配置缺少完整 JSON 对象，并表示正自行修正。修正后的真实 Access 会话仍须复验。
+
+| 核对项 | 使用合成资料的结果 |
+| --- | --- |
+| 直接文件选择与上传 | 375 × 812 的 Chromium 和 Linux WebKit 捕获原生文件选择器事件。损坏 PDF 有明确解析提示。合成 POSB PDF 两页四笔，经过预览、账户匹配、加密原件及确认入账。只在确认后比较账本与账单并显示已对账。重传保持分录数为 8。 |
+| 缺失或畸形密钥配置 | 隔离 Workerd 中复现 R2 正常与两套 `keyring_json_invalid` 并存。上传和备份均安全拒绝。配置有效时，R2 探针密文回读、解密及清理均通过。 |
+| 历史走势图 | 单个真实时点以一枚点呈现。七档周期、触摸定位、拖动及键盘操作均通过。导入确认后净资产从 SGD 1,410.00 更新为 SGD 1,761.54。缺少跨币种汇率的日期留空。 |
+| 主页面与恢复 | 检查五个导航视图的横向溢出。语言、主题、隐私与演示隔离继续通过。9 个加密备份分段在独立 SQLite 及空 Workerd 工作区恢复，包含 8 条账本事件和 5 份原件。 |
+| 发布质量门槛 | `npm run ci:staging` 运行 lint、类型检查、57 项单元与财务测试及完整 Workerd 浏览器链路。另验证生产构建模式和 Wrangler 配置 dry run。 |
+
+所有截图来自合成账本。手机尺寸浏览器结果与 iPhone 真机验收分别记录。没有通过匿名访问读取私人 API。真实 Cloudflare CPU 限额、iOS「文件」应用及实际密钥修复效果仍须在所有者会话中验证。

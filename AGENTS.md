@@ -39,3 +39,8 @@ Keep the PR #3 base untouched. Report parser and matching denominators against c
 ## Round 5 private foundation
 
 Keep the deployed branch and its Access policy intact. Validate private changes in isolated Workerd with synthetic identity and data. Prove D1 batch rollback, concurrent revision safety, exact replay and independent recovery. Production resources, real documents, paid services and actual broker consent require a separate owner decision. Preserve the private API and ledger compatibility through releases, and label browser emulation and hosted tests separately.
+
+
+## Staging changes and directory ownership
+
+Keep shared financial calculations in `src/finance/`, authenticated IO in `src/server/` and UI components in `src/`. Declare D1 changes in numbered migrations and include them in independent SQLite restore. Keep synthetic test inputs in `tests/fixtures/`, public demo assets in `public/` and release evidence under `docs/`. Store generated build and test output in ignored directories. Before removing a seemingly unused module or asset, check all build modes, demo downloads, archived evidence and migration/restore entry points. Keep new release-blocking regressions in the existing Workers Builds gate defined in RELEASE_SPEC.md.

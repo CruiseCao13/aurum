@@ -41,11 +41,12 @@ export class Files {
   async save(file:FileRecord,bytes:Uint8Array<ArrayBuffer>) {
     if(bytes.length!==file.size || !supportedFile(bytes,file.mime,this.limit) || await sha256(bytes)!==file.id) throw new HttpError(422,'invalid_file');
     const object='files/'+file.id;
-    const saved=await this.bucket.put(object,await this.encryption.seal(bytes,file.id),{onlyIf:{etagDoesNotMatch:'*'}});
+    const sealed=await this.encryption.seal(bytes,file.id).catch(()=>{throw new HttpError(503,'encryption_unavailable','crypto_encrypt_failed');});
+    const saved=await this.bucket.put(object,sealed,{onlyIf:{etagDoesNotMatch:'*'}}).catch(()=>{throw new HttpError(503,'r2_put_failed');});
     if(!saved) await this.read(file);
   }
   async read(file:FileRecord) {
-    const object=await this.bucket.get('files/'+file.id);
+    const object=await this.bucket.get('files/'+file.id).catch(()=>{throw new HttpError(503,'r2_get_failed');});
     if(!object) throw new Error('missing_file');
     const bytes=await this.encryption.open(await object.text(),file.id);
     if(file.size!==bytes.length || await sha256(bytes)!==file.id || !supportedFile(bytes,file.mime,this.limit)) throw new Error('invalid_integrity');

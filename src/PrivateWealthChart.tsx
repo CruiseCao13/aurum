@@ -1,61 +1,104 @@
-import {useEffect,useState} from 'react';
+import {useEffect,useMemo,useState,type PointerEvent} from 'react';
 import type {Currency} from './core.ts';
-import {requestV2} from './incremental-client.ts';
+import {roundRatio} from './finance/journal.ts';
+import {dateAt,dayIndex,wealthPointOn,wealthRanges,type WealthHistory,type WealthRange} from './finance/wealth-history.ts';
+import {describeLedgerError,requestV2} from './incremental-client.ts';
 
-type Point={date:string;net:string|null};
+const left=9,right=309,top=8,bottom=100;
+
+function plot(data:WealthHistory) {
+  const points=data.points.flatMap(point=>point.net===null?[]:[BigInt(point.net)]);
+  const min=points.reduce((low,amount)=>amount<low?amount:low,points[0]??0n);
+  const max=points.reduce((high,amount)=>amount>high?amount:high,points[0]??0n);
+  const start=dayIndex(data.from),days=dayIndex(data.to)-start;
+  const x=(date:string)=>days?left+(dayIndex(date)-start)/days*(right-left):right;
+  const y=(value:bigint)=>min===max?(top+bottom)/2:bottom-Number((value-min)*BigInt(bottom-top)/(max-min));
+  let path='',prior:number|null=null;
+  for(const point of data.points) {
+    const column=x(point.date);
+    const continued=prior!==null;
+    if(continued) path+='H'+column;
+    if(point.net===null) {prior=null;continue;}
+    prior=y(BigInt(point.net));
+    path+=(continued?'V':'M'+column+' ')+prior;
+  }
+  if(points.length>1&&prior!==null) path+='H'+right;
+  return {start,days,x,y,path};
+}
 
 export function PrivateWealthChart({currency,revision,zh,format}:{currency:Currency;revision:number;zh:boolean;format:(n:bigint,c:Currency)=>string}) {
-  const [data,setData]=useState<{key:string;points:Point[]}|null>(null);
-  const [selected,setSelected]=useState<string|null>(null);
-  const key=currency+'/'+revision;
+  const [range,setRange]=useState<WealthRange>('1M');
+  const [result,setResult]=useState<{key:string;data?:WealthHistory;error?:string}>();
+  const [selection,setSelection]=useState<{range:WealthRange;day:string}>();
+  const [retry,setRetry]=useState(0);
+  const key=[currency,range,revision,retry].join('/');
   useEffect(()=>{
-    let active=true;
-    void requestV2<Point[]>('wealth-history?currency='+currency).then(points=>{
-      if(active) setData({key,points});
-    },()=>{if(active) setData({key,points:[]});});
-    return ()=>{active=false;};
-  },[currency,key]);
-  const rows=data?.key===key?data.points:null;
-  if(!rows) return null;
-  const points=rows.flatMap((point,index)=>point.net===null?[]:[{date:point.date,index,value:BigInt(point.net)}]);
-  if(points.length<2) return <p className="wealth-caption muted">{zh?'记录更多月份的余额后，即可查看净资产走势。':'Record balances over more months to see your net worth trend.'}</p>;
-  const low=points.reduce((n,p)=>p.value<n?p.value:n,points[0].value);
-  const high=points.reduce((n,p)=>p.value>n?p.value:n,points[0].value);
-  const xy=points.map(point=>({...point,x:9+point.index*60,y:high===low?39:72-Number((point.value-low)*66n/(high-low))}));
-  const active=xy.find(point=>point.date===selected)??xy[xy.length-1];
-  const dayLabel=(day:string)=>new Intl.DateTimeFormat(zh?'zh-SG':'en-SG',{timeZone:'UTC',month:'short',day:'numeric'})
-    .format(new Date(day+'T00:00:00Z'));
+    const request=new AbortController();
+    const timer=setTimeout(()=>request.abort('history_timeout'),12000);
+    void requestV2<WealthHistory>('wealth-history?'+new URLSearchParams({currency,range}),{signal:request.signal}).then(data=>{
+      setResult({key,data});
+    },error=>{
+      if(!request.signal.aborted||request.signal.reason==='history_timeout') setResult({key,error:describeLedgerError(error,zh)});
+    }).finally(()=>clearTimeout(timer));
+    return ()=>{clearTimeout(timer);request.abort();};
+  },[currency,range,key,zh]);
+
+  const data=result?.key===key?result.data:undefined;
+  const geometry=useMemo(()=>data?plot(data):null,[data]);
+  const first=data?.points.find(point=>point.net!==null);
+  const day=data&&(selection?.range===range&&selection.day>=data.from&&selection.day<=data.to?selection.day:data.points.at(-1)?.date??data.to);
+  const chosen=data&&day?wealthPointOn(data.points,day):undefined;
+  const value=chosen?.net==null?null:BigInt(chosen.net);
+  const from=first?.net==null?null:BigInt(first.net);
+  const change=value!==null&&from!==null?value-from:null;
+  const locale=zh?'zh-SG':'en-SG';
+  const dates=new Intl.DateTimeFormat(locale,{timeZone:'UTC',month:'short',day:'numeric',...(range==='ALL'||range==='1Y'?{year:'numeric'}:{})});
+  const dayLabel=(date:string)=>dates.format(new Date(date+'T00:00:00Z'));
+  const setDay=(index:number)=>{if(geometry) setSelection({range,day:dateAt(geometry.start+index)});};
+  const scrub=(event:PointerEvent<HTMLInputElement>)=>{
+    if(!geometry) return;
+    const bounds=event.currentTarget.getBoundingClientRect();
+    const x=(event.clientX-bounds.left)/bounds.width*318;
+    setDay(Math.round(Math.max(0,Math.min(1,(x-left)/(right-left)))*geometry.days));
+  };
+  const description=zh?'查看历史时点':'Explore historical balances';
   return <figure className="private-wealth-chart">
     <figcaption>{zh?'净资产走势':'Net worth trend'}</figcaption>
-    <div className="wealth-chart-label"><strong>{format(active.value,currency)}</strong><time dateTime={active.date}>{dayLabel(active.date)}</time></div>
-    <div className="wealth-chart-canvas">
-      <svg viewBox="0 0 318 78" preserveAspectRatio="none" aria-hidden="true">
-        {[6,39,72].map(y=><line className="wealth-grid" key={y} x1="9" x2="309" y1={y} y2={y}/>)}
-        {xy.map((point,index)=>{
-          const prior=xy[index-1];
-          return prior&&prior.index+1===point.index?<line key={point.date} x1={prior.x} y1={prior.y} x2={point.x} y2={point.y}/>:null;
-        })}
-        <line className="wealth-guide" x1={active.x} x2={active.x} y1={active.y} y2="72"/>
-        {xy.map(point=><circle key={point.date} cx={point.x} cy={point.y} r={active===point?'4':'2.5'}/>)}
-      </svg>
-      <input type="range" min="0" max={xy.length-1} value={xy.indexOf(active)} aria-label={zh?'查看历史时点':'Explore historical balances'}
-        aria-valuetext={dayLabel(active.date)+' '+format(active.value,currency)} onChange={event=>setSelected(xy[Number(event.target.value)].date)}
-        onPointerDown={event=>{
-          event.currentTarget.focus({preventScroll:true});event.currentTarget.setPointerCapture(event.pointerId);
-          const bounds=event.currentTarget.getBoundingClientRect(),x=(event.clientX-bounds.left)/bounds.width*318;
-          setSelected(xy.reduce((nearest,point)=>Math.abs(point.x-x)<Math.abs(nearest.x-x)?point:nearest).date);
-          event.preventDefault();
-        }} onPointerMove={event=>{
-          if(!event.currentTarget.hasPointerCapture(event.pointerId)) return;
-          const bounds=event.currentTarget.getBoundingClientRect(),x=(event.clientX-bounds.left)/bounds.width*318;
-          setSelected(xy.reduce((nearest,point)=>Math.abs(point.x-x)<Math.abs(nearest.x-x)?point:nearest).date);
-        }}/>
+    <div className="wealth-ranges" role="group" aria-label={zh?'历史周期':'History period'}>
+      {wealthRanges.map(period=><button key={period} type="button" aria-pressed={range===period} onClick={()=>{setRange(period);setSelection(undefined);}}>{period}</button>)}
     </div>
-    <div className="wealth-axis muted" aria-hidden="true"><span>{rows[0].date.slice(0,7)}</span><span>{rows.at(-1)?.date.slice(0,7)}</span></div>
-    <details className="unified-evidence-row">
-      <summary>{zh?'查看历史余额':'View historical balances'}</summary>
-      {rows.map(point=><div className="row" key={point.date}><time dateTime={point.date}>{point.date}</time>
-        <strong className="row-value">{point.net===null?'—':format(BigInt(point.net),currency)}</strong></div>)}
-    </details>
+    <div className="wealth-chart-label">
+      <div><strong>{value===null?'—':format(value,currency)}</strong>
+        {change!==null&&day!==first?.date&&<small className="wealth-change">{change>0n?'+':''}{format(change,currency)}
+          {from!==0n&&from!==null?' · '+new Intl.NumberFormat(locale,{style:'percent',maximumFractionDigits:2,signDisplay:'exceptZero'})
+            .format(Number(roundRatio(change*10000n,from<0n?-from:from))/10000):''}</small>}
+      </div>
+      {day&&<time dateTime={day}>{dayLabel(day)}</time>}
+    </div>
+    <div className="wealth-chart-canvas">
+      <svg viewBox="0 0 318 108" preserveAspectRatio="none" aria-hidden="true">
+        {[top,54,bottom].map(y=><line className="wealth-grid" key={y} x1={left} x2={right} y1={y} y2={y}/>)}
+        {geometry&&<path d={geometry.path} fill="none"/>}
+        {geometry&&day&&data?.points.length!==0&&<line className="wealth-guide" x1={geometry.x(day)} x2={geometry.x(day)} y1={top} y2={bottom}/>}
+        {geometry&&day&&value!==null&&<circle cx={geometry.x(day)} cy={geometry.y(value)} r="3.5"/>}
+        {geometry&&first&&first.date!==day&&data?.points.filter(point=>point.net!==null).length===1&&
+          <circle cx={geometry.x(first.date)} cy={geometry.y(BigInt(first.net!))} r="3"/>}
+      </svg>
+      {data?.points.length&&geometry&&day?<input type="range" min={0} max={geometry.days} value={dayIndex(day)-geometry.start} aria-label={description}
+        aria-valuetext={dayLabel(day)+' · '+(value===null?(zh?'资料不足':'Incomplete'):format(value,currency))}
+        onChange={event=>setDay(Number(event.currentTarget.value))}
+        onPointerDown={event=>{
+          if(event.button!==0) return;
+          event.currentTarget.focus({preventScroll:true});
+          event.currentTarget.setPointerCapture(event.pointerId);
+          scrub(event);
+          event.preventDefault();
+        }} onPointerMove={event=>{if(event.currentTarget.hasPointerCapture(event.pointerId)) scrub(event);}}/>:null}
+    </div>
+    {data&&<div className="wealth-axis muted"><time dateTime={data.from}>{dayLabel(data.from)}</time>{data.to!==data.from&&<time dateTime={data.to}>{dayLabel(data.to)}</time>}</div>}
+    {result?.key===key&&result.error?<div className="wealth-caption" role="alert">{result.error} <button className="text-action" onClick={()=>setRetry(value=>value+1)}>{zh?'重试':'Retry'}</button></div>:
+      !data?<p className="wealth-caption muted" role="status">{zh?'正在读取资产走势…':'Loading wealth history…'}</p>:
+      !first?<p className="wealth-caption muted">{zh?'所选期间缺少可核对的余额或汇率。':'Balance or exchange-rate records are incomplete for this period.'}</p>:
+      value===null?<p className="wealth-caption muted">{zh?'这一天的余额或汇率资料不足。':'Balance or exchange-rate records are incomplete on this date.'}</p>:null}
   </figure>;
 }

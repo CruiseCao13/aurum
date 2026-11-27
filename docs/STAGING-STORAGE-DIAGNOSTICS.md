@@ -12,8 +12,8 @@
 | `key_id_reused` | 文件和备份的当前 ID 必须不同。保留现有历史 ID 及其内容。需要修正时，可为现有备份密钥增加一个未使用的 ID 别名，再将 `BACKUP_KEY_ID` 指向它。 |
 | `key_material_reused` | 文件和备份密钥环不能共享密钥材料。核对已有的独立文件与备份密钥安全副本。如果无法确定原密钥，只报告此代码，暂缓变更。 |
 | `key_separation_not_tested` | 先处理文件加密或备份加密一栏的故障，再重试。 |
-| `crypto_init_failed`、`crypto_key_import_failed`、`crypto_encrypt_failed`、`crypto_decrypt_failed`、`crypto_roundtrip_mismatch` | 保留现有密钥，提供故障代码和测试时间，以核对 Worker 运行时。 |
+| `crypto_init_failed`、`crypto_key_import_failed`、`crypto_encrypt_failed`、`crypto_decrypt_failed`、`crypto_roundtrip_mismatch`、`r2_ciphertext_encrypt_failed`、`r2_ciphertext_decrypt_failed` | 保留现有密钥，提供故障代码和测试时间，以核对 Worker 运行时。 |
 
-主动检查要求现有 Access 所有者身份和同源写入保护。R2 探测只在专用随机前缀写入、读取并删除一个零字节对象。文件与备份分别使用各自配置的当前密钥，对固定的非私人测试数据执行 AES-GCM 加密和解密，再比较结果。诊断不读取私人原件或旧备份，不返回密钥、密钥 ID 或底层错误文本。
+主动检查要求现有 Access 所有者身份和同源写入保护。文件与备份分别用当前密钥加密和解密固定的合成数据。主动 R2 探测再写入文件密钥加密后的合成密文，读回校验并解密，最后删除。文件密钥无效时，使用零字节对象独立核对 R2 可用性。诊断不读取私人原件或旧备份，不返回密钥、密钥 ID 或底层错误文本。
 
 四项均通过后，先上传一份合成 PDF，并试做一份加密备份。探测验证当前密钥和存储通路，历史备份仍需原来的密钥和独立恢复验收。

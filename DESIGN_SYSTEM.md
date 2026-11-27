@@ -55,3 +55,10 @@ Keep the five-tab shell, accepted themes, native dates and tabular amounts. Capt
 ## V0.8-alpha.1 产品工作区
 
 沿用 Meridian、小眼睛、浅色/深色/Aurum 和五栏导航。总览先呈现净资产，继而显示走势、月度现金流、资产类别和账户。空页引导建立首个账户并提供可操作的替代入口。资产分组与设置使用行列表，独立开户及手动入账使用底部弹窗。银行文件选择、预览、匹配和确认分为可读步骤。投资资料和银行余额按同币种及日期列示；沿用减少动画和键盘可达性。
+
+
+## V0.8 录入与历史走势
+
+私人录入页使用可见的系统文件控件。文件选择、读取、解析、加密保存和入账各有独立反馈。总览日期区间可点击，历史轴支持触摸拖动和按键逐日查看。金额采用等宽数字。仅有一个有效时点时绘制数据点，资料缺失的日期留空。私人模式页眉沿用品牌与隐私按钮，演示模式保留明确标识。
+
+[Apple Charts](https://developer.apple.com/design/human-interface-guidelines/charts) · [Apple Gestures](https://developer.apple.com/design/human-interface-guidelines/gestures) · [iPhone Stocks](https://support.apple.com/en-ie/guide/iphone/iph1ac0b1bc/ios)

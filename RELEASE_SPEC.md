@@ -23,3 +23,12 @@ Use `wrangler.incremental.example.toml` for the V2 private staging build. It ret
 ## Round 7 cutover preparation
 
 The incremental browser build adds V1 archive migration on an independently approved empty target and reuses the private Worker configuration. Verify the complete source and original-file counts, exact historical totals and 100,000-entry ordinary ledger regression before enabling an isolated deployment. File-import scale, native bank and broker formats, and actual iPhone/Access consent remain separate tests. [Round 7 staging](docs/ROUND7-STAGING.md)
+
+
+## V0.8 staging quality gate
+
+Cloudflare Workers Builds keeps the existing commands `npm run build:incremental` and `npm run deploy:staging` for `codex/aurum-v0-7-staging`. The deploy script pins Worker name, D1, R2, branch, disabled preview URLs and `keep_vars`. It runs `npm run ci:staging` before the Wrangler dry run or any remote migration. A quality check failure stops the release before the database or Worker is changed. Workers Builds is the CI runner and reports the result on the staging commit.
+
+The gate runs lint, type checking, unit tests and the isolated Workerd suite with its production-build Playwright flow. The browser opens the native file chooser, parses a two-page PDF through the production PDF worker, saves its original as encrypted R2 evidence, confirms it, checks daily chart values and restores the resulting encrypted backup. It also verifies the five main navigation views for mobile horizontal overflow, key configuration errors, migration rollback and authentication. All records are synthetic and runtime credentials are excluded from the test subprocess. The pinned Chromium test binary runs without system installation and stays out of the Worker and PWA.
+
+The `0008_wealth_history.sql` migration adds only an index over existing per-account daily projections. Smoke-test the authenticated staging check with a synthetic PDF and backup on iPhone separately. Retain the current Access and key configuration. A local Workerd or successful CI build does not exercise the account owner's cloud permissions, keyring bindings or iOS native file picker.

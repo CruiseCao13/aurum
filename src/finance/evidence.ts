@@ -117,56 +117,84 @@ export function configurePdf(url:string) {workerUrl=url;}
 export const rowLocator = (row:BankRow,index:number) => row.location
   ? `P${row.location.page}:R${row.location.row}` : 'R'+(index+1);
 
+export class EvidenceReadError extends Error {}
+export type EvidenceReadStep='read'|'pdf'|'parse';
+
+async function beforeDeadline<T>(work:Promise<T>,ms:number,code:string) {
+  let timer:ReturnType<typeof setTimeout>|undefined;
+  try {return await Promise.race([work,new Promise<never>((_,reject)=>{
+    timer=setTimeout(()=>reject(new EvidenceReadError(code)),ms);
+  })]);} finally {clearTimeout(timer);}
+}
+
+export async function prepareEvidenceFile(file:EvidenceFile,at:string,step:(step:EvidenceReadStep)=>void=()=>{},
+  known:ReadonlySet<string>=new Set()):Promise<{bytes:ArrayBuffer;digest:string;document:EvidenceDocument|null}> {
+  if (!file.size || file.size > maxEvidenceFile) throw new EvidenceReadError('file_size');
+  step('read');
+  let bytes:ArrayBuffer;
+  try {bytes=await beforeDeadline(file.arrayBuffer(),12000,'file_read_timeout');}
+  catch(error) {throw error instanceof EvidenceReadError?error:new EvidenceReadError('file_read_failed');}
+  if (bytes.byteLength !== file.size) throw new EvidenceReadError('file_read_failed');
+  const digest=await fileDigest(bytes);
+  if (known.has(digest)) return {bytes,digest,document:null};
+  try {
+    const prefix = new TextDecoder().decode(bytes.slice(0,12));
+    const base = {id:digest,name:file.name.slice(0,200),importedAt:at};
+    let document:EvidenceDocument;
+    if (prefix.startsWith('%PDF-') || /^\.?(png|jpeg|jpg|webp)$/i.test(file.name.split('.').at(-1) ?? '')) {
+      const format = prefix.startsWith('%PDF-') ? 'pdf' : 'image';
+      document = {...base,format,parser:'none',status:'unsupported'};
+      if (format === 'pdf') {
+        step('pdf');
+        const {extractPdf} = await beforeDeadline(import('./documents/index.ts'),8000,'pdf_start_failed')
+          .catch(()=>{throw new EvidenceReadError('pdf_start_failed');});
+        const extracted = await extractPdf(bytes.slice(0),workerUrl,()=>step('parse')).catch(error=>{
+          const code=error instanceof Error?error.message:'';
+          throw new EvidenceReadError(code==='pdfWorkerFailed'?'pdf_start_failed':code==='documentTimeout'?'pdf_timeout':
+            code==='documentTooLong'?'pdf_limit':error?.name==='PasswordException'?'pdf_password':'pdf_invalid');
+        });
+        if (extracted) document = {...base,...extracted,format,status:'parsed'};
+      }
+    } else {
+      step('parse');
+      const text = new TextDecoder('utf-8',{fatal:true}).decode(bytes);
+      if (text.trimStart().startsWith('{')) {
+        const raw:unknown = JSON.parse(text);
+        const slip = payrollForm.safeParse(raw);
+        const screenshot=imageExtract.safeParse(raw);
+        if (screenshot.success) {
+          document={...base,format:'image-note',parser:screenshot.data.engine,status:'parsed',imageExtract:screenshot.data};
+        } else if (slip.success) {
+          payrollTotals(slip.data.slip);
+          document = {...base,format:'payroll',parser:'aurum-payroll-v1',status:'parsed',payroll:slip.data};
+        } else {
+          document = {...base,format:'balance',parser:'aurum-balance-v1',status:'parsed',report:reportForm.parse(raw)};
+        }
+      } else if (text.startsWith(bankHeader)) {
+        document = {...base,format:'csv',parser:'aurum-bank-v1',status:'parsed',rows:bankRows(text)};
+      } else if (/\.csv$/i.test(file.name)) {
+        throw new Error('invalidEvidence');
+      } else document = {...base,format:'unsupported',parser:'none',status:'unsupported'};
+    }
+    return {bytes,digest,document:documentSchema.parse(document)};
+  } catch(error) {
+    throw error instanceof EvidenceReadError?error:new EvidenceReadError('file_layout_invalid');
+  }
+}
+
 export async function stageBatch(previous:Evidence,files:EvidenceFile[],id:string,at:string,progress:(item:FileResult) => void): Promise<Evidence> {
   if (!files.length || files.length > maxBatchFiles || previous.batches.some(batch => batch.id === id)) throw new Error('invalidEvidence');
   const documents: EvidenceDocument[] = [];
   const known = new Set(previous.documents.map(document => document.id));
   for (const file of files) {
-    let result:FileResult;
     try {
-      if (!file.size || file.size > maxEvidenceFile) throw new Error('invalidEvidence');
-      const bytes = await file.arrayBuffer();
-      if (bytes.byteLength !== file.size) throw new Error('invalidEvidence');
-      const digest = await fileDigest(bytes);
-      if (known.has(digest)) result = {name:file.name,state:'duplicate',document:digest};
-      else {
-        const prefix = new TextDecoder().decode(bytes.slice(0,12));
-        const base = {id:digest,name:file.name.slice(0,200),importedAt:at};
-        let document:EvidenceDocument;
-        if (prefix.startsWith('%PDF-') || /^\.?(png|jpeg|jpg|webp)$/i.test(file.name.split('.').at(-1) ?? '')) {
-          const format = prefix.startsWith('%PDF-') ? 'pdf' : 'image';
-          document = {...base,format,parser:'none',status:'unsupported'};
-          if (format === 'pdf') {
-            const {extractPdf} = await import('./documents/index.ts');
-            const extracted = await extractPdf(bytes,workerUrl);
-            if (extracted) document = {...base,...extracted,format,status:'parsed'};
-          }
-        } else {
-          const text = new TextDecoder('utf-8',{fatal:true}).decode(bytes);
-          if (text.trimStart().startsWith('{')) {
-            const raw:unknown = JSON.parse(text);
-            const slip = payrollForm.safeParse(raw);
-            const screenshot=imageExtract.safeParse(raw);
-            if (screenshot.success) {
-              document={...base,format:'image-note',parser:screenshot.data.engine,status:'parsed',imageExtract:screenshot.data};
-            } else if (slip.success) {
-              payrollTotals(slip.data.slip);
-              document = {...base,format:'payroll',parser:'aurum-payroll-v1',status:'parsed',payroll:slip.data};
-            } else {
-              document = {...base,format:'balance',parser:'aurum-balance-v1',status:'parsed',report:reportForm.parse(raw)};
-            }
-          } else if (text.startsWith(bankHeader)) {
-            document = {...base,format:'csv',parser:'aurum-bank-v1',status:'parsed',rows:bankRows(text)};
-          } else if (/\.csv$/i.test(file.name)) {
-            throw new Error('invalidEvidence');
-          } else document = {...base,format:'unsupported',parser:'none',status:'unsupported'};
-        }
-        documents.push(documentSchema.parse(document));
-        known.add(digest);
-        result = {name:file.name,state:document.status,document:digest};
+      const prepared=await prepareEvidenceFile(file,at,undefined,known);
+      if(prepared.document) {
+        documents.push(prepared.document);
+        known.add(prepared.digest);
       }
-    } catch { result = {name:file.name,state:'failed'}; }
-    progress(result);
+      progress({name:file.name,state:prepared.document?.status??'duplicate',document:prepared.digest});
+    } catch {progress({name:file.name,state:'failed'});}
   }
   if (!documents.length) return previous;
   return {...previous,documents:[...previous.documents,...documents],

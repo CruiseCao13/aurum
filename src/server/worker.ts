@@ -5,13 +5,14 @@ import {authenticate,type IdentityConfig} from './auth.ts';
 import {brokeragePerformance} from '../finance/broker.ts';
 import {LedgerReads} from './ledger-reads.ts';
 import {fileId,UnifiedEvidence} from './unified-evidence.ts';
+import {wealthRanges,type WealthRange} from '../finance/wealth-history.ts';
 import {day,decimalUnits,eventId} from '../finance/incremental.ts';
 import {IncrementalLedger} from './incremental.ts';
 import {archiveId,maxSegmentBytes,SegmentedArchives} from './segments.ts';
 import {MarketVault} from './market-vault.ts';
 import {D1Repository} from './repository.ts';
 import {HttpError,maxStateBytes,validateState} from './state.ts';
-import {Encryption,sha256} from './crypto.ts';
+import {Encryption,KeyConfigurationError,sha256} from './crypto.ts';
 import {privateStorageReadiness} from './readiness.ts';
 import {exportArchive,Files,maxArchiveBytes,maxFileBytes,maxUnifiedFileBytes,openArchive,supportedFile} from './archive.ts';
 
@@ -83,7 +84,7 @@ function repository(env:Env) {
   return new D1Repository(env.LEDGER);
 }
 function fileStore(env:Env,limit=maxFileBytes) {
-  if(!env.PRIVATE_FILES)throw new HttpError(503,'storage_unavailable');
+  if(!env.PRIVATE_FILES)throw new HttpError(503,'storage_unavailable','r2_binding_missing');
   return new Files(env.PRIVATE_FILES,new Encryption('file',env.FILE_KEY_ID,env.FILE_KEYS),limit);
 }
 export function backupKey(env:Pick<Env,'FILE_KEYS'|'FILE_KEY_ID'|'BACKUP_KEYS'|'BACKUP_KEY_ID'>) {
@@ -91,7 +92,7 @@ export function backupKey(env:Pick<Env,'FILE_KEYS'|'FILE_KEY_ID'|'BACKUP_KEYS'|'
     const backup=new Encryption('backup',env.BACKUP_KEY_ID,env.BACKUP_KEYS);
     backup.assertSeparate(env.FILE_KEYS,env.FILE_KEY_ID);
     return backup;
-  } catch {throw new HttpError(503,'backup_unavailable');}
+  } catch(error) {throw new HttpError(503,'backup_unavailable',error instanceof KeyConfigurationError?error.reason:undefined);}
 }
 
 function number(value:string|null) {
@@ -100,7 +101,7 @@ function number(value:string|null) {
   return Number(value);
 }
 function segmented(env:Env,ledger:IncrementalLedger) {
-  if(!env.PRIVATE_FILES) throw new HttpError(503,'storage_unavailable');
+  if(!env.PRIVATE_FILES) throw new HttpError(503,'storage_unavailable','r2_binding_missing');
   return new SegmentedArchives(ledger,env.PRIVATE_FILES,backupKey(env),
     env.FILE_KEYS?fileStore(env,maxUnifiedFileBytes):undefined);
 }
@@ -216,7 +217,11 @@ async function incremental(request:Request,env:Env,path:string) {
     const currency=query.get('currency') as Currency;
     if(!currencies.includes(currency)) throw new HttpError(400,'invalid_currency');
     const reads=new LedgerReads(env.LEDGER,ledger);
-    return json(path==='/wealth-history'?await reads.wealthHistory(currency):await reads.snapshots(currency));
+    if(path==='/snapshots') return json(await reads.snapshots(currency));
+    const period=(query.get('range')??'1M') as WealthRange;
+    if(!wealthRanges.includes(period)) throw new HttpError(400,'invalid_range');
+    const history=await reads.wealthHistory(currency,period);
+    return json(query.has('range')?history:history.points);
   }
   if(request.method==='GET'&&path==='/reports') {
     const result=await new LedgerReads(env.LEDGER,ledger).report(query.get('from')??'',query.get('to')??'');
@@ -355,7 +360,7 @@ export function createWorker(localKeys?:JWTVerifyGetKey) {
         throw new HttpError(404,'not_found');
       } catch(error) {
         const safe=error instanceof HttpError ? error : new HttpError(500,'operation_failed');
-        return json({error:safe.code},safe.status,safe.status===429 ? {'Retry-After':'60'}:undefined);
+        return json({error:safe.code,detail:safe instanceof KeyConfigurationError?safe.reason:safe.detail},safe.status,safe.status===429 ? {'Retry-After':'60'}:undefined);
       }
     },
     async scheduled(_event:ScheduledController,env:Env,context:ExecutionContext) {

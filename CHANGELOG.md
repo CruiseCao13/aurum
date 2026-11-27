@@ -1,5 +1,11 @@
 # Changelog
 
+## V0.8 alpha.1 staging 验收修复
+
+- 录入页使用可见文件选择器，分阶段提示 PDF 解析、加密存储及确认入账。
+- 总览按日重建账面净资产，支持七档时间范围、单点显示及触控和键盘定位。
+- 加密存储诊断增加 R2 密文回读验证。staging 自动部署前验证真实浏览器文件选择和本地 Workerd 全流程。
+
 ## 0.1.1- Rebuilt the wordmark and imagery with three original brand candidates and provisional Meridian PWA icon.
 - Redesigned neutral themes, Overview, grouped Assets, quick Capture, Markets and Settings. Added asset/liability totals, sample cost and unrealized gain, and responsive sheets.
 - Preserved a reversible V0.1.1 build between the UI and ledger stages.

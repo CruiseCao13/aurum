@@ -2,14 +2,14 @@ import {CheckCircle2,FileText,Upload} from 'lucide-react';
 import {useEffect,useRef,useState,type ChangeEvent} from 'react';
 import {momentInstant,type JournalAccount} from './finance/journal.ts';
 import {asDecimal} from './core.ts';
-import {emptyEvidence,maxEvidenceFile,stageBatch,type Evidence,type EvidenceDocument} from './finance/evidence.ts';
+import {EvidenceReadError,prepareEvidenceFile,type Evidence,type EvidenceDocument} from './finance/evidence.ts';
 import type {Exception} from './finance/reconciliation.ts';
 import {describeLedgerError,LedgerHttpError,requestV2,unifiedWrite} from './incremental-client.ts';
 
-type Draft={file:File;doc:EvidenceDocument;mime:string;id:string};
+type Draft={bytes:ArrayBuffer;doc:EvidenceDocument;mime:string;id:string};
 type ReviewView={evidence:Evidence;originals:string[];exceptions:Exception[];reports:Array<{id:string;canAnchor:boolean;result:{difference:string;status:string}|null}>};
-const encode=async (file:File)=>{
-  const bytes=new Uint8Array(await file.arrayBuffer());
+const encode=(buffer:ArrayBuffer)=>{
+  const bytes=new Uint8Array(buffer);
   const native=(bytes as Uint8Array&{toBase64?():string}).toBase64;
   if(native) return native.call(bytes);
   let binary='';
@@ -18,7 +18,7 @@ const encode=async (file:File)=>{
 };
 const mimes:Record<string,string>={pdf:'application/pdf',csv:'text/csv',json:'application/json',png:'image/png',jpg:'image/jpeg',jpeg:'image/jpeg'};
 
-export function UnifiedImportPanel({revision,refresh,zh,masked,chart,newAccount}:{revision:number;refresh:()=>Promise<void>;zh:boolean;masked:boolean;chart:JournalAccount[];newAccount?:()=>void}) {
+export function UnifiedImportPanel({revision,refresh,zh,masked,chart,newAccount,openStatus}:{revision:number;refresh:()=>Promise<void>;zh:boolean;masked:boolean;chart:JournalAccount[];newAccount?:()=>void;openStatus:()=>void}) {
   const [context,setContext]=useState<ReviewView|null>(null);
   const [drafts,setDrafts]=useState<Draft[]>([]);
   const [assigned,setAssigned]=useState<Record<string,string>>({});
@@ -26,6 +26,10 @@ export function UnifiedImportPanel({revision,refresh,zh,masked,chart,newAccount}
   const [message,setMessage]=useState('');
   const [busy,setBusy]=useState(false);
   const [visible,setVisible]=useState(20);
+  const [review,setReview]=useState<string[]>([]);
+  const [storageFault,setStorageFault]=useState(false);
+  const field=useRef<HTMLInputElement>(null);
+  const chooser=useRef<ReturnType<typeof setTimeout>|undefined>(undefined);
   const active=useRef(false);
   const tr=(en:string,han:string)=>zh?han:en;
   useEffect(()=>{
@@ -35,15 +39,29 @@ export function UnifiedImportPanel({revision,refresh,zh,masked,chart,newAccount}
     return ()=>{mounted=false;};
   },[zh]);
 
+  useEffect(()=>{
+    const control=field.current;
+    const cancel=()=>{
+      clearTimeout(chooser.current);
+      setMessage(zh?'未选择文件。':'No file selected.');
+    };
+    control?.addEventListener('cancel',cancel);
+    return ()=>{control?.removeEventListener('cancel',cancel);clearTimeout(chooser.current);};
+  },[zh]);
+
   async function synchronize() {
     await refresh();
     setContext(await requestV2<ReviewView>('evidence'));
   }
   async function perform(effect:()=>Promise<void>) {
     if(active.current) return;
-    active.current=true;setBusy(true);setMessage('');setFailed('');
+    active.current=true;setBusy(true);setMessage('');setFailed('');setStorageFault(false);
     try {await effect();}
-    catch(error) {setFailed(describeLedgerError(error,zh));}
+    catch(error) {
+      setMessage('');
+      setStorageFault(error instanceof LedgerHttpError&&['storage_unavailable','encryption_unavailable','r2_get_failed','r2_put_failed'].includes(error.code??''));
+      setFailed(describeLedgerError(error,zh));
+    }
     finally {active.current=false;setBusy(false);}
   }
   const candidates=(doc:EvidenceDocument)=>chart.filter(item=>item.role==='asset'&&!item.componentOf&&!item.profile?.archived&&
@@ -58,25 +76,50 @@ export function UnifiedImportPanel({revision,refresh,zh,masked,chart,newAccount}
     const available=candidates(draft.doc);
     return available.find(item=>item.id==='account/'+mapped)?.id??'';
   }
+  function choosing() {
+    clearTimeout(chooser.current);
+    setFailed('');setStorageFault(false);
+    setMessage(tr('Waiting for file selection…','等待文件选择…'));
+    chooser.current=setTimeout(()=>setMessage(tr('If Files did not open, tap the file picker again.','如未打开「文件」，请再次轻点文件选择器。')),15000);
+  }
   function upload(event:ChangeEvent<HTMLInputElement>) {
+    clearTimeout(chooser.current);
     const selector=event.currentTarget,files=Array.from(selector.files??[]);
     selector.value='';
-    if(!files.length) return;
+    if(!files.length) {setMessage(tr('No file selected.','未选择文件。'));return;}
     void perform(async()=>{
-      setDrafts([]);setAssigned({});
       if(files.length>10) {setFailed(tr('Choose up to 10 files at a time.','每次最多选择 10 份文件。'));return;}
       const parsed:Draft[]=[],unread:string[]=[];
-      for(const file of files) {
+      const known=new Set<string>();
+      const stages={read:tr('Reading file','读取文件'),pdf:tr('Starting PDF reader','启动 PDF 阅读器'),parse:tr('Extracting statement data','提取账单数据')};
+      const errors:Record<string,string>={
+        file_size:tr('Empty file or above the 4 MiB limit','文件为空或超过 4 MiB'),
+        file_read_timeout:tr('File read timed out','读取文件超时'),
+        file_read_failed:tr('Could not read the file from this device','无法从此设备读取文件'),
+        pdf_start_failed:tr('PDF reader could not start. Reload and retry.','PDF 阅读器未能启动，请刷新后重试。'),
+        pdf_timeout:tr('PDF extraction timed out','PDF 提取超时'),
+        pdf_limit:tr('PDF is too long to process at once','PDF 页数或内容超过单次处理上限'),
+        pdf_password:tr('Select a PDF that opens without a password','请选择可直接打开的 PDF'),
+        pdf_invalid:tr('This PDF could not be read','无法读取此 PDF'),
+        file_layout_invalid:tr('This file format could not be verified','无法核对文件格式')
+      };
+      for(const [index,file] of files.entries()) {
         const mime=mimes[file.name.split('.').at(-1)?.toLowerCase()??''];
-        if(!mime||!file.size||file.size>maxEvidenceFile) {unread.push(file.name);continue;}
-        const id=crypto.randomUUID();
-        setMessage(tr('Reading ','正在读取 ')+file.name);
-        const result=await stageBatch(emptyEvidence(),[file],id,new Date().toISOString(),()=>{});
-        if(!result.documents.length) {unread.push(file.name);continue;}
-        parsed.push({file,doc:result.documents[0],mime,id});
+        const position=' · '+(index+1)+'/'+files.length;
+        if(!mime) {unread.push(file.name+' · '+tr('Unsupported file type','不支持该文件类型'));continue;}
+        try {
+          const result=await prepareEvidenceFile(file,new Date().toISOString(),step=>setMessage(stages[step]+position+': '+file.name),known);
+          if(!result.document) {unread.push(file.name+' · '+tr('Duplicate file in this selection','本次所选文件中有重复'));continue;}
+          known.add(result.digest);
+          parsed.push({bytes:result.bytes,doc:result.document,mime,id:crypto.randomUUID()});
+        } catch(error) {
+          const detail=error instanceof EvidenceReadError?errors[error.message]:undefined;
+          unread.push(file.name+' · '+(detail??errors.file_read_failed));
+        }
       }
-      setDrafts(parsed);setMessage(parsed.length?tr('Review the files and confirm the matching account.','请核对文件及对应账户。'):'');
-      if(unread.length) setFailed(tr('Could not read these files. Check the format or 4 MiB limit: ','这些文件无法读取，请检查格式及 4 MiB 上限：')+unread.join('、'));
+      if(parsed.length) {setDrafts(parsed);setAssigned({});}
+      setMessage(parsed.length?tr('Files ready. Check the preview before uploading.','文件已读取，请核对预览后上传。'):'');
+      if(unread.length) setFailed(unread.join('\n'));
     });
   }
   function saveDrafts() {
@@ -87,11 +130,11 @@ export function UnifiedImportPanel({revision,refresh,zh,masked,chart,newAccount}
         for(const draft of drafts) {
           const account=single(draft.doc)?selection(draft):undefined;
           if(single(draft.doc)&&!account) throw new LedgerHttpError(422,'statement_account_mismatch');
-          setMessage(tr('Securing ','正在安全保存 ')+draft.file.name);
+          setMessage(tr('Uploading to encrypted storage','正在上传至加密存储')+': '+draft.doc.name);
           try {
             const result=await unifiedWrite('evidence/stage',nextRevision,{batch:draft.id,mime:draft.mime,account:account||undefined,
-              document:draft.doc,bytes:await encode(draft.file)});
-            nextRevision=result.revision;saved++;
+              document:draft.doc,bytes:encode(draft.bytes)});
+            nextRevision=result.revision;saved++;setReview(previous=>[...previous,draft.id]);
           } catch(error) {
             if(error instanceof LedgerHttpError&&error.code==='duplicate_original') skipped++;
             else throw error;
@@ -100,27 +143,33 @@ export function UnifiedImportPanel({revision,refresh,zh,masked,chart,newAccount}
         }
       } finally {
         setDrafts(previous=>previous.filter(draft=>!done.has(draft.id)));
+        setMessage(tr('Checking encrypted upload','正在核对加密上传'));
         try {await synchronize();}
         catch(error) {setFailed(describeLedgerError(error,zh));}
       }
-      setMessage(tr('Saved '+saved+' files · '+skipped+' skipped','已保存 '+saved+' 份 · 跳过 '+skipped+' 份'));
+      setMessage(tr('Encrypted files saved: '+saved,'已加密保存 '+saved+' 份')+
+        (skipped?tr(' · Duplicates: '+skipped,' · 重复 '+skipped+' 份'):''));
     });
   }
   function action(body:unknown) {
     void perform(async()=>{
+      setMessage(tr('Confirming in the ledger…','正在确认入账…'));
       await unifiedWrite('evidence/action',revision,body);
-      await synchronize();
-      setMessage(tr('Ledger updated.','账本已更新。'));
+      setMessage(tr('Entry saved. Refreshing balances…','已入账，正在更新余额…'));
+      try {await synchronize();}
+      catch {setFailed(tr('The entry is saved. Reload to see the latest balances.','已入账，请刷新查看最新余额。'));}
+      finally {setMessage(tr('Ledger updated.','账本已更新。'));}
     });
   }
   return <section className="panel statement-workflow">
     <div className="form statement-intro">
       <div className="statement-header"><span className="visual-icon"><Upload size={20}/></span><div><h2>{tr('Upload statements','上传账单')}</h2>
         <p className="muted">{tr('Text PDF, CSV or images up to 4 MiB. Images are saved as evidence.','支持 4 MiB 以内的文本 PDF、CSV 或图片。图片可作为凭证保留。')}</p></div></div>
-      <label className="file-choice"><span>{tr('Choose files','选择文件')}</span><input aria-label={tr('Choose files','选择文件')} type="file" multiple accept=".pdf,.csv,.json,.png,.jpg,.jpeg"
-        disabled={busy} onChange={upload}/></label>
-      {message&&<p className="message" role="status">{message}</p>}
-      {failed&&<p className="message error" role="alert">{failed}</p>}
+      <input ref={field} className="file-choice" id="statement-files" aria-label={tr('Choose files','选择文件')} type="file" multiple
+        accept=".pdf,.csv,.json,.png,.jpg,.jpeg,application/pdf,text/csv,application/json,image/png,image/jpeg" disabled={busy} onClick={choosing} onChange={upload}/>
+      <p className="message statement-status" role="status">{message}</p>
+      {failed&&<p className="message error statement-errors" role="alert">{failed}</p>}
+      {storageFault&&<button className="text-action" onClick={openStatus}>{tr('Open workspace status','查看工作区状态')}</button>}
       {!context&&!busy&&failed&&<button className="secondary compact" onClick={()=>void perform(synchronize)}>{tr('Retry loading statements','重新加载账单')}</button>}
     </div>
     {drafts.length>0&&<div className="form statement-preview">
@@ -144,12 +193,13 @@ export function UnifiedImportPanel({revision,refresh,zh,masked,chart,newAccount}
     {context?.evidence.batches.slice(-visible).reverse().map(batch=>{
       const documents=context.evidence.documents.filter(doc=>batch.documents.includes(doc.id));
       const originalsOnly=documents.length>0&&documents.every(doc=>doc.status==='unsupported');
-      return <details className="unified-evidence-row" key={batch.id}>
+      return <details className="unified-evidence-row" key={batch.id} open={review.includes(batch.id)&&batch.status==='pending' || undefined}>
         <summary>{documents.map(doc=>doc.name).join(', ')} <small>{batch.status==='pending'?tr('Pending review','待确认'):batch.status==='reversed'?tr('Reversed','已冲销'):tr('Confirmed','已确认')}</small></summary>
         <div className="form">
           {documents.map(doc=>{
             const report=context.reports.find(item=>item.id===doc.id);
-            const error=report?.result?.status==='unresolved' || !!doc.statementCheck?.mismatch.length;
+            const sourceMismatch=!!doc.statementCheck?.mismatch.length;
+            const ledgerMismatch=batch.status==='confirmed'&&report?.result?.status==='unresolved';
             return <div key={doc.id}>
               {context.originals.includes(doc.id)?<a className="secondary compact" href={'/api/v2/evidence/originals/'+doc.id} download={doc.name}>{tr('Download original','下载原件')}</a>:
                 <p className="muted">{tr('Original unavailable','原件缺失')}</p>}
@@ -160,8 +210,9 @@ export function UnifiedImportPanel({revision,refresh,zh,masked,chart,newAccount}
                 doc.imageExtract?tr('Text observation for an existing transaction','已有交易的文字观察'):
                 tr((doc.rows?.length??0)+' extracted transaction rows','提取 '+(doc.rows?.length??0)+' 笔交易'):
                 doc.format==='image'?tr('Image original. No transaction will be created.','图片原件，不会生成流水。'):tr('Needs manual review','需人工核对')}</p>
-              {error&&<p className="message error">{tr('Statement has an unreconciled difference.','账单存在未对平差额。')}</p>}
-              {report?.result?.status==='verified'&&!error&&<p className="verified-note"><CheckCircle2 size={16}/>{tr('Balance reconciled','余额已对账')}</p>}
+              {sourceMismatch&&<p className="message error">{tr('The statement contains a balance discrepancy.','账单原件中的余额无法对平。')}</p>}
+              {ledgerMismatch&&!sourceMismatch&&<p className="message error">{tr('Statement and ledger balances differ.','账单余额与账本不一致。')}</p>}
+              {batch.status==='confirmed'&&report?.result?.status==='verified'&&!sourceMismatch&&<p className="verified-note"><CheckCircle2 size={16}/>{tr('Balance reconciled','余额已对账')}</p>}
               {report?.canAnchor&&<button className="secondary compact" disabled={busy} onClick={()=>action({action:'anchor',id:doc.id})}>
                 {tr('Use verified opening balance','采用已核对期初余额')}</button>}
               {doc.rows?.slice(0,10).map(row=><p className="muted" key={row.reference}>{momentInstant(row.activity)??row.activity.date} · {row.description} · {masked?'••••':row.currency+' '+asDecimal(BigInt(row.amount))}</p>)}

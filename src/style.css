@@ -301,21 +301,19 @@ dialog > .recovery-action {margin:0 .65rem .65rem}
 .private-wealth-chart {margin:.35rem 0 0;padding:0 1rem .5rem}
 .private-wealth-chart figcaption,.wealth-caption {font-size:.82rem;color:var(--muted);line-height:1.45}
 .wealth-caption {margin:0;padding:0 1rem .65rem}
-.private-wealth-chart svg {display:block;inline-size:100%;max-block-size:104px;margin:.55rem 0;color:var(--accent)}
-.private-wealth-chart line {stroke:currentColor;stroke-width:2;stroke-linecap:round}
+.private-wealth-chart svg {display:block;inline-size:100%;block-size:clamp(100px,32vw,166px);margin:.55rem 0;color:var(--accent)}
+.private-wealth-chart line,.private-wealth-chart path {stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
 .private-wealth-chart circle {fill:currentColor}
 .private-wealth-chart .wealth-grid {stroke:var(--line);stroke-width:1}
 .wealth-axis {display:flex;justify-content:space-between;font-size:.72rem;font-variant-numeric:tabular-nums}
-.private-wealth-chart .unified-evidence-row {margin-block-start:.4rem;padding:.1rem 0;border-top:0}
-.private-wealth-chart summary {font-size:.85rem}
 .private-backup .message {margin:0}
 
 /* Private wealth workspace */
 .aurum-product {--wealth:#151921;--wealth-muted:#d6d8dd;--wealth-accent:#e6c994}
 .aurum-product .workspace {min-width:0}
+.aurum-product :is(.capture-choice,.finance-section button.row,.settings-group button.row):active {background:var(--field)}
 .aurum-product .finance-content {max-width:980px;padding-block-start:1.15rem}
 .aurum-product .top {justify-content:space-between}
-.top-context {font-size:.75rem;color:var(--muted);font-weight:580}
 .privacy-eye {min-width:44px;min-height:44px;border-radius:50%;color:var(--ink);margin-inline-start:auto}
 .finance-heading {margin-block:0 .95rem;align-items:center}
 .finance-heading h1 {margin:0;letter-spacing:-.045em;font-size:clamp(1.85rem,5.5vw,2.65rem)}
@@ -345,7 +343,7 @@ html[lang=zh-Hans] .finance-heading h1,html[lang=zh-Hans] .section-heading h2 {l
 .cashflow-grid span {display:flex;align-items:center;gap:.3rem;font-size:.76rem;color:var(--muted)}
 .cashflow-grid span svg {color:var(--accent);flex:0 0 auto}
 .cashflow-grid strong {font-variant-numeric:tabular-nums;font-size:clamp(.8rem,2.85vw,1.05rem);overflow-wrap:anywhere}
-.aurum-product .private-wealth-chart {margin:1rem 0;padding:.9rem 1rem .35rem;border-radius:var(--radius,16px);background:var(--surface)}
+.aurum-product .private-wealth-chart {margin:1rem 0;padding:.9rem clamp(.65rem,3vw,1rem);border-radius:var(--radius,16px);background:var(--surface)}
 .aurum-product .wealth-caption {margin:.6rem 0;padding:.35rem .1rem}
 .allocation-dot {width:11px;height:11px;border-radius:50%;flex:0 0 auto;background:var(--accent)}
 .allocation-dot.cash {background:var(--good)}
@@ -358,26 +356,26 @@ html[lang=zh-Hans] .finance-heading h1,html[lang=zh-Hans] .section-heading h2 {l
 .visual-icon {display:grid;place-items:center;width:43px;height:43px;flex:0 0 auto;background:var(--field);color:var(--accent);border-radius:13px}
 .guided-empty {display:grid;justify-items:start;gap:.55rem;padding:1.2rem}
 .guided-empty h2,.guided-empty h3,.guided-empty p {margin:0}
-.guided-empty p,.guided-inline p {color:var(--muted);font-size:.88rem;line-height:1.48}
-.guided-inline {padding:.65rem .15rem;line-height:1.4}
-.guided-inline p {margin:0}
+.guided-empty p {color:var(--muted);font-size:.88rem;line-height:1.48}
 .asset-tools {display:flex;align-items:center;flex-wrap:wrap;gap:.7rem;padding-block-end:.1rem}
 .asset-tools label {display:flex;gap:.55rem;align-items:center;font-size:.88rem}
 .asset-tools select {max-width:55vw}
 .archive-toggle input {width:auto}
-.capture-choices {display:grid;gap:.65rem}
 .capture-choice {display:flex;width:100%;min-height:75px;align-items:center;text-align:start;gap:.8rem;border:1px solid transparent;padding:.75rem .85rem}
-.capture-choice:focus-visible,.capture-choice[aria-expanded=true] {border-color:var(--accent)}
+.capture-choice:focus-visible {border-color:var(--accent)}
 .capture-choice>span:nth-child(2) {flex:1;display:grid;gap:.2rem}
 .capture-choice small,.statement-header p {color:var(--muted);font-size:.83rem}
 .capture-choice>svg {color:var(--muted)}
-.statement-workflow {margin-block:1rem}
+.statement-workflow {margin-block:.8rem 1rem}
 .statement-header {display:flex;align-items:flex-start;gap:.8rem}
 .statement-header h2 {margin:0;font-size:1.02rem}
 .statement-header p {margin:.25rem 0 0}
-.file-choice {position:relative;display:grid;place-items:center;min-height:52px;border:1px dashed var(--accent);border-radius:13px;background:var(--field);color:var(--accent);cursor:pointer}
-.file-choice:focus-within {outline:2px solid var(--accent);outline-offset:3px}
-.file-choice input {position:absolute;inset:0;opacity:0;cursor:pointer;height:100%;width:100%}
+.file-choice {display:block;width:100%;min-width:0;min-height:48px;padding:.2rem .45rem;border:1px solid var(--line);border-radius:12px;background:var(--field);color:var(--ink);cursor:pointer;font-size:.9rem}
+.file-choice::-webkit-file-upload-button {min-height:42px;margin-inline-end:.65rem;padding-inline:.75rem;border:0;border-radius:8px;background:var(--surface);color:var(--ink);font:inherit;font-weight:650;cursor:pointer}
+.file-choice::file-selector-button {min-height:42px;margin-inline-end:.65rem;padding-inline:.75rem;border:0;border-radius:8px;background:var(--surface);color:var(--ink);font:inherit;font-weight:650;cursor:pointer}
+.file-choice:focus-visible {outline:2px solid var(--accent);outline-offset:3px}
+.statement-status:empty {display:none}
+.statement-errors {white-space:pre-line;overflow-wrap:anywhere}
 .statement-preview {border-top:1px solid var(--line)}
 .statement-preview h3 {margin:0;font-size:1rem}
 .draft-file {border-radius:12px;background:var(--field);padding:.8rem;display:grid;gap:.45rem;min-width:0}
@@ -448,7 +446,14 @@ html[lang=zh-Hans] .finance-heading h1,html[lang=zh-Hans] .section-heading h2 {l
   body.print-financial-report .workspace-sheet::backdrop {display:none}
 }
 .wealth-chart-label {display:flex;gap:.5rem;align-items:baseline;justify-content:space-between;margin-top:.4rem}
-.wealth-chart-label strong {font-size:1.07rem;font-variant-numeric:tabular-nums}
+.wealth-ranges {display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:.15rem;margin:.55rem 0 .35rem}
+.wealth-ranges button {min-width:0;min-height:44px;padding:.2rem .12rem;border:0;border-radius:9px;background:transparent;color:var(--muted);font:inherit;font-size:.78rem;font-weight:620}
+.wealth-ranges button[aria-pressed=true] {background:var(--field);color:var(--ink)}
+.wealth-ranges button:focus-visible {outline:2px solid var(--accent)}
+.wealth-chart-label div {min-width:0}
+.wealth-chart-label strong {font-size:clamp(1rem,4vw,1.32rem);font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.wealth-change {display:block;margin-top:.16rem;color:var(--muted);font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.wealth-chart-label time {white-space:nowrap}
 .wealth-chart-label time {font-size:.8rem;color:var(--muted)}
 .wealth-chart-canvas {position:relative}
 .wealth-chart-canvas input {position:absolute;inset:0;width:100%;height:100%;opacity:0;touch-action:pan-y;cursor:ew-resize}
