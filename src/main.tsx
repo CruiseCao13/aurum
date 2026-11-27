@@ -1,0 +1,353 @@
+import {useEffect, useRef, useState, type FormEvent, type ReactNode} from 'react';
+import {createRoot} from 'react-dom/client';
+import {ArrowDownLeft, ArrowRight, ArrowUpRight, Building2, ChartNoAxesCombined, ChevronRight, CirclePlus, Coins, Eye, EyeOff, Gauge, Gem, Landmark, Settings2, Wallet, X} from 'lucide-react';
+import {asOf, asDecimal, balance, convert, currencies, duplicate, fixtureFx, kinds, parseAmount, singaporeDate, transfer, valuation, type Account, type Currency, type Entry, type Kind} from './core.ts';
+import {accountNames, holdings} from './fixtures.ts';
+import {copy, type Key} from './labels.ts';
+import {initial, load, save, type State} from './store.ts';
+import {Trend, type Range} from './Trend.tsx';
+import './style.css';
+
+const destinations = {overview:Gauge, assets:Wallet, capture:CirclePlus, markets:ChartNoAxesCombined, settings:Settings2};
+type Page = keyof typeof destinations;
+const kindIcons = {bank:Landmark, cash:Wallet, investment:ChartNoAxesCombined, receivable:ArrowDownLeft, liability:ArrowUpRight};
+const palette = ['var(--accent)', 'var(--good)', 'var(--blue)', 'var(--plum)', 'var(--bad)'];
+function locationPage(): Page {
+  const hash = location.hash.slice(1);
+  return Object.hasOwn(destinations,hash) ? hash as Page : 'overview';
+}
+function readState() {
+  try { return {state:load(localStorage), failed:false}; }
+  catch { return {state:initial(),failed:true}; }
+}
+function Modal({title, close, children}: {title:string; close:()=>void; children:ReactNode}) {
+  const ref = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const dialog = ref.current!;
+    dialog.showModal();
+    return () => dialog.close();
+  }, []);
+  return <dialog ref={ref} aria-labelledby="dialog-title" onCancel={event => {event.preventDefault();close();}}>
+    <header className="dialog-head"><h2 id="dialog-title">{title}</h2><button className="icon-btn" aria-label={closeLabel()} onClick={close}><X size={20}/></button></header>
+    {children}
+  </dialog>;
+}
+function closeLabel() { return document.documentElement.lang === 'zh-Hans' ? '关闭' : 'Close'; }
+function Row({icon, title, subtitle, value, action}: {icon?:ReactNode;title:string;subtitle?:string;value?:ReactNode;action?:()=>void}) {
+  const body = <>{icon && <span className="row-icon">{icon}</span>}<span className="row-label"><strong>{title}</strong>{subtitle && <small>{subtitle}</small>}</span>{value !== undefined && <span className="row-value">{value}</span>}{action && <ChevronRight className="chevron" size={17}/>}</>;
+  return action ? <button className="row" onClick={action}>{body}</button> : <div className="row">{body}</div>;
+}
+
+function App() {
+  const [boot] = useState(readState);
+  const [state, setState] = useState(boot.state);
+  const [logged, setLogged] = useState(() => {
+    try { return sessionStorage.getItem('aurum.demo') === 'yes'; }
+    catch { return false; }
+  });
+  const [page, setPage] = useState(locationPage);
+  const [range, setRange] = useState<Range>('all');
+  const [expanded, setExpanded] = useState(false);
+  const [filter, setFilter] = useState<Kind | ''>('');
+  const [search, setSearch] = useState('');
+  const [selected, setSelected] = useState<Account | null>(null);
+  const [editor, setEditor] = useState<Account | 'new' | null>(null);
+  const [editorKind, setEditorKind] = useState<Kind>('bank');
+  const [archive, setArchive] = useState(false);
+  const [draftType, setDraftType] = useState('income');
+  const [draft, setDraft] = useState<Entry[] | null>(null);
+  const [lastPost, setLastPost] = useState<Entry[]>([]);
+  const [error, setError] = useState<Key | null>(boot.failed ? 'unreadable' : null);
+  const [notice, setNotice] = useState<Key | null>(null);
+  const [online, setOnline] = useState(navigator.onLine);
+  const {prefs, accounts, entries} = state;
+  const zh = prefs.language === 'zh' || (prefs.language === 'system' && navigator.language.startsWith('zh'));
+  const lang = zh ? 'zh-Hans' : 'en';
+  const locale = zh ? 'zh-SG' : 'en-SG';
+  const t = (key: Key) => copy[key][zh ? 1 : 0];
+  const active = accounts.filter(account => !account.archived);
+  const accountName = (account: Account) => {
+    const fixtureNames: Record<string,string> = {everyday:'Everyday account',reserve:'Savings reserve',wallet:'Cash wallet',receivable:'Shared trip reimbursement',card:'Card balance'};
+    return zh && fixtureNames[account.id] === account.name ? accountNames[account.id] : account.name;
+  };
+  const nameOf = (id: string) => {
+    const account = accounts.find(item => item.id === id);
+    return account ? accountName(account) : id;
+  };
+  const {missing, total} = valuation(active.map(account => ({...account,opening:String(balance(account,entries))})),prefs.currency);
+  const money = (minor: bigint, currency = prefs.currency, original = false) => {
+    if (prefs.privacy) return '••••';
+    const digits = original ? 2 : 0;
+    const formatter = new Intl.NumberFormat(locale,{style:'currency',currency,currencyDisplay:'code',minimumFractionDigits:digits,maximumFractionDigits:digits});
+    const abs = minor < 0n ? -minor : minor;
+    const whole = (abs + (original ? 0n : 50n)) / 100n;
+    const signed = minor < 0n ? -whole || -0 : whole;
+    return formatter.formatToParts(signed).map(part =>
+      part.type === 'fraction' ? String(abs % 100n).padStart(2,'0') : part.value
+    ).join('');
+  };
+  const dateLabel = (value: string) => new Intl.DateTimeFormat(locale,{dateStyle:'medium',timeZone:'UTC'}).format(new Date(value));
+  const formatAccount = (account: Account) => money(balance(account,entries),account.currency,true);
+  const cash = active.filter(account => account.kind === 'bank' || account.kind === 'cash');
+  const eligible = draftType === 'repayment' ? active.filter(account => account.kind === 'receivable' || account.kind === 'liability') : draftType === 'adjustment' ? active : cash;
+  const today = singaporeDate();
+  const reportingDate = today < asOf ? asOf : today;
+  const monthlyLabel = new Intl.DateTimeFormat(locale,{month:'long',timeZone:'UTC'}).format(new Date(reportingDate));
+  const cashFlow = (kind: 'income' | 'expense') => entries.filter(entry => entry.kind === kind && entry.date.startsWith(reportingDate.slice(0,7))).reduce((sum,entry) => {
+    const account = accounts.find(a => a.id === entry.account);
+    return sum + (account ? convert(BigInt(entry.amount),account.currency,prefs.currency) ?? 0n : 0n);
+  },0n);
+
+  useEffect(() => {
+    document.documentElement.lang = lang;
+    document.documentElement.dataset.theme = prefs.theme;
+  },[lang,prefs.theme]);
+  useEffect(() => {
+    const onHash = () => {setPage(locationPage()); setError(boot.failed ? 'unreadable' : null); setNotice(null);};
+    const connectivity = () => setOnline(navigator.onLine);
+    window.addEventListener('hashchange',onHash);
+    window.addEventListener('online',connectivity);
+    window.addEventListener('offline',connectivity);
+    return () => {
+      window.removeEventListener('hashchange',onHash);
+      window.removeEventListener('online',connectivity);
+      window.removeEventListener('offline',connectivity);
+    };
+  },[boot.failed]);
+  function commit(next: State) {
+    if (boot.failed) {setError('unreadable');return false;}
+    try {save(localStorage,next);setState(next);setError(null);return true;}
+    catch {setError('dataError');return false;}
+  }
+  function preference<K extends keyof State['prefs']>(key: K, value: State['prefs'][K]) {
+    commit({...state,prefs:{...prefs,[key]:value}});
+  }
+  function session(value: boolean) {
+    try {
+      if (value) sessionStorage.setItem('aurum.demo','yes');
+      else sessionStorage.removeItem('aurum.demo');
+    } catch { /* The in-memory demo can still be entered. */ }
+    setLogged(value);
+    setPage('overview');
+    if (locationPage() !== 'overview') location.hash = 'overview';
+  }
+  function edit(account: Account | 'new') {
+    setEditor(account);
+    setEditorKind(account === 'new' ? 'bank' : account.kind);
+    setError(null);
+  }
+  function saveAccount(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const data = new FormData(event.currentTarget);
+    try {
+      const previous = editor === 'new' ? undefined : editor ?? undefined;
+      const name = String(data.get('name')).trim();
+      const opening = parseAmount(String(data.get('opening')));
+      if (!name || (['liability','receivable'].includes(editorKind) && opening < 0n)) throw new Error('invalidAccount');
+      const account: Account = {id:previous?.id ?? crypto.randomUUID(),name,kind:editorKind,
+        currency:previous?.currency ?? String(data.get('currency')) as Currency,opening:String(opening),due:String(data.get('due') ?? '') || undefined};
+      if (['liability','receivable'].includes(account.kind) && balance(account,entries) < 0n) throw new Error('invalidAccount');
+      if (commit({...state,accounts:previous ? accounts.map(item => item.id === account.id ? account : item) : [...accounts,account],
+        history:[...state.history,{at:new Date().toISOString(),action:'save',id:account.id,before:previous}]})) {
+        setEditor(null); setSelected(account);
+      }
+    } catch (issue) {setError(issue instanceof Error && issue.message === 'invalidAccount' ? 'invalidAccount' : 'invalidAmount');}
+  }
+  function archiveAccount(account: Account) {
+    if (commit({...state,accounts:accounts.map(item => item.id === account.id ? {...item,archived:true} : item),
+      history:[...state.history,{at:new Date().toISOString(),action:'archive',id:account.id,before:account}]})) {
+      setSelected(null);setArchive(false);
+    }
+  }
+  function review(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setError(null);
+    const values = new FormData(event.currentTarget);
+    try {
+      const account = eligible.find(item => item.id === values.get('account'));
+      const amount = parseAmount(String(values.get('amount')));
+      const destination = cash.find(item => item.id === values.get('destination'));
+      if (!account || amount === 0n || (draftType !== 'adjustment' && amount < 0n)) throw new Error('invalidAccount');
+      const date = String(values.get('date'));
+      const note = String(values.get('note')).trim();
+      const id = crypto.randomUUID();
+      let proposed: Entry[];
+      if (draftType === 'transfer') {
+        if (!destination) throw new Error('invalidTransfer');
+        proposed = transfer(id,account,destination,amount,date,note);
+      } else if (draftType === 'repayment') {
+        if (!destination || account.currency !== destination.currency || amount > balance(account,entries)) throw new Error('invalidAccount');
+        proposed = [
+          {id:id+'-0', account:account.id,amount:String(-amount),note,date,kind:'transfer',source:'manual',link:id},
+          {id:id+'-1', account:destination.id,amount:String(account.kind === 'receivable' ? amount : -amount),note,date,kind:'transfer',source:'manual',link:id}
+        ];
+      } else {
+        if (['receivable','liability'].includes(account.kind) && balance(account,entries) + amount < 0n) throw new Error('invalidAccount');
+        proposed = [{id,account:account.id,amount:String(draftType === 'expense' ? -amount : amount),note,date,kind:draftType as Entry['kind'],source:'manual'}];
+      }
+      if (proposed.some(entry => duplicate(entries,entry))) throw new Error('duplicate');
+      setDraft(proposed);
+    } catch (issue) {
+      const message = issue instanceof Error ? issue.message : 'invalidAmount';
+      setError(Object.hasOwn(copy,message) ? message as Key : 'invalidAmount');
+    }
+  }
+  function post() {
+    if (!draft) return;
+    if (draft.some(entry => duplicate(entries,entry))) {setError('duplicate');return;}
+    if (commit({...state,entries:[...entries,...draft],history:[...state.history,{at:new Date().toISOString(),action:'post',id:draft[0].id,before:draft}]})) {
+      setLastPost(draft);setDraft(null);setNotice('posted');
+    }
+  }
+  function undo() {
+    if (!lastPost.length) return;
+    const reversalId = crypto.randomUUID();
+    const reversed: Entry[] = lastPost.map((entry,index) => ({
+      ...entry,id:reversalId+'-'+index,amount:String(-BigInt(entry.amount)),link:entry.link ? reversalId : undefined
+    }));
+    if (commit({...state,entries:[...entries,...reversed],history:[...state.history,{at:new Date().toISOString(),action:'undo',id:lastPost[0].id,before:lastPost}]})) {
+      setLastPost([]);setNotice('undone');
+    }
+  }
+  function exportData() {
+    const href = URL.createObjectURL(new Blob([JSON.stringify(state,null,2)],{type:'application/json'}));
+    const link = document.createElement('a');
+    link.href = href;link.download = 'aurum-demo-v1.json';link.click();
+    setTimeout(() => URL.revokeObjectURL(href),1000);
+  }
+  const trend = {t,total,endDate:reportingDate,currency:prefs.currency,locale,hidden:prefs.privacy,format:money,range,setRange};
+  const errorBox = error && <p className="message error" role="alert">{t(error)}</p>;
+  const entryLabel = (entry: Entry) => entry.source === 'fixture' && ['salary','rent','living'].includes(entry.id) ? t(entry.id as Key) :
+    entry.note || t(entry.kind === 'adjustment' ? 'adjustments' : entry.kind);
+  const section = (title: Key, children: ReactNode) => <section className="panel"><h2 className="section-title">{title === 'monthly' ? (zh ? monthlyLabel+t(title) : monthlyLabel+' '+t(title)) : t(title)}</h2>{children}</section>;
+  const optAccounts = (list: Account[]) => list.map(account => <option key={account.id} value={account.id}>{accountName(account)} · {account.currency}</option>);
+
+  if (!logged) return <main className="login">
+    <div className="login-card"><span className="brand-icon large"><Gem size={35}/></span><div className="eyebrow">Aurum</div>
+    <h1>{t('welcome')}</h1><p>{t('loginNote')}</p>
+    <button className="primary" onClick={() => session(true)}>{t('enter')} <ArrowRight size={17}/></button>
+    <span className="demo-badge"><span/>{t('demoOnly')}</span></div>
+  </main>;
+
+  return <div className="shell">
+    <aside className="sidebar">
+      <a className="brand" href="#overview"><span className="brand-icon"><Gem size={19}/></span>Aurum</a>
+      <nav aria-label={t('demo')}>{Object.entries(destinations).map(([key,Icon]) =>
+        <a href={'#'+key} key={key} aria-current={page === key ? 'page' : undefined}><Icon size={20}/><span>{t(key as Page)}</span></a>)}</nav>
+      <div className="sidebar-foot"><span className="demo-badge"><span/>{t('demo')}</span><small>{t('version')}</small></div>
+    </aside>
+    <main className="workspace" id="workspace">
+      <header className="top"><div className="top-brand"><Gem size={19}/> Aurum</div><span className="demo-badge"><span/>{t('demoOnly')}</span>
+        <button className="icon-btn" aria-label={t('privacy')} aria-pressed={prefs.privacy} onClick={() => preference('privacy',!prefs.privacy)}>{prefs.privacy ? <EyeOff size={19}/> : <Eye size={19}/>}</button>
+      </header>
+      <div className="content">
+        {!online && <p className="message" role="status">{t('offline')}</p>}
+        <div className="page-header"><h1>{t(page)}</h1>{page === 'overview' && <time dateTime={reportingDate}>{dateLabel(reportingDate)}</time>}{page === 'assets' && <button className="primary compact" onClick={() => edit('new')}><CirclePlus size={17}/>{t('add')}</button>}</div>
+        {!editor && !draft && !archive && errorBox}
+        {notice && <p className="message" role="status">{t(notice)} {notice === 'posted' && lastPost.length > 0 && <button className="link-btn" onClick={undo}>{t('undo')}</button>}</p>}
+        {page === 'overview' && <>
+          <section className="hero"><div><p className="eyebrow">{t('net')}</p><div className="net-number">{missing.length ? t('noRate') : money(total)}</div></div>
+            <div className="hero-side"><p>{t('available')}</p><strong>{money(valuation(cash.map(account => ({...account,opening:String(balance(account,entries))})),prefs.currency).total)}</strong></div>
+          </section>
+          <Trend {...trend} expand={() => setExpanded(true)}/>
+          <div className="columns overview-columns">
+            {section('allocation',kinds.map((kind,i) => {
+              const value = valuation(active.filter(account => account.kind === kind).map(account => ({...account,opening:String(balance(account,entries))})),prefs.currency).total;
+              return <Row key={kind} icon={<span className="dot" style={{background:palette[i]}}/>} title={t(kind)} value={money(value)} action={() => {setFilter(kind);location.hash = 'assets';}}/>;
+            }))}
+            {section('monthly',<>
+              <Row icon={<ArrowDownLeft size={17}/>} title={t('income')} value={money(cashFlow('income'))}/>
+              <Row icon={<ArrowUpRight size={17}/>} title={t('expense')} value={money(cashFlow('expense'))}/>
+              <Row icon={<Coins size={17}/>} title={t('saved')} value={money(cashFlow('income')+cashFlow('expense'))}/>
+            </>)}
+          </div>
+          <p className="muted footnote">{t('fixtureRates')} · {t('actualValue')}</p>
+        </>}
+        {page === 'assets' && <>
+          <div className="toolbar"><input aria-label={t('search')} placeholder={t('search')} value={search} onChange={event => setSearch(event.target.value)}/><select aria-label={t('kind')} value={filter} onChange={event => setFilter(event.target.value as Kind | '')}><option value="">{t('all')}</option>{kinds.map(kind => <option key={kind} value={kind}>{t(kind)}</option>)}</select></div>
+          {section('balance',active.filter(account => (!filter || account.kind === filter) && accountName(account).toLowerCase().includes(search.trim().toLowerCase())).map(account => {
+            const Icon = kindIcons[account.kind];
+            return <Row key={account.id} icon={<Icon size={19}/>} title={accountName(account)} subtitle={t(account.kind)} value={formatAccount(account)} action={() => setSelected(account)}/>;
+          }))}
+          {!active.some(account => (!filter || account.kind === filter) && accountName(account).toLowerCase().includes(search.trim().toLowerCase())) && <p className="message">{t('empty')}</p>}
+          {state.history.some(item => item.action === 'save' || item.action === 'archive') && section('corrections',state.history.filter(item => item.action === 'save' || item.action === 'archive').slice().reverse().map((item,index) =>
+            <Row key={item.at+index} title={nameOf(item.id)} subtitle={t(item.action === 'save' ? 'correctionSave' : 'correctionArchive')+' · '+dateLabel(item.at)}/>))}
+        </>}
+        {page === 'capture' && <div className="columns capture-columns">
+          {section('manual',<form onSubmit={review} className="form">
+            <p className="muted">{t('captureIntro')}</p>
+            <label>{t('draftType')}<select aria-label={t('draftType')} value={draftType} onChange={event => {setDraftType(event.target.value);setError(null);}}>
+              {(['income','expense','transfer','adjustment','repayment'] as const).map(type => <option key={type} value={type}>{t(type === 'adjustment' ? 'adjustments' : type)}</option>)}
+            </select></label>
+            <label>{t('account')}<select aria-label={t('account')} key={draftType} name="account" required defaultValue=""><option value="" disabled>{t('account')}</option>{optAccounts(eligible)}</select></label>
+            {['transfer','repayment'].includes(draftType) && <label>{t('destination')}<select aria-label={t('destination')} name="destination" required>{optAccounts(cash)}</select></label>}
+            <div className="form-grid"><label>{t('amount')}<input name="amount" inputMode="decimal" required placeholder="0.00" maxLength={14}/></label><label>{t('date')}<input name="date" type="date" required defaultValue={today} max={today}/></label></div>
+            <label>{t('note')}<input name="note" maxLength={120}/></label>
+            <button className="primary" type="submit">{t('review')} <ArrowRight size={17}/></button>
+          </form>)}
+          {section('imports',<div className="form"><p className="muted">{t('mockImport')}</p><small className="demo-badge"><span/>{t('disconnected')}</small></div>)}
+        </div>}
+        {page === 'markets' && <>
+          <div className="message market-status"><Building2 size={19}/><div><strong>{t('noMarket')}</strong><small>{t('outdated')} · {dateLabel(asOf)}</small></div></div>
+          <div className="columns">
+            {section('brokers',active.filter(account => ['moomoo','tiger'].includes(account.id)).map(account =>
+              <Row key={account.id} icon={<Building2 size={17}/>} title={account.name}
+                subtitle={t('ownerEquity')+' · '+t('brokerCash')+' '+money(account.id === 'moomoo' ? 450000n : 50000n,'USD',true)}
+                value={formatAccount(account)}/>))}
+            {section('holdings',holdings.map(item => <Row key={item.symbol} title={item.symbol} subtitle={item.title+' · '+item.venue} value={money(item.amount,'USD',true)}/>))}
+          </div>
+          <div className="columns market-lower">
+            {section('watchlist',holdings.map(item => <Row key={item.symbol} title={item.symbol} subtitle={item.title} value="—"/>))}
+            {section('fixtureRates',currencies.map(currency => <Row key={currency} title={currency} value={prefs.privacy ? '••••' : new Intl.NumberFormat(locale,{maximumFractionDigits:3}).format(Number(fixtureFx[currency])/1e6)+' SGD'}/>))}
+          </div>
+        </>}
+        {page === 'settings' && <div className="settings-stack">
+          {section('appearance',<>
+            <label className="setting-row">{t('theme')}<select aria-label={t('theme')} value={prefs.theme} onChange={event => preference('theme',event.target.value as State['prefs']['theme'])}>{(['system','light','dark','aurum'] as const).map(value => <option key={value} value={value}>{t(value)}</option>)}</select></label>
+            <label className="setting-row">{t('language')}<select aria-label={t('language')} value={prefs.language} onChange={event => preference('language',event.target.value as State['prefs']['language'])}>{(['system','en','zh'] as const).map(value => <option key={value} value={value}>{t(value)}</option>)}</select></label>
+            <label className="setting-row">{t('base')}<select aria-label={t('base')} value={prefs.currency} onChange={event => preference('currency',event.target.value as Currency)}>{currencies.map(currency => <option key={currency}>{currency}</option>)}</select></label>
+          </>)}
+          {section('local',<><label className="setting-row">{t('privacy')}<input className="switch" type="checkbox" checked={prefs.privacy} onChange={event => preference('privacy',event.target.checked)}/></label><Row title={t('export')} action={exportData}/></>)}
+          {section('connections',<Row title="Moomoo / Tiger" subtitle={t('disconnected')}/>)}
+          {section('security',<Row title={t('signOut')} action={() => session(false)}/>)}
+          {section('feedback',<form className="form" onSubmit={event => {
+            event.preventDefault();
+            const form = event.currentTarget;
+            const content = String(new FormData(form).get('feedback')).trim();
+            if (content && commit({...state,feedback:[...state.feedback,content]})) {form.reset();setNotice('feedbackSaved');}
+          }}><label>{t('feedbackHint')}<textarea name="feedback" required maxLength={500} rows={2}/></label><button className="secondary">{t('save')}</button></form>)}
+          <small className="muted">{t('version')}</small>
+        </div>}
+      </div>
+    </main>
+    {expanded && <Modal title={t('detail')} close={() => setExpanded(false)}><Trend {...trend}/></Modal>}
+    {selected && !editor && <Modal title={accountName(selected)} close={() => {setSelected(null);setArchive(false);}}>
+      {archive ? <div className="form"><p>{t('archiveQuestion')}</p>{errorBox}<button className="danger" onClick={() => archiveAccount(selected)}>{t('archive')}</button><button className="secondary" onClick={() => setArchive(false)}>{t('cancel')}</button></div> :
+      <><Row title={t('balance')} value={formatAccount(selected)}/>{selected.due && <Row title={t('due')} value={dateLabel(selected.due)}/>}
+      <h3 className="section-title">{t('activity')}</h3>
+      {entries.filter(entry => entry.account === selected.id).slice().reverse().map(entry => <Row key={entry.id} title={entryLabel(entry)} subtitle={dateLabel(entry.date)} value={money(BigInt(entry.amount),selected.currency,true)}/>)}
+      {!entries.some(entry => entry.account === selected.id) && <p className="muted section-title">{t('noEntries')}</p>}
+      <div className="modal-actions"><button className="secondary" onClick={() => edit(selected)}>{t('edit')}</button><button className="link-btn" onClick={() => setArchive(true)}>{t('archive')}</button></div></>}
+    </Modal>}
+    {editor && <Modal title={t(editor === 'new' ? 'add' : 'edit')} close={() => {setEditor(null);setError(null);}}>
+      <form className="form" onSubmit={saveAccount}>
+        {errorBox}<label>{t('name')}<input name="name" required maxLength={48} defaultValue={editor === 'new' ? '' : editor.name}/></label>
+        <label>{t('kind')}<select aria-label={t('kind')} value={editorKind} disabled={editor !== 'new'} onChange={event => setEditorKind(event.target.value as Kind)}>{kinds.map(kind => <option key={kind} value={kind}>{t(kind)}</option>)}</select></label>
+        <div className="form-grid"><label>{t('currency')}<select aria-label={t('currency')} name="currency" disabled={editor !== 'new'} defaultValue={editor === 'new' ? prefs.currency : editor.currency}>{currencies.map(currency => <option key={currency}>{currency}</option>)}</select></label>
+        {!prefs.privacy && <label>{t('opening')}<input name="opening" inputMode="decimal" required maxLength={14} defaultValue={editor === 'new' ? '0' : asDecimal(BigInt(editor.opening))}/></label>}
+        {prefs.privacy && <input name="opening" type="hidden" value={editor === 'new' ? '0' : asDecimal(BigInt(editor.opening))}/>}</div>
+        {['receivable','liability'].includes(editorKind) && <label>{t('due')}<input name="due" type="date" defaultValue={editor === 'new' ? '' : editor.due}/></label>}
+        <button className="primary">{t('save')}</button>
+      </form>
+    </Modal>}
+    {draft && <Modal title={t('review')} close={() => {setDraft(null);setError(null);}}>
+      {errorBox}
+      {draft.map(entry => <Row key={entry.id} title={nameOf(entry.account)} subtitle={dateLabel(entry.date)+' · '+entryLabel(entry)} value={money(BigInt(entry.amount),accounts.find(account => account.id === entry.account)?.currency,true)}/>)}
+      <div className="modal-actions"><button className="primary" onClick={post}>{t('confirm')}</button><button className="secondary" onClick={() => {setDraft(null);setError(null);}}>{t('cancel')}</button></div>
+    </Modal>}
+  </div>;
+}
+createRoot(document.getElementById('root')!).render(<App/>);
+if (import.meta.env.PROD && 'serviceWorker' in navigator) {
+  navigator.serviceWorker.register('/sw.js').catch(error => console.warn('Offline cache registration failed',error));
+}
