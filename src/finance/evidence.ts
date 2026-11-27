@@ -63,6 +63,10 @@ export const evidenceSchema = z.strictObject({
   })),
   links:z.array(z.strictObject({document:hash,locator:location,event:relationId})),
   rules:z.array(rule).optional(),
+  transferReviews:z.array(z.strictObject({id:relationId,at:timestamp,flow:relationId,
+    action:z.enum(['unmatch-transfer','rematch-transfer']),
+    legs:z.array(z.strictObject({key:relationId,event:relationId})).min(2).max(128),
+    events:z.array(relationId).min(1).max(260)})).optional(),
   decisions:z.array(z.strictObject({
     id:relationId, item:relationId, at:timestamp, action:z.enum(['expense','income','transfer','loan','defer','match','keep','undo']),
     event:relationId.optional(), reverses:relationId.optional()
@@ -282,6 +286,18 @@ export function validateEvidence(raw:unknown,book:Book): Evidence {
          !event.sourceKeys[0]?.startsWith(decision.action==='match'?'manual/':'review/')) throw new Error('invalidEvidence');
     }
     decisionIds.add(decision.id);
+  }
+  const transferRows=new Map(data.documents.flatMap(doc=>doc.rows?.filter(row=>row.type==='transfer').map(row=>[bankSource(row),row] as const)??[]));
+  const transferIds=new Set<string>();
+  for(const review of data.transferReviews??[]) {
+    if(transferIds.has(review.id)||new Set(review.legs.map(leg=>leg.key)).size!==review.legs.length||
+      new Set(review.events).size!==review.events.length||review.events.some(id=>!events.has(id))) throw new Error('invalidEvidence');
+    transferIds.add(review.id);
+    for(const leg of review.legs) {
+      const event=events.get(leg.event),row=transferRows.get(leg.key);
+      if(!row||event?.kind!=='unknown'||event.posted!==row.posted||
+         !event.postings.some(posting=>posting.account==='account/'+row.account&&posting.units===row.amount)) throw new Error('invalidEvidence');
+    }
   }
   const rules=data.rules ?? [];
   if (new Set(rules.map(item => item.id)).size !== rules.length || rules.some(item => {

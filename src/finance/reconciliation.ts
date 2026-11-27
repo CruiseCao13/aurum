@@ -1,3 +1,4 @@
+import {transferSources} from './transfer-review.ts';
 import {bankSource,rowLocator,type BankRow,type Evidence,type EvidenceDocument,validateEvidence} from './evidence.ts';
 import {accountKey,append,balancesOn,reversal,systemAccount,type Book,type JournalAccount,type JournalEvent,type Moment} from './journal.ts';
 import {exchange,movement,pair,type Batch,type Header} from './operations.ts';
@@ -138,7 +139,8 @@ export function confirmBatch(book:Book,evidence:Evidence,id:string,at:string, ch
   const docs = confirmedDocs(evidence,id);
   const located = locatedRows(docs).filter(item=>!item.row.review||aliases.has(bankSource(item.row)));
   const {unique,conflicts} = uniqueBankRows(located);
-  const sources = new Map([...aliases,...book.events.flatMap(event => event.sourceKeys.map(key => [key,event] as const))]);
+  const corrected=transferSources(evidence,book);
+  const sources = new Map([...aliases,...book.events.flatMap(event => event.sourceKeys.map(key => [key,event] as const)),...corrected]);
   const priorSources = new Set(sources.keys());
   const approved = new Set(activeEvents(book).map(event => event.id));
   const pendingDocs = new Set(batch.documents);
@@ -164,7 +166,7 @@ export function confirmBatch(book:Book,evidence:Evidence,id:string,at:string, ch
   };
   const header = (item:Located)=>bankHeaderFor(item,at);
 
-  for (const plan of planTransfers(candidates,book)) {
+  for (const plan of planTransfers(candidates.filter(item=>!corrected.has(bankSource(item.row))),book)) {
     const sides=[...plan.sent,...plan.received];
     if (!sides.some(item => pendingDocs.has(item.document))) continue;
     const prior = sides.map(item => sources.get(bankSource(item.row)));

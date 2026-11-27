@@ -228,7 +228,8 @@ export class IncrementalLedger {
     const writes:LedgerStatement[]=[];
     if(evidence) {
       const ids=distinct([...evidence.links.map(link=>link.event),...evidence.batches.flatMap(batch=>batch.events),
-        ...evidence.decisions.flatMap(decision=>decision.event?[decision.event]:[])]);
+        ...evidence.decisions.flatMap(decision=>decision.event?[decision.event]:[]),
+        ...(evidence.transferReviews??[]).flatMap(item=>[...item.events,...item.legs.map(leg=>leg.event)])]);
       const rows=await this.db.prepare('SELECT payload FROM ledger_event WHERE id IN (SELECT value FROM json_each(?))')
         .bind(json(ids)).all<Row>();
       try {validateEvidence(evidence,{version:2,accounts:[],events:parseRows<JournalEvent>(rows.results)});}
@@ -267,7 +268,8 @@ export class IncrementalLedger {
     const keys=distinct(evidence.documents.flatMap(doc=>doc.rows?.map(bankSource)??[]));
     const identities=distinct([...evidence.links.map(link=>link.event),
       ...evidence.batches.flatMap(batch=>batch.events),
-      ...evidence.decisions.flatMap(item=>item.event?[item.event]:[])]);
+      ...evidence.decisions.flatMap(item=>item.event?[item.event]:[]),
+      ...(evidence.transferReviews??[]).flatMap(item=>[...item.events,...item.legs.map(leg=>leg.event)])]);
     const pending=new Set(evidence.batches.filter(batch=>batch.status==='pending').flatMap(batch=>batch.documents));
     const scopes=distinct(evidence.documents.flatMap(doc=>doc.rows?.filter(row=>row.review||pending.has(doc.id))
       .map(row=>json([row.account,row.posted,row.amount]))??[]));

@@ -6,6 +6,7 @@ import {momentInstant,type JournalAccount} from './finance/journal.ts';
 import {parseAmount,type Currency} from './core.ts';
 import {bankSource,EvidenceReadError,prepareEvidenceFile,rowLocator,type BankRow,type Evidence,type EvidenceDocument,type ScanPreview} from './finance/evidence.ts';
 import {scanInBrowser} from './evidence-scans.ts';
+import type {reviewableTransfers} from './finance/transfer-review.ts';
 import type {Exception} from './finance/reconciliation.ts';
 import {suggestRule} from './finance/review.ts';
 import {ExchangePreview,confirmExchange,exchangeIssue,explainExchange,previewExchange,type SelectedExchange} from './ExchangePreview.tsx';
@@ -15,7 +16,7 @@ import {WorkspaceSheet} from './WorkspaceForms.tsx';
 import {describeLedgerError,LedgerHttpError,requestV2,unifiedWrite} from './incremental-client.ts';
 
 type Draft={bytes:ArrayBuffer;doc:EvidenceDocument;mime:string;id:string;scan?:ScanPreview};
-type ReviewView={evidence:Evidence;originals:string[];exceptions:Exception[];reports:Array<{id:string;canAnchor:boolean;result:{difference:string;status:string}|null}>};
+type ReviewView={evidence:Evidence;originals:string[];exceptions:Exception[];transfers?:ReturnType<typeof reviewableTransfers>;reports:Array<{id:string;canAnchor:boolean;result:{difference:string;status:string}|null}>};
 const encode=(buffer:ArrayBuffer)=>{
   const bytes=new Uint8Array(buffer);
   const native=(bytes as Uint8Array&{toBase64?():string}).toBase64;
@@ -28,6 +29,7 @@ const mimes:Record<string,string>={pdf:'application/pdf',csv:'text/csv',json:'ap
 
 export function UnifiedImportPanel({revision,refresh,zh,format,chart,newAccount,openStatus}:{revision:number;refresh:()=>Promise<void>;zh:boolean;format:(n:bigint,c:Currency)=>string;chart:JournalAccount[];newAccount?:()=>void;openStatus:()=>void}) {
   const [context,setContext]=useState<ReviewView|null>(null);
+  const [transferKeys,setTransferKeys]=useState<string[]>([]);
   const [exchange,setExchange]=useState<SelectedExchange>();
   const [drafts,setDrafts]=useState<Draft[]>([]);
   const [scanChecks,setScanChecks]=useState<Record<string,{count:string;opening:string;closing:string}>>({});
@@ -282,6 +284,7 @@ export function UnifiedImportPanel({revision,refresh,zh,format,chart,newAccount,
       setMessage(tr('Saving changes…','正在保存修改…'));
       await unifiedWrite('evidence/action',revision,body);
       setDeleting(undefined);
+      setTransferKeys([]);
       setMessage(tr('Changes saved. Refreshing balances…','已保存，正在更新余额…'));
       try {await synchronize();}
       catch {setFailed(tr('Changes were saved. Reload to see the latest balances.','修改已保存，请刷新查看最新余额。'));setMessage('');return;}
@@ -455,6 +458,27 @@ export function UnifiedImportPanel({revision,refresh,zh,format,chart,newAccount,
         </details>}
       </div>;})}
     </div>:null}
+    {!!(context?.transfers?.matched.length||context?.transfers?.pending.length)&&<details className="unified-evidence-row">
+      <summary>{tr('Transfer matches','转账匹配')}</summary>
+      <div className="form">
+        {context?.transfers?.matched.map(match=><div key={match.id}>
+          <ul>{match.rows.map(row=><li key={row.key}>{row.posted} · {row.description} · {format(BigInt(row.amount),row.currency)}</li>)}</ul>
+          <button className="secondary compact" disabled={busy} onClick={()=>action({action:'unmatch-transfer',flow:match.id})}>
+            {tr('Undo this match','撤销这组匹配')}</button>
+        </div>)}
+        {!!context?.transfers?.pending.length&&<fieldset>
+          <legend>{tr('Choose entries for one transfer','选择属于同一笔转账的流水')}</legend>
+          {context.transfers.pending.map(row=><label key={row.key} className="reset-agreement">
+            <input type="checkbox" disabled={busy||transferKeys.length>=12&&!transferKeys.includes(row.key)}
+              checked={transferKeys.includes(row.key)} onChange={event=>setTransferKeys(keys=>
+                event.target.checked?[...keys,row.key]:keys.filter(key=>key!==row.key))}/>
+            {row.posted} · {row.description} · {format(BigInt(row.amount),row.currency)}
+          </label>)}
+          <button className="secondary compact" disabled={busy||transferKeys.length<2}
+            onClick={()=>action({action:'rematch-transfer',keys:transferKeys})}>{tr('Confirm selected match','确认所选匹配')}</button>
+        </fieldset>}
+      </div>
+    </details>}
     {!!savedRules.length&&<details className="unified-evidence-row">
       <summary>{tr('Saved classification rules','已保存的分类规则')}</summary>
       <div className="form">{savedRules.map(rule=><div key={rule.id}>

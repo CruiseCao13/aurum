@@ -72,6 +72,7 @@ export function describeLedgerError(error:unknown,zh:boolean) {
   if(error.code==='entry_requires_evidence') return text('Review this entry from its original statement.','请从原始账单处理此交易。');
   if(error.code==='entry_already_corrected') return text('This entry has already been reversed.','这笔交易已冲销。');
   if(error.code==='statement_has_classification') return text('Review or undo the linked classification before deleting this statement.','请先核对或撤销账单的相关分类。');
+  if(error.code==='invalid_transfer_review') return text('These entries could not be matched safely. Check both sides, dates and amounts.','这些记录无法安全匹配，请核对转出、转入、日期和金额。');
   if(error.code==='statement_has_shared_entries') return text('Other confirmed statements share these entries. Review those links first.','其他已确认账单共享这些分录，请先核对关联。');
   if(error.code==='invalid_account') return text('This account change is not allowed. Check the name and account type.','无法保存此账户更改。请核对名称和账户类型。');
   if(error.code==='invalid_posting') return text('The ledger could not verify this entry. Check the date, amount and accounts.','无法核对这笔交易。请检查日期、金额和账户。');

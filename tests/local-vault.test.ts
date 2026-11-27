@@ -317,3 +317,70 @@ test('an IndexedDB quota failure retains the prior ledger and original inventory
     assert.equal(await (await send(vault,'/evidence/originals/'+digest)).text(),csv);
   } finally {await db.delete();}
 });
+
+test('an incorrect transfer can be reopened and paired again without rewriting bank movements',async()=>{
+  const db=new LocalDatabase('transfer-review-'+crypto.randomUUID());
+  try {
+    const vault=await LocalVault.open(db,sql,migrations,phrase,true);
+    const wrong={...account,id:accountKey('wrong'),label:'Synthetic wrong receiver'};
+    const right={...account,id:accountKey('right'),label:'Synthetic intended receiver'};
+    const equity=systemAccount('equity','SGD','transfer-opening');
+    const opening=pair({id:'opening-transfer',posted,recordedAt:at,sourceKeys:[]},'opening',account,equity,20000n);
+    const state=await send(vault,'/commands',{accounts:[account,wrong,right,equity],events:[opening]},0);
+    assert.equal(state.status,200,await state.text());
+    let revision=1;
+    const mutate=async (path:string,body:unknown)=>{
+      const result=await send(vault,path,body,revision);
+      assert.equal(result.status,200,await result.text());
+      revision++;
+    };
+    const evidence=async()=>(await send(vault,'/evidence')).json();
+    const finance=async()=>(await send(vault,'/reports?from='+posted+'&to='+posted)).json();
+    const balances=async()=>(await (await send(vault,'/overview?month='+posted.slice(0,7))).json()).balances
+      .filter((line:{account:string})=>[account.id,wrong.id,right.id].includes(line.account));
+
+    const rows=[
+      ['POSB,test,OUT,'+posted+','+posted+',,SGD,-100.00,transfer,Synthetic outgoing,wrong,SHARED',account.id],
+      ['OCBC,wrong,WRONG,'+posted+','+posted+',,SGD,100.00,transfer,Synthetic receipt,test,SHARED',wrong.id],
+      ['POSB,right,RIGHT,'+posted+','+posted+',,SGD,100.00,transfer,Synthetic later evidence,,',right.id]
+    ];
+    for(const [index,[row,wallet]] of rows.entries()) {
+      const {document,bytes}=await prepareEvidenceFile(new File([bankHeader+'\n'+row],'transfer-'+index+'.csv'),at);
+      const batch='review-'+index;
+      await mutate('/evidence/stage',{document,bytes:base64(new Uint8Array(bytes)),batch,mime:'text/csv',account:wallet});
+      await mutate('/evidence/action',{action:'confirm',id:batch});
+    }
+    let review=(await evidence()).transfers;
+    assert.equal(review.matched.length,1);
+    assert.equal(review.pending.length,1);
+    const originalBalances=await balances();
+    const originalPostings=(await vault.exportPacket()).book.events;
+    await mutate('/evidence/action',{action:'unmatch-transfer',flow:review.matched[0].id});
+    assert.deepEqual(await balances(),originalBalances);
+    review=(await evidence()).transfers;
+    assert.equal(review.matched.length,0);
+    assert.equal(review.pending.length,3);
+    const outgoing=review.pending.find((row:{amount:string})=>row.amount==='-10000').key;
+    const chosen=review.pending.find((row:{account:string})=>row.account==='right').key;
+    const rejected=await send(vault,'/evidence/action',{action:'rematch-transfer',keys:[chosen,
+      review.pending.find((row:{account:string})=>row.account==='wrong').key]},revision);
+    assert.equal(rejected.status,422);
+    await mutate('/evidence/action',{action:'rematch-transfer',keys:[outgoing,chosen]});
+    const result=await finance();
+    assert.equal(result.currencies[0].income,'0');
+    assert.equal(result.currencies[0].expenses,'0');
+    assert.equal(result.unclassified,1);
+    assert.deepEqual(await balances(),originalBalances);
+    const packet=await vault.exportPacket();
+    assert.deepEqual(packet.book.events.slice(0,originalPostings.length),originalPostings);
+    assert.equal(packet.evidence.transferReviews?.length,2);
+    review=(await evidence()).transfers;
+    assert.deepEqual(new Set(review.matched[0].rows.map((row:{account:string})=>row.account)),new Set(['test','right']));
+    assert.deepEqual(review.pending.map((row:{account:string})=>row.account),['wrong']);
+
+    const recovery=await vault.prepareBackup(await vault.exportBackup(phrase),phrase);
+    await recovery.apply(phrase);
+    assert.deepEqual((await vault.exportPacket()).evidence.transferReviews,packet.evidence.transferReviews);
+    assert.deepEqual(await finance(),{...result,revision:result.revision+1});
+  } finally {await db.delete();}
+});

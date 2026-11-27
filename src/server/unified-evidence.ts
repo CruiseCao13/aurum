@@ -1,3 +1,4 @@
+import {changeTransfer,reviewableTransfers} from '../finance/transfer-review.ts';
 import {packMetadata,unpackMetadata} from './evidence-metadata.ts';
 import {z} from 'zod';
 import type {LedgerSession,LedgerStorage} from './ledger-storage.ts';
@@ -5,7 +6,7 @@ import type {FileRecord} from './repository.ts';
 import {type OriginalFiles,maxUnifiedFileBytes,supportedFile} from './archive.ts';
 import {decode,sha256} from './crypto.ts';
 import {HttpError} from './state.ts';
-import {bankRows,documentSchema,geometryBankParser,emptyEvidence,evidenceSchema,rowLocator,scanReviewSchema,stageBatch,validateEvidence,type Evidence,type EvidenceDocument} from '../finance/evidence.ts';
+import {bankSource,bankRows,documentSchema,geometryBankParser,emptyEvidence,evidenceSchema,rowLocator,scanReviewSchema,stageBatch,validateEvidence,type Evidence,type EvidenceDocument} from '../finance/evidence.ts';
 import {confirmBatch,decide,exceptions,resolveOverlap,undoBatch,undoDecision} from '../finance/reconciliation.ts';
 import {disableRule,rememberRule} from '../finance/review.ts';
 import {bankOverlap} from '../finance/bank-overlap.ts';
@@ -27,6 +28,8 @@ export const legacySchema=stateSchema.omit({journal:true,evidence:true});
 export const stageSchema=z.strictObject({document:documentSchema,batch:z.string().min(1).max(100),
   mime,account:z.string().min(1).max(100).optional(),scanReview:scanReviewSchema.optional(),bytes:z.string().max(Math.ceil(maxUnifiedFileBytes/3)*4)});
 const actionSchema=z.discriminatedUnion('action',[
+  z.strictObject({action:z.literal('unmatch-transfer'),flow:id}),
+  z.strictObject({action:z.literal('rematch-transfer'),keys:z.array(id).min(2).max(12)}),
   z.strictObject({action:z.enum(['confirm','reverse','anchor','undo','delete','disable-rule']),id}),
   z.strictObject({action:z.enum(['match-overlap','keep-overlap']),id,target:id.optional()}),
   z.strictObject({action:z.literal('resolve'),id,choice:z.enum(['expense','income','transfer','loan','defer']),counter:id.optional(),
@@ -61,7 +64,7 @@ export class UnifiedEvidence {
           difference:String(difference),openingDifference:String(openingDifference)
         }}];
     });
-    return {evidence,exceptions:exceptions(book,evidence),reports,originals:await this.originalIds()};
+    return {evidence,exceptions:exceptions(book,evidence),reports,transfers:reviewableTransfers(book,evidence),originals:await this.originalIds()};
   }
   async statements(account:string) {
     await this.ledger.assertReadable();
@@ -197,7 +200,12 @@ export class UnifiedEvidence {
     const evidence=await this.evidence();
     const at=new Date().toISOString(),item=input.data;
     const book=await this.ledger.matchingBook(evidence,item.action==='anchor'?evidence.documents.find(doc=>doc.id===item.id):undefined);
-    const batch=item.action==='delete'?evidence.batches.find(entry=>entry.id===item.id):undefined;
+    const batch=item.action==='delete'||item.action==='reverse'?evidence.batches.find(entry=>entry.id===item.id):undefined;
+    if(batch) {
+      const amended=new Set((evidence.transferReviews??[]).flatMap(review=>review.legs.map(leg=>leg.key)));
+      if(evidence.documents.some(doc=>batch.documents.includes(doc.id)&&doc.rows?.some(row=>amended.has(bankSource(row)))))
+        throw new HttpError(409,'statement_has_shared_entries');
+    }
     if(item.action==='delete') {
       if(!batch||batch.status==='reversed') throw new HttpError(409,'statement_already_deleted');
       const liveDocuments=new Set(evidence.batches.filter(entry=>entry.id!==batch.id&&entry.status==='confirmed').flatMap(entry=>entry.documents));
@@ -221,6 +229,8 @@ export class UnifiedEvidence {
       }
       else if(item.action==='match-overlap'||item.action==='keep-overlap') result=resolveOverlap(
         book,evidence,item.id,item.action==='match-overlap'?'match':'keep','review/'+crypto.randomUUID(),at,item.target);
+      else if(item.action==='unmatch-transfer'||item.action==='rematch-transfer') result=changeTransfer(book,evidence,item,
+        'transfer-review/'+crypto.randomUUID(),at);
       else if(item.action==='confirm') result=confirmBatch(book,evidence,item.id,at,false);
       else if(item.action==='anchor') result=acceptAnchor(book,evidence,item.id,at);
       else if(item.action==='disable-rule') result=disableRule(book,evidence,item.id,at);
@@ -229,6 +239,7 @@ export class UnifiedEvidence {
       else if(item.action==='reverse'||item.action==='delete') result=undoBatch(book,evidence,item.id,at,false);
       else result=undoDecision(book,evidence,item.id,'undo-review/'+crypto.randomUUID(),at,false);
     } catch(error) {
+      if(error instanceof Error&&error.message==='invalid_transfer_review') throw new HttpError(422,error.message);
       if(item.action==='delete'&&error instanceof Error&&error.message==='undoClassificationFirst') {
         throw new HttpError(409,'statement_has_classification');
       }
