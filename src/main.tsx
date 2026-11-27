@@ -4,6 +4,8 @@ import {ArrowDownLeft, ArrowRight, ArrowUpRight, Building2, ChartNoAxesCombined,
 import {asOf, balance, convert, currencies, expenseCategories, fixtureFx, incomeCategories, kinds, parseAmount, singaporeDate, valuation, type Account, type Currency, type Entry, type Kind} from './core.ts';
 import {accountNames, holdings, indexFixtures} from './fixtures.ts';
 import {copy, type Key} from './labels.ts';
+import {accountKey, balancesOn} from './finance/journal.ts';
+import {extraDeltas, importLegacy, migrateLegacy} from './finance/migration.ts';
 import {initial, maxBackupSize, parseBackup, save, storageKey, type State} from './store.ts';
 import {assertPosting, balanceAt, captureAccounts, captureDestinations, captureTypes, draftEntries, monthlyFlows, reversePosting, takeSnapshot, type CaptureType} from './ledger.ts';
 import {maxCsvSize, parseStatement} from './import.ts';
@@ -24,7 +26,8 @@ function readState() {
   let raw: string | null = null;
   try {
     raw = localStorage.getItem(storageKey);
-    return {state:raw === null ? initial() : parseBackup(raw),failed:false,raw};
+    const state = raw === null ? initial() : parseBackup(raw);
+    return {state:{...state,journal:state.journal ?? migrateLegacy(state.accounts,state.entries)},failed:false,raw};
   } catch {
     return {state:initial(),failed:true,raw};
   }
@@ -82,6 +85,10 @@ function App() {
   const [notice, setNotice] = useState<Key | null>(null);
   const [online, setOnline] = useState(navigator.onLine);
   const {prefs, accounts, entries} = state;
+  const journal = state.journal ?? migrateLegacy(accounts,entries);
+  const balances = balancesOn(journal);
+  const confirmedBalance = (account: Account) => (balances.get(accountKey(account.id)) ?? 0n)*(account.kind === 'liability' ? -1n : 1n);
+  const operationalEntries = [...entries,...extraDeltas(journal,accounts)];
   const zh = prefs.language === 'zh' || (prefs.language === 'system' && navigator.language.startsWith('zh'));
   const lang = zh ? 'zh-Hans' : 'en';
   const locale = zh ? 'zh-SG' : 'en-SG';
@@ -95,7 +102,7 @@ function App() {
     const account = accounts.find(item => item.id === id);
     return account ? accountName(account) : id;
   };
-  const {missing, total} = valuation(active.map(account => ({...account,opening:String(balance(account,entries))})),prefs.currency);
+  const {missing, total} = valuation(active.map(account => ({...account,opening:String(confirmedBalance(account))})),prefs.currency);
   const money = (minor: bigint, currency = prefs.currency, original = false) => {
     if (prefs.privacy) return '••••';
     const digits = original ? 2 : 0;
@@ -108,8 +115,8 @@ function App() {
     ).join('');
   };
   const dateLabel = (value: string) => new Intl.DateTimeFormat(locale,{dateStyle:'medium',timeZone:'UTC'}).format(new Date(value));
-  const formatAccount = (account: Account) => money(balance(account,entries),account.currency,true);
-  const groupValue = (items: Account[]) => valuation(items.map(account => ({...account,opening:String(balance(account,entries))})),prefs.currency).total;
+  const formatAccount = (account: Account) => money(confirmedBalance(account),account.currency,true);
+  const groupValue = (items: Account[]) => valuation(items.map(account => ({...account,opening:String(confirmedBalance(account))})),prefs.currency).total;
   const cash = active.filter(account => account.kind === 'bank' || account.kind === 'cash');
   const eligible = captureAccounts(accounts,draftType);
   const destinationsForDraft = captureDestinations(accounts,draftType);
@@ -142,8 +149,11 @@ function App() {
     if (loadFailed && !restoring) {setError('unreadable');return false;}
     try {
       if (localStorage.getItem(storageKey) !== stored.current) {setError('storageChanged');return false;}
-      stored.current = save(localStorage,next);
-      setState(next);
+      const updated = {...next,journal:next.journal
+        ? importLegacy(next.journal,next.accounts,next.entries,new Date().toISOString())
+        : migrateLegacy(next.accounts,next.entries)};
+      stored.current = save(localStorage,updated);
+      setState(updated);
       if (restoring) setLoadFailed(false);
       setError(null);
       return true;
@@ -198,13 +208,13 @@ function App() {
     setError(null);
     const data = new FormData(event.currentTarget);
     try {
-      const proposed = draftEntries(accounts,entries,{
+      const proposed = draftEntries(accounts,operationalEntries,{
         id:crypto.randomUUID(),type:draftType,account:String(data.get('account')),
         destination:String(data.get('destination') ?? ''),amount:parseAmount(String(data.get('amount'))),
         date:String(data.get('date')),note:String(data.get('note')),
         category:String(data.get('category') ?? ''),direction:String(data.get('direction') ?? '')
       },today);
-      assertPosting(accounts,entries,proposed);
+      assertPosting(accounts,operationalEntries,proposed);
       setDraft(proposed);
     } catch (issue) {reportError(issue,'invalidAmount');}
   }
@@ -215,14 +225,14 @@ function App() {
     setCsvPending(true);
     try {
       const text = await file.text();
-      setDraft(parseStatement(text,accounts,entries,today,() => crypto.randomUUID()));
+      setDraft(parseStatement(text,accounts,operationalEntries,today,() => crypto.randomUUID()));
     } catch (issue) {reportError(issue,'invalidCsv');}
     finally {setCsvPending(false);}
   }
   function post() {
     if (!draft) return;
     try {
-      assertPosting(accounts,entries,draft);
+      assertPosting(accounts,operationalEntries,draft);
       if (commit({...state,entries:[...entries,...draft],history:[...state.history,{at:new Date().toISOString(),action:'post',id:draft[0].id,before:draft}]})) {
         setDraft(null);setNotice('posted');
       }
@@ -232,14 +242,14 @@ function App() {
     if (!lastPost.length) return;
     try {
       const reversed = reversePosting(entries,lastPost,crypto.randomUUID());
-      assertPosting(accounts,entries,reversed,false);
+      assertPosting(accounts,operationalEntries,reversed,false);
       if (commit({...state,entries:[...entries,...reversed],history:[...state.history,{at:new Date().toISOString(),action:'undo',id:lastPost[0].id,before:lastPost}]})) {
         setNotice('undone');
       }
     } catch (issue) {reportError(issue,'invalidAccount');}
   }
   function snapshotNow() {
-    const snapshot = takeSnapshot(crypto.randomUUID(),reportingDate,new Date().toISOString(),accounts,entries);
+    const snapshot = takeSnapshot(crypto.randomUUID(),reportingDate,new Date().toISOString(),accounts,operationalEntries);
     if (commit({...state,snapshots:[...state.snapshots,snapshot],history:[...state.history,{at:snapshot.recordedAt,action:'snapshot',id:snapshot.id}]})) {
       setNotice('snapshotSaved');
     }
@@ -319,7 +329,7 @@ function App() {
           <Trend {...trend} expand={() => setExpanded(true)}/>
           <div className="columns overview-columns">
             {section('allocation',kinds.map((kind,i) => {
-              const value = valuation(active.filter(account => account.kind === kind).map(account => ({...account,opening:String(balance(account,entries))})),prefs.currency).total;
+              const value = valuation(active.filter(account => account.kind === kind).map(account => ({...account,opening:String(confirmedBalance(account))})),prefs.currency).total;
               return <Row key={kind} icon={<span className="dot" style={{background:palette[i]}}/>} title={t(kind)} value={money(value)} action={() => {setFilter(kind);location.hash = 'assets';}}/>;
             }))}
             {section('monthly',<>
@@ -343,7 +353,7 @@ function App() {
             return <section key={kind} className="panel asset-group">
               <header><h2>{t(kind)}</h2><strong>{money(groupValue(matches) * (kind === 'liability' ? -1n : 1n))}</strong></header>
               {matches.map(account => {
-                const converted = convert(balance(account,entries),account.currency,prefs.currency);
+                const converted = convert(confirmedBalance(account),account.currency,prefs.currency);
                 return <Row key={account.id} icon={<Icon size={19}/>} title={accountName(account)} subtitle={account.due ? t('due')+' '+dateLabel(account.due) : account.currency}
                   value={<>{formatAccount(account)}{account.currency !== prefs.currency && !prefs.privacy && converted !== null && <small>≈ {money(converted)}</small>}</>} action={() => setSelected(account)}/>;
               })}
@@ -459,7 +469,7 @@ function App() {
       {errorBox}
       {draft[0].kind === 'adjustment' && (() => {
         const account = accounts.find(item => item.id === draft[0].account)!;
-        return <Row title={t('newBalance')} value={money(balanceAt(account,[...entries,...draft],draft[0].date),account.currency,true)}/>;
+        return <Row title={t('newBalance')} value={money(balanceAt(account,[...operationalEntries,...draft],draft[0].date),account.currency,true)}/>;
       })()}
       {draft.map(entry => <Row key={entry.id} title={nameOf(entry.account)} subtitle={entryDetail(entry)+' · '+entryLabel(entry)} value={money(BigInt(entry.amount),accounts.find(account => account.id === entry.account)?.currency,true)}/>)}
       <div className="modal-actions"><button className="primary" onClick={post}>{t('confirm')}</button><button className="secondary" onClick={() => {setDraft(null);setError(null);}}>{t('cancel')}</button></div>

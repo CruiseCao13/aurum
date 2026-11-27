@@ -2,6 +2,8 @@ import {z} from 'zod';
 import {accounts, entries} from './fixtures.ts';
 import {currencies, expenseCategories, incomeCategories, isDate, kinds} from './core.ts';
 import type {Account, Entry} from './core.ts';
+import {bookSchema,restoreBook} from './finance/journal.ts';
+import {migrateLegacy} from './finance/migration.ts';
 import type {SavedSnapshot} from './ledger.ts';
 
 export const storageKey = 'aurum.v1';
@@ -30,6 +32,7 @@ const snapshot = z.strictObject({
 }) satisfies z.ZodType<SavedSnapshot>;
 const stateSchema = z.strictObject({
   schema:z.literal(1),
+  journal:bookSchema.optional(),
   prefs:z.strictObject({
     theme:z.enum(['system','light','dark','aurum']),language:z.enum(['system','en','zh']),currency,privacy:z.boolean()
   }),
@@ -83,6 +86,17 @@ export function parseBackup(raw: string): State {
     for (const record of data.snapshots) {
       if (new Set(record.balances.map(item => item.account)).size !== record.balances.length ||
         record.balances.some(item => !accountsById.has(item.account))) throw new Error();
+    }
+    if (data.journal) {
+      const restored = restoreBook(data.journal);
+      const expected = migrateLegacy(data.accounts,data.entries);
+      const current = new Map(restored.events.filter(event => event.id.startsWith('legacy/')).map(event => [event.id,event]));
+      if (current.size !== expected.events.length || expected.events.some(event => {
+        const actual = current.get(event.id);
+        return !actual || actual.kind !== event.kind || actual.posted !== event.posted ||
+          actual.reverses !== event.reverses || JSON.stringify(actual.postings) !== JSON.stringify(event.postings);
+      })) throw new Error();
+      data.journal = restored;
     }
     return data;
   } catch {
