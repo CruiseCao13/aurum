@@ -44,3 +44,7 @@ Keep the deployed branch and its Access policy intact. Validate private changes 
 ## Staging changes and directory ownership
 
 Keep shared financial calculations in `src/finance/`, authenticated IO in `src/server/` and UI components in `src/`. Declare D1 changes in numbered migrations and include them in independent SQLite restore. Keep synthetic test inputs in `tests/fixtures/`, public demo assets in `public/` and release evidence under `docs/`. Store generated build and test output in ignored directories. Before removing a seemingly unused module or asset, check all build modes, demo downloads, archived evidence and migration/restore entry points. Keep new release-blocking regressions in the existing Workers Builds gate defined in RELEASE_SPEC.md.
+
+## Product lifecycle
+
+Design user-facing data tools for repeatable long-term use. Keep backup, restore and reset entries visible with their prerequisites explained in context. Require isolated verification, selection of the target, a recovery copy of the current data and explicit confirmation for full-ledger replacement. Keep development-only cleanup in synthetic fixtures and provide durable audit records for product operations.

@@ -59,8 +59,15 @@ export async function unifiedWrite(path:string,revision:number,body:unknown) {
 export function describeLedgerError(error:unknown,zh:boolean) {
   const text=(en:string,cn:string)=>zh?cn:en;
   if(!(error instanceof LedgerHttpError)) return text('The connection was interrupted. Check your network and try again.','连接中断。请检查网络后重试。');
+  if(error.code==='fresh_access_required') return text('Sign in again to authorize changes to the entire ledger.','请重新登录，以验证整本账本操作的身份。');
   if(error.code==='origin_denied') return text('Open the workspace from its original address and try again.','请使用工作区的原始网址打开并重试。');
   if([401,403].includes(error.status)) return text('Your session has expired. Reload and sign in again.','会话已失效，请重新加载并登录。');
+  if(error.code==='account_has_balance') return text('Bring the account balance to zero before deleting it.','请先将账户余额结清，再删除账户。');
+  if(error.code==='account_has_components') return text('Review the linked subaccounts before deleting this account.','请先处理关联子账户。');
+  if(error.code==='entry_requires_evidence') return text('Review this entry from its original statement.','请从原始账单处理此交易。');
+  if(error.code==='entry_already_corrected') return text('This entry has already been reversed.','这笔交易已冲销。');
+  if(error.code==='statement_has_classification') return text('Review or undo the linked classification before deleting this statement.','请先核对或撤销账单的相关分类。');
+  if(error.code==='statement_has_shared_entries') return text('Other confirmed statements share these entries. Review those links first.','其他已确认账单共享这些分录，请先核对关联。');
   if(error.code==='invalid_account') return text('This account change is not allowed. Check the name and account type.','无法保存此账户更改。请核对名称和账户类型。');
   if(error.code==='invalid_posting') return text('The ledger could not verify this entry. Check the date, amount and accounts.','无法核对这笔交易。请检查日期、金额和账户。');
   if(error.code==='statement_account_mismatch') return text('Choose an active account with the same currency as the statement.','请选择与账单币种相同的未归档账户。');
@@ -72,9 +79,10 @@ export function describeLedgerError(error:unknown,zh:boolean) {
     '试恢复失败。请核对 ZIP 是否完整、对应备份密钥是否可用。');
   if(error.code==='verification_limit') return text(
     'This request exceeds the size limit. For larger backups, use segmented recovery.','本次请求超过容量上限。较大的备份请使用分段恢复。');
-  if(error.code==='reset_proof_expired'||error.code==='reset_revision_changed') return text(
-    'The confirmation expired or the ledger changed. Download and verify the latest backup.','确认已过期或账本已变更。请下载并验证最新备份。');
-  if(error.code==='test_reset_used') return text('The one-time test ledger reset has already been used.','测试账本的一次性清空已经完成。');
+  if(['data_proof_expired','data_revision_changed','recovery_backup_required'].includes(error.code??'')) return text(
+    'The authorization expired or the ledger changed. Prepare the operation again.','确认已过期或账本已变更，请重新准备操作。');
+  if(error.code==='backup_preview_changed') return text('Choose and verify the same backup again.','请重新选择并验证同一份备份。');
+  if(error.code==='replacement_limit') return text('This backup is too large for an atomic overwrite.','这份备份超过原子覆盖上限。');
   if(error.code==='legacy_workspace') return text('This workspace needs its saved records migrated before use.','此工作区需要先迁移已保存的记录。');
   if(error.code==='restore_in_progress') return text('A backup restore is unfinished. Re-select that backup to continue.','备份恢复尚未完成。请重新选择同一备份继续。');
   if(error.status===409) return text('The workspace changed. Reload the latest balances and try again.','工作区已更新，请刷新余额后重试。');

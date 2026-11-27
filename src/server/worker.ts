@@ -9,13 +9,15 @@ import {wealthRanges,type WealthRange} from '../finance/wealth-history.ts';
 import {day,decimalUnits,eventId} from '../finance/incremental.ts';
 import {IncrementalLedger} from './incremental.ts';
 import {archiveId,maxSegmentBytes,SegmentedArchives} from './segments.ts';
-import {MarketVault} from './market-vault.ts';
+import {MarketVault,type Broker} from './market-vault.ts';
 import {D1Repository} from './repository.ts';
 import {HttpError,maxStateBytes,validateState} from './state.ts';
 import {Encryption,KeyConfigurationError,sha256} from './crypto.ts';
 import {privateStorageReadiness} from './readiness.ts';
 import {verificationZipLimit} from '../backup-zip.ts';
-import {TestLedger,prepareResetBody,confirmResetBody} from './test-ledger.ts';
+import {LedgerManagement,prepareDataBody,confirmDataBody} from './ledger-management.ts';
+import {BackupPreferences} from './backup-preferences.ts';
+import {z} from 'zod';
 import {exportArchive,Files,maxArchiveBytes,maxFileBytes,maxUnifiedFileBytes,openArchive,supportedFile} from './archive.ts';
 
 export interface Env extends IdentityConfig {
@@ -23,7 +25,7 @@ export interface Env extends IdentityConfig {
   APP_ORIGIN?:string; FILE_KEY_ID?:string; FILE_KEYS?:string;
   BACKUP_KEY_ID?:string; BACKUP_KEYS?:string;
   SCHEDULED_BACKUPS?:string;
-  MOOMOO_CONNECTION?:string;MOOMOO_CLIENT_ID?:string;MARKET_KEY_ID?:string;MARKET_KEYS?:string;
+  MOOMOO_CONNECTION?:string;MOOMOO_ACCOUNT_CONNECTION?:string;MOOMOO_CLIENT_ID?:string;TIGER_CONNECTION?:string;TIGER_CLIENT_ID?:string;MARKET_KEY_ID?:string;MARKET_KEYS?:string;
 }
 const csp="default-src 'none'; script-src 'self'; worker-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
 const decoder=new TextDecoder('utf-8',{fatal:true});
@@ -107,20 +109,41 @@ function segmented(env:Env,ledger:IncrementalLedger) {
   return new SegmentedArchives(ledger,env.PRIVATE_FILES,backupKey(env),
     env.FILE_KEYS?fileStore(env,maxUnifiedFileBytes):undefined);
 }
-function market(env:Env) {
-  if(env.MOOMOO_CONNECTION!=='enabled'||!env.LEDGER||!env.MOOMOO_CLIENT_ID||!env.APP_ORIGIN?.startsWith('https://')) return null;
+function market(env:Env,broker:Broker,account=false) {
+  const clientId=broker==='tiger'?env.TIGER_CLIENT_ID:env.MOOMOO_CLIENT_ID;
+  const enabled=(broker==='tiger'?env.TIGER_CONNECTION:account?env.MOOMOO_ACCOUNT_CONNECTION:env.MOOMOO_CONNECTION)==='enabled';
+  if(!enabled||!env.LEDGER||!clientId||!env.APP_ORIGIN?.startsWith('https://')) return null;
   try {
     const encryption=new Encryption('market',env.MARKET_KEY_ID,env.MARKET_KEYS);
     encryption.assertSeparate(env.FILE_KEYS);
     encryption.assertSeparate(env.BACKUP_KEYS);
-    return new MarketVault(env.LEDGER,encryption);
+    return {vault:new MarketVault(env.LEDGER,encryption,fetch,broker,account?'account':'quotes'),clientId};
   } catch {throw new HttpError(503,'market_unavailable');}
 }
 
-async function incremental(request:Request,env:Env,path:string,testReset:boolean) {
+async function incremental(request:Request,env:Env,path:string,identity:{subject:string;issuedAt:number}) {
   if(!env.LEDGER) throw new HttpError(503,'storage_unavailable');
   const ledger=new IncrementalLedger(env.LEDGER);
   const query=new URL(request.url).searchParams;
+  if(request.method==='POST'&&['/accounts/delete','/transactions/change'].includes(path)) {
+    if(Date.now()-identity.issuedAt*1000>15*60*1000) throw new HttpError(403,'fresh_access_required');
+    requireType(request,'application/json');
+    const op=operation(request,path),body=await bounded(request,4096);
+    let input:unknown;
+    try {input=JSON.parse(decoder.decode(body));} catch {throw new HttpError(400,'invalid_json');}
+    const move={id:op.key,revision:op.base,hash:await sha256(body)};
+    if(path==='/accounts/delete') {
+      const args=z.strictObject({id:eventId}).safeParse(input);
+      if(!args.success) throw new HttpError(422,'invalid_account');
+      return json(await ledger.deleteAccount(move,args.data.id));
+    }
+    const args=z.discriminatedUnion('action',[
+      z.strictObject({action:z.literal('delete'),id:eventId}),
+      z.strictObject({action:z.literal('correct'),id:eventId,posted:day,amount:z.string().regex(/^[1-9]\d{0,28}$/),memo:z.string().max(400)})
+    ]).safeParse(input);
+    if(!args.success) throw new HttpError(422,'invalid_posting');
+    return json(await ledger.changeManualEntry(move,args.data.id,args.data.action==='correct'?args.data:{}));
+  }
   if(path==='/readiness'&&(request.method==='GET'||request.method==='POST')) {
     await ledger.assertReadable();
     return json(await privateStorageReadiness(env,request.method==='POST'));
@@ -148,21 +171,47 @@ async function incremental(request:Request,env:Env,path:string,testReset:boolean
       brokeragePerformance(evidence,first,last).filter(row=>row.broker+'/'+row.account===key));
     return json({holdings});
   }
-  if(path.startsWith('/markets/moomoo/')) {
-    const vault=market(env);
-    if(path==='/markets/moomoo/status'&&request.method==='GET') return json({available:!!vault,connected:vault?await vault.connected():false});
-    if(!vault) throw new HttpError(503,'market_disabled');
-    if(path==='/markets/moomoo/connect'&&request.method==='POST') return json(await vault.begin(env.MOOMOO_CLIENT_ID!,env.APP_ORIGIN!));
-    if(path==='/markets/moomoo/disconnect'&&request.method==='POST') {
+  if(path==='/markets/quotes'&&request.method==='GET') {
+    const symbols=[...new Set(query.getAll('symbol'))];
+    if(!symbols.length||symbols.length>12||symbols.some(symbol=>!/^(US|HK)\.[A-Z0-9.-]{1,20}$/.test(symbol))) {
+      throw new HttpError(400,'invalid_quote_symbols');
+    }
+    const quotes:Array<Awaited<ReturnType<MarketVault['quotes']>>[number]&{broker:Broker}>=[];
+    let connected=false;
+    for(const broker of ['tiger','moomoo'] as const) {
+      const marketConfig=market(env,broker);
+      const missing=symbols.filter(symbol=>!quotes.some(quote=>quote.symbol===symbol&&quote.freshness!=='stale'));
+      if(!missing.length) break;
+      if(!marketConfig||!await marketConfig.vault.connected()) continue;
+      connected=true;
+      const found=await marketConfig.vault.quotes(missing).catch(()=>[]);
+      for(const quote of found) {
+        const at=quotes.findIndex(current=>current.symbol===quote.symbol);
+        if(at<0) quotes.push({...quote,broker});
+        else if(quote.freshness!=='stale'||quote.time>quotes[at].time) quotes[at]={...quote,broker};
+      }
+    }
+    return json({quotes,connected});
+  }
+  const marketRoute=/^\/markets\/(tiger|moomoo|moomoo-account)\/(status|connect|disconnect|callback|quotes|snapshot)$/.exec(path);
+  if(marketRoute) {
+    const account=marketRoute[1]==='moomoo-account';
+    const broker=account?'moomoo':marketRoute[1] as Broker,action=marketRoute[2];
+    const configuration=market(env,broker,account);
+    if(action==='status'&&request.method==='GET') return json({available:!!configuration,connected:configuration?await configuration.vault.connected():false});
+    if(!configuration) throw new HttpError(503,'market_disabled');
+    const {vault,clientId}=configuration;
+    if(action==='connect'&&request.method==='POST') return json(await vault.begin(clientId,env.APP_ORIGIN!));
+    if(action==='disconnect'&&request.method==='POST') {
       await vault.disconnect();
       return json({connected:false});
     }
-    if(path==='/markets/moomoo/callback'&&request.method==='GET') {
-      if(new URL(request.url).origin!==env.APP_ORIGIN) throw new HttpError(403,'origin_denied');
+    if(action==='callback'&&request.method==='GET') {
       await vault.accept(query.get('state')??'',query.get('code')??'');
       return new Response(null,{status:303,headers:privateHeaders({Location:'/#markets'})});
     }
-    if(path==='/markets/moomoo/quotes'&&request.method==='GET') return json({quotes:await vault.quotes(query.getAll('symbol'))});
+    if(!account&&action==='quotes'&&request.method==='GET') return json({quotes:await vault.quotes(query.getAll('symbol'))});
+    if(account&&action==='snapshot'&&request.method==='GET') return json(await vault.accountSnapshot());
     throw new HttpError(404,'not_found');
   }
   if(path.startsWith('/evidence')||path==='/migrate') {
@@ -200,6 +249,8 @@ async function incremental(request:Request,env:Env,path:string,testReset:boolean
       }
       let body:unknown;
       try {body=JSON.parse(decoder.decode(raw));} catch {throw new HttpError(400,'invalid_json');}
+      if(path==='/evidence/action'&&body&&typeof body==='object'&&'action' in body&&body.action==='delete'&&
+         Date.now()-identity.issuedAt*1000>15*60*1000) throw new HttpError(403,'fresh_access_required');
       return json(path==='/evidence/stage'?await evidence.stage(move,body,fileStore(env,maxUnifiedFileBytes)):await evidence.action(move,body));
     }
     throw new HttpError(404,'not_found');
@@ -256,36 +307,73 @@ async function incremental(request:Request,env:Env,path:string,testReset:boolean
     try {input=JSON.parse(decoder.decode(body));} catch {throw new HttpError(400,'invalid_json');}
     return json(await ledger.commit({id:op.key,revision:op.base,hash:await sha256(body)},input));
   }
-  if(request.method==='GET'&&path==='/test-ledger/empty') {
-    if(!testReset) throw new HttpError(404,'not_found');
-    const currency=query.get('currency') as Currency;
-    const revision=number(query.get('revision'));
-    if(!currencies.includes(currency)||revision===undefined) throw new HttpError(400,'invalid_reset_check');
-    return json(await new TestLedger(env.LEDGER,ledger,backupKey(env),segmented(env,ledger)).confirmEmpty(revision,currency));
-  }
-  if(request.method==='POST'&&(path==='/restore/verify'||path==='/test-ledger/prepare'||path==='/test-ledger/reset')) {
-    if(path!=='/restore/verify'&&!testReset) throw new HttpError(404,'not_found');
-    const service=new TestLedger(env.LEDGER,ledger,backupKey(env),testReset&&env.PRIVATE_FILES?segmented(env,ledger):undefined);
-    if(path==='/restore/verify') {
+  if(path==='/restore/verify'||path.startsWith('/data/')) {
+    const method=request.method;
+    const recent=Date.now()-identity.issuedAt*1000<=15*60*1000;
+    const readJson=async()=>{
+      requireType(request,'application/json');
+      const raw=await bounded(request,4096);
+      try {return JSON.parse(decoder.decode(raw)) as unknown;} catch {throw new HttpError(400,'invalid_json');}
+    };
+    if(path==='/data/identity'&&method==='GET') return json({recent});
+    if(path==='/data/current-backup'&&method==='GET') {
+      const head=await ledger.assertReadable(),id=await ledger.currentBackup(head.revision);
+      const archive=id?await segmented(env,ledger).status(id).catch(()=>null):null;
+      return json({id:archive?.complete&&archive.revision===head.revision?id:null});
+    }
+    if(method!=='GET'&&['/data/prepare','/data/reset','/data/restore'].includes(path)&&!recent) throw new HttpError(403,'fresh_access_required');
+    if(path==='/data/backups'||path==='/data/preferences'||path.startsWith('/data/backups/')) {
+      const settings=new BackupPreferences(env.LEDGER,segmented(env,ledger));
+      if(method==='GET'&&path==='/data/backups') {
+        const cursor=query.get('cursor')??undefined;
+        if(cursor&&cursor.length>1024) throw new HttpError(400,'invalid_cursor');
+        return json(await settings.history(cursor));
+      }
+      if(path==='/data/preferences') {
+        if(method==='GET') return json(await settings.preference(env.SCHEDULED_BACKUPS==='segmented'));
+        if(method==='PUT') {
+          const args=z.strictObject({automatic:z.boolean()}).safeParse(await readJson());
+          if(!args.success) throw new HttpError(422,'invalid_settings');
+          return json(await settings.setAutomatic(args.data.automatic));
+        }
+      }
+      if(method==='PUT'&&path.startsWith('/data/backups/')) {
+        const id=archiveId.safeParse(path.slice('/data/backups/'.length));
+        const args=z.strictObject({hidden:z.boolean()}).safeParse(await readJson());
+        if(!id.success||!args.success) throw new HttpError(422,'invalid_settings');
+        return json(await settings.hide(id.data,args.data.hidden));
+      }
+      throw new HttpError(404,'not_found');
+    }
+    const store=new LedgerManagement(env.LEDGER,ledger,backupKey(env),env.PRIVATE_FILES?segmented(env,ledger):undefined,
+      env.PRIVATE_FILES&&env.FILE_KEYS?fileStore(env,maxUnifiedFileBytes):undefined,identity.subject);
+    if(method==='GET'&&path==='/data/empty') {
+      const currency=query.get('currency') as Currency;
+      const revision=number(query.get('revision'));
+      if(!currencies.includes(currency)||revision===undefined) throw new HttpError(400,'invalid_reset_check');
+      return json(await store.confirmEmpty(revision,currency));
+    }
+    if(method==='POST'&&(path==='/restore/verify'||path==='/data/restore')) {
       requireType(request,'application/zip');
       const payload=await bounded(request,verificationZipLimit+1024*1024).catch(error=>{
         if(error instanceof HttpError&&error.status===413) throw new HttpError(413,'verification_limit');
         throw error;
       });
-      return json(await service.verify(payload));
+      if(path==='/restore/verify') return json(await store.verify(payload));
+      if(request.headers.get('X-Aurum-Confirm')!=='restore-ledger') throw new HttpError(422,'data_confirmation_required');
+      return json(await store.apply('restore',request.headers.get('X-Aurum-Permit')??'',payload));
     }
-    requireType(request,'application/json');
-    const raw=await bounded(request,4096);
-    let input:unknown;
-    try {input=JSON.parse(decoder.decode(raw));} catch {throw new HttpError(400,'invalid_json');}
-    if(path==='/test-ledger/prepare') {
-      const command=prepareResetBody.safeParse(input);
-      if(!command.success) throw new HttpError(422,'invalid_reset_proof');
-      return json(await service.prepare(command.data.proof));
+    if(method==='POST'&&path==='/data/prepare') {
+      const command=prepareDataBody.safeParse(await readJson());
+      if(!command.success) throw new HttpError(422,'invalid_data_proof');
+      return json(await store.prepare(command.data));
     }
-    const command=confirmResetBody.safeParse(input);
-    if(!command.success) throw new HttpError(422,'reset_confirmation_required');
-    return json(await service.reset(command.data.permit));
+    if(method==='POST'&&path==='/data/reset') {
+      const command=confirmDataBody.safeParse(await readJson());
+      if(!command.success) throw new HttpError(422,'data_confirmation_required');
+      return json(await store.apply('reset',command.data.permit));
+    }
+    throw new HttpError(404,'not_found');
   }
   if(request.method==='POST'&&path==='/archives') {
     const id=request.headers.get('Idempotency-Key')??crypto.randomUUID();
@@ -319,14 +407,14 @@ async function incremental(request:Request,env:Env,path:string,testReset:boolean
   throw new HttpError(404,'not_found');
 }
 
-export function createWorker(localKeys?:JWTVerifyGetKey,resetOrigin='https://aurum-staging.cruisecao33.workers.dev') {
+export function createWorker(localKeys?:JWTVerifyGetKey) {
   return {
     async fetch(request:Request,env:Env):Promise<Response> {
       const path=new URL(request.url).pathname;
       try {
         if(!env.APP_ORIGIN) throw new HttpError(503,'origin_unavailable');
         if(new URL(request.url).origin!==env.APP_ORIGIN) throw new HttpError(403,'origin_denied');
-        await authenticate(request,env,localKeys);
+        const identity=await authenticate(request,env,localKeys);
         if(path!=='/api'&&!path.startsWith('/api/')) {
           if(request.method!=='GET'&&request.method!=='HEAD') throw new HttpError(405,'method_not_allowed');
           const raw=await env.ASSETS.fetch(request as never);
@@ -340,13 +428,13 @@ export function createWorker(localKeys?:JWTVerifyGetKey,resetOrigin='https://aur
         if (!read) requireMutation(request,env);
         if(path==='/api/v2/readiness') await repo.throttle('readiness',6);
         else if(path==='/api/v2/restore/verify') await repo.throttle('verify-backup',6);
-        else if(path.startsWith('/api/v2/test-ledger/')) await repo.throttle('test-ledger',10);
+        else if(path.startsWith('/api/v2/data/')) await repo.throttle(read?'data-read':'data-write',read?30:20);
         else if(read&&path.startsWith('/api/v2/archives/')) await repo.throttle('backup-read',90);
         else if(!read&&(path==='/api/v2/archives'||path.startsWith('/api/v2/archives/'))) await repo.throttle('backup-write',30);
         else if(!read&&path.startsWith('/api/v2/restore/')) await repo.throttle('restore-write',30);
         else await repo.throttle(path==='/api/v1/backup'?'backup':read?'read':'write',path==='/api/v1/backup'?4:read?90:30);
-        if(path==='/api/v2/markets/moomoo/quotes') await repo.throttle('quotes',12);
-        if(path.startsWith('/api/v2/')) return await incremental(request,env,path.slice(7),env.APP_ORIGIN===resetOrigin);
+        if(path.startsWith('/api/v2/markets/')&&(path.endsWith('/quotes')||path.endsWith('/snapshot'))) await repo.throttle('quotes',12);
+        if(path.startsWith('/api/v2/')) return await incremental(request,env,path.slice(7),identity);
         if(env.LEDGER) {
           const head=await new IncrementalLedger(env.LEDGER).head();
           if(head.mode!=='empty'||head.revision>0) throw new HttpError(409,'use_incremental_api');
@@ -408,8 +496,9 @@ export function createWorker(localKeys?:JWTVerifyGetKey,resetOrigin='https://aur
       if(!env.PRIVATE_FILES)return;
       const bucket=env.PRIVATE_FILES;
       const day=new Date().toISOString().slice(0,10);
-      if(env.SCHEDULED_BACKUPS==='segmented'&&env.LEDGER) {
-        context.waitUntil(segmented(env,new IncrementalLedger(env.LEDGER)).tick(day));
+      if(env.LEDGER&&env.SCHEDULED_BACKUPS!=='enabled'&&env.BACKUP_KEYS) {
+        const ledger=new IncrementalLedger(env.LEDGER);
+        context.waitUntil(new BackupPreferences(env.LEDGER,segmented(env,ledger)).scheduled(day,env.SCHEDULED_BACKUPS==='segmented'));
         return;
       }
       if(env.SCHEDULED_BACKUPS!=='enabled')return;

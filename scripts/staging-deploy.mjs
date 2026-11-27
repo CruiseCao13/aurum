@@ -11,6 +11,7 @@ const target={
   assets:{directory:'./dist',binding:'ASSETS',run_worker_first:true},
   d1_databases:[{binding:'LEDGER',database_name:'aurum-staging',database_id:'b214e574-00b5-4d9c-8be8-2c6eb17f75e7',migrations_dir:'migrations'}],
   r2_buckets:[{binding:'PRIVATE_FILES',bucket_name:'aurum-staging-files'}],
+  triggers:{crons:['*/15 * * * *']},
   observability:{enabled:false}
 };
 if(!local&&(process.env.WORKERS_CI!=='1'||

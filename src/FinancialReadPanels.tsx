@@ -1,20 +1,24 @@
 import {useState,type FormEvent} from 'react';
-import {currencies,singaporeDate,type Currency} from './core.ts';
+import {asDecimal,currencies,parseAmount,singaporeDate,type Currency} from './core.ts';
 import type {BrokerPerformance} from './finance/broker.ts';
 import type {FinancialReport} from './finance/report.ts';
 import {momentInstant,type JournalAccount,type JournalEvent,type Moment} from './finance/journal.ts';
-import {requestV2} from './incremental-client.ts';
+import {describeLedgerError,requestV2,LedgerHttpError,unifiedWrite} from './incremental-client.ts';
+import {WorkspaceSheet} from './WorkspaceForms.tsx';
 
 type Format=(units:bigint,currency:Currency)=>string;
 type LinkedOriginal={document:string;locator:string;name:string;available:boolean;source?:{
   reference:string;counterparty?:string;activity:Moment;booking?:Moment;settled?:Moment
 }};
 type Trades={through:number;cursor:string|null;events:Array<{seq:number;event:JournalEvent}>};
-export function TransactionPanel({chart,zh,format}:{chart:JournalAccount[];zh:boolean;format:Format}) {
+export function TransactionPanel({chart,zh,format,revision,refresh}:{chart:JournalAccount[];zh:boolean;format:Format;revision:number;refresh:()=>Promise<void>}) {
   const [page,setPage]=useState<Trades|null>(null);
   const [query,setQuery]=useState('');
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState(false);
+  const [change,setChange]=useState<{event:JournalEvent;mode:'correct'|'delete'}>();
+  const [changeError,setChangeError]=useState('');
+  const [signIn,setSignIn]=useState(false);
   const [proof,setProof]=useState<Record<string,LinkedOriginal[]>>({});
   const tr=(en:string,han:string)=>zh?han:en;
   async function read(filters:string,next?:Trades) {
@@ -39,6 +43,29 @@ export function TransactionPanel({chart,zh,format}:{chart:JournalAccount[];zh:bo
       const data=await requestV2<LinkedOriginal[]>('evidence/links?'+new URLSearchParams({event:id}));
       setProof(old=>({...old,[id]:data}));
     } catch {setError(true);}
+  }
+  async function submitChange(form:FormEvent<HTMLFormElement>) {
+    form.preventDefault();
+    if(!change||busy) return;
+    const fields=new FormData(form.currentTarget);
+    let body:unknown={action:'delete',id:change.event.id};
+    if(change.mode==='correct') {
+      try {
+        const amount=parseAmount(String(fields.get('amount')));
+        if(amount<=0n) throw new Error();
+        body={action:'correct',id:change.event.id,amount:String(amount),posted:fields.get('date'),memo:fields.get('memo')};
+      } catch {setChangeError(tr('Check the amount.','请核对金额。'));return;}
+    }
+    setBusy(true);setChangeError('');setSignIn(false);
+    try {await unifiedWrite('transactions/change',revision,body);}
+    catch(error) {
+      setSignIn(error instanceof LedgerHttpError&&error.code==='fresh_access_required');
+      setChangeError(describeLedgerError(error,zh));setBusy(false);return;
+    }
+    setChange(undefined);
+    try {await refresh();await read(query);}
+    catch {setError(true);}
+    finally {setBusy(false);}
   }
   const labels:Record<string,string>={transfer:tr('Transfer','转账'),income:tr('Income','收入'),expense:tr('Expense','支出'),
     loan:tr('Loan','借贷'),trade:tr('Investment','投资'),send:tr('Funds in transit','在途资金'),receive:tr('Transfer received','转账到账'),
@@ -69,6 +96,11 @@ export function TransactionPanel({chart,zh,format}:{chart:JournalAccount[];zh:bo
             const account=chart.find(row=>row.id===line.account);
             return account&&['asset','liability','transit'].includes(account.role)?<p key={line.account}>{account.label??line.account} · {format(BigInt(line.units),account.currency)}</p>:null;
           })}
+          {event.posted&&['income','expense','transfer'].includes(event.kind)&&event.sourceKeys.length===1&&
+            event.sourceKeys[0].startsWith('manual/')&&<div className="data-actions">
+            <button className="secondary compact" onClick={()=>{setChangeError('');setSignIn(false);setChange({event,mode:'correct'});}}>{tr('Correct entry','纠正交易')}</button>
+            <button className="secondary compact" onClick={()=>{setChangeError('');setSignIn(false);setChange({event,mode:'delete'});}}>{tr('Delete entry','删除交易')}</button>
+          </div>}
           <button className="secondary compact" onClick={()=>void showProof(event.id)}>{tr('View evidence','查看凭证')}</button>
           {proof[event.id]?.map(link=><div key={link.document+link.locator}>
             {link.available?<a className="secondary compact" href={'/api/v2/evidence/originals/'+link.document} download={link.name}>{link.name} · {link.locator}</a>:
@@ -82,6 +114,21 @@ export function TransactionPanel({chart,zh,format}:{chart:JournalAccount[];zh:bo
     })}
     {page&&page.events.length===0&&<p className="section-title muted">{tr('No transactions found.','暂无交易。')}</p>}
     {page?.cursor&&<div className="form"><button className="secondary" disabled={busy} onClick={()=>void read(query,page)}>{tr('Load more','加载更多')}</button></div>}
+    {change&&<WorkspaceSheet tr={tr} close={()=>{if(!busy)setChange(undefined);}}
+      title={change.mode==='delete'?tr('Delete this entry?','确认删除交易？'):tr('Correct this entry','纠正交易')}>
+      <form className="form" onSubmit={event=>void submitChange(event)}>
+        <p>{tr('Aurum records a reversal and keeps the original in the audit history.','Aurum 会记录冲销，并在审计历史中保留原交易。')}</p>
+        {change.mode==='correct'&&<>
+          <label>{tr('Amount','金额')}<input name="amount" inputMode="decimal" required
+            defaultValue={asDecimal(BigInt(change.event.postings[0].units)).replace(/^-/,'')}/></label>
+          <label>{tr('Date','日期')}<input name="date" type="date" required defaultValue={change.event.posted??''} max={singaporeDate()}/></label>
+          <label>{tr('Note','备注')}<input name="memo" defaultValue={change.event.memo??''} maxLength={400}/></label>
+        </>}
+        {changeError&&<p role="alert" className="message error">{changeError}</p>}
+        {signIn&&<a className="secondary" href="/cdn-cgi/access/logout">{tr('Sign in again','重新登录')}</a>}
+        <button className="primary" disabled={busy}>{change.mode==='delete'?tr('Confirm delete','确认删除'):tr('Confirm correction','确认纠正')}</button>
+      </form>
+    </WorkspaceSheet>}
   </section>;
 }
 

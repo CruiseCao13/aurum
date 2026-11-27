@@ -74,6 +74,7 @@ async function verifiedOriginal(original:NonNullable<z.infer<typeof segment>['or
 }
 
 async function restorePreview(crypt:Encryption,id:string,parts:Uint8Array[]) {
+  const originals:Array<{expected:FileRecord;bytes:Uint8Array<ArrayBuffer>}>=[];
   let book:Book=emptyBook();
   const raw=utf8.decode(parts[0]);
   const snapshot=await openHeader(crypt,id,raw);
@@ -81,7 +82,6 @@ async function restorePreview(crypt:Encryption,id:string,parts:Uint8Array[]) {
   if(snapshot.through>2048) throw new HttpError(413,'verification_limit');
   if(parts.length!==last+1) throw new HttpError(422,'invalid_zip');
   let previous=await sha256(ascii.encode(raw));
-  const headerHash=previous;
   for(let part=1;part<=last;part++) {
     const raw=utf8.decode(parts[part]);
     const item=await open(crypt,segment,id,part,raw);
@@ -98,13 +98,13 @@ async function restorePreview(crypt:Encryption,id:string,parts:Uint8Array[]) {
         account.ownership?.purpose==='receivable'&&(balances.get(account.id)??0n)<0n)) throw new HttpError(422,'invalid_segment');
       book=next;
     }
-    if(item.original) await verifiedOriginal(item.original,snapshot.originals?.[part-endEvents-1]);
+    if(item.original) originals.push(await verifiedOriginal(item.original,snapshot.originals?.[part-endEvents-1]));
     if(part<last) previous=await sha256(ascii.encode(raw));
   }
   append(book,[],[]); // Recompute and validate the final transit balance, as the persistent restorer does.
   if(snapshot.evidence) validateEvidence(snapshot.evidence,book);
   await packMetadata(metadata(snapshot));
-  return {headerHash,revision:snapshot.revision,through:snapshot.through,
+  return {book,snapshot,originals,createdAt:snapshot.createdAt,revision:snapshot.revision,through:snapshot.through,
     counts:{accounts:book.accounts.filter(account=>!account.componentOf&&['asset','liability'].includes(account.role)).length,
       events:book.events.length,evidence:snapshot.evidence?.documents.length??0,originals:snapshot.originals?.length??0}};
 }
@@ -155,13 +155,14 @@ export class SegmentedArchives {
   async status(id:string) {
     const state=await open(this.crypt,header,id,0,await this.text(id,0));
     const last=counts(state).last;
-    return {id,parts:last+1,through:state.through,revision:state.revision,complete:Boolean(await this.bucket.head(keyFor(id,last)))};
+    return {id,createdAt:state.createdAt,parts:last+1,through:state.through,revision:state.revision,complete:Boolean(await this.bucket.head(keyFor(id,last)))};
   }
   async writePart(id:string,part:number) {
     const snapshot=await open(this.crypt,header,id,0,await this.text(id,0));
     const {chart,endEvents,last}=counts(snapshot);
     if(!Number.isSafeInteger(part)||part<1||part>last) throw new HttpError(400,'invalid_segment_index');
     if(!await this.bucket.head(keyFor(id,part))) {
+      if(snapshot.revision!==undefined) await this.database.assertSnapshot(snapshot.revision);
       const previous=await sha256(ascii.encode(await this.text(id,part-1)));
       const after=Math.max(0,(part-1-chart)*pageLimit);
       const command=part<=chart ? {accounts:snapshot.accounts.slice((part-1)*pageLimit,part*pageLimit),events:[]}
@@ -173,13 +174,20 @@ export class SegmentedArchives {
         original={record,bytes:base64(await this.originals.read(record))};
       }
       if(command && part>chart && command.events.length!==Math.min(pageLimit,snapshot.through-after)) throw new HttpError(409,'backup_source_changed');
+      if(snapshot.revision!==undefined) await this.database.assertSnapshot(snapshot.revision);
       await this.save(id,part,{part,previous,after:Math.min(after,snapshot.through),command,original});
     }
+    if(part===last&&snapshot.revision!==undefined) await this.database.rememberBackup(id,snapshot.revision,snapshot.createdAt);
     return {part,complete:part===last};
   }
-  async headerMatches(id:string,digest:string) {
-    try {return await sha256(ascii.encode(await this.text(id,0)))===digest;}
-    catch(error) {if(error instanceof HttpError&&error.status===404) return false;throw error;}
+  async history(cursor?:string) {
+    const list=await this.bucket.list({prefix:'segmented/',delimiter:'/',limit:12,cursor});
+    const entries=await Promise.all(list.delimitedPrefixes.flatMap(prefix=>{
+      const id=prefix.slice('segmented/'.length,-1);
+      return archiveId.safeParse(id).success?[this.status(id).catch(()=>null)]:[];
+    }));
+    return {entries:entries.flatMap(item=>item?[item]:[]).sort((a,b)=>b.createdAt.localeCompare(a.createdAt)),
+      cursor:list.truncated?list.cursor:null};
   }
   restoreHeader(id:string,raw:string,revision=0) {return new SegmentedRestorer(this.database,this.crypt,this.originals).restoreHeader(id,raw,revision);}
   restorePart(id:string,part:number,raw:string,revision:number) {return new SegmentedRestorer(this.database,this.crypt,this.originals).restorePart(id,part,raw,revision);}

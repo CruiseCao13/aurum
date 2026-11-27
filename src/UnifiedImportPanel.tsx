@@ -4,6 +4,7 @@ import {momentInstant,type JournalAccount} from './finance/journal.ts';
 import type {Currency} from './core.ts';
 import {EvidenceReadError,prepareEvidenceFile,rowLocator,type BankRow,type Evidence,type EvidenceDocument} from './finance/evidence.ts';
 import type {Exception} from './finance/reconciliation.ts';
+import {WorkspaceSheet} from './WorkspaceForms.tsx';
 import {describeLedgerError,LedgerHttpError,requestV2,unifiedWrite} from './incremental-client.ts';
 
 type Draft={bytes:ArrayBuffer;doc:EvidenceDocument;mime:string;id:string};
@@ -25,6 +26,9 @@ export function UnifiedImportPanel({revision,refresh,zh,format,chart,newAccount,
   const [failed,setFailed]=useState('');
   const [message,setMessage]=useState('');
   const [busy,setBusy]=useState(false);
+  const [removed,setRemoved]=useState(false);
+  const [deleting,setDeleting]=useState<string>();
+  const [signIn,setSignIn]=useState(false);
   const [visible,setVisible]=useState(20);
   const [review,setReview]=useState<string[]>([]);
   const [storageFault,setStorageFault]=useState(false);
@@ -71,11 +75,12 @@ export function UnifiedImportPanel({revision,refresh,zh,format,chart,newAccount,
   }
   async function perform(effect:()=>Promise<void>) {
     if(active.current) return;
-    active.current=true;setBusy(true);setMessage('');setFailed('');setStorageFault(false);
+    active.current=true;setBusy(true);setMessage('');setFailed('');setStorageFault(false);setSignIn(false);
     try {await effect();}
     catch(error) {
       setMessage('');
       setStorageFault(error instanceof LedgerHttpError&&['storage_unavailable','encryption_unavailable','r2_get_failed','r2_put_failed'].includes(error.code??''));
+      setSignIn(error instanceof LedgerHttpError&&error.code==='fresh_access_required');
       setFailed(describeLedgerError(error,zh));
     }
     finally {active.current=false;setBusy(false);}
@@ -171,6 +176,7 @@ export function UnifiedImportPanel({revision,refresh,zh,format,chart,newAccount,
     void perform(async()=>{
       setMessage(tr('Confirming in the ledger…','正在确认入账…'));
       await unifiedWrite('evidence/action',revision,body);
+      setDeleting(undefined);
       setMessage(tr('Entry saved. Refreshing balances…','已入账，正在更新余额…'));
       try {await synchronize();}
       catch {setFailed(tr('The entry is saved. Reload to see the latest balances.','已入账，请刷新查看最新余额。'));}
@@ -206,7 +212,10 @@ export function UnifiedImportPanel({revision,refresh,zh,format,chart,newAccount,
       <button className="primary" onClick={saveDrafts} disabled={busy||drafts.some(draft=>single(draft.doc)&&!selection(draft))}>{tr('Save for confirmation','保存待确认账单')}</button>
     </div>}
     {!!context?.evidence.batches.length&&<h3 className="section-title">{tr('Statement history','账单记录')}</h3>}
-    {context?.evidence.batches.slice(-visible).reverse().map(batch=>{
+    {context?.evidence.batches.some(batch=>batch.status==='reversed')&&<div className="form">
+      <label className="reset-agreement"><input type="checkbox" checked={removed} onChange={event=>setRemoved(event.target.checked)}/>
+        {tr('Show withdrawn statements','显示已撤回账单')}</label></div>}
+    {context?.evidence.batches.filter(batch=>removed||batch.status!=='reversed').slice(-visible).reverse().map(batch=>{
       const documents=context.evidence.documents.filter(doc=>batch.documents.includes(doc.id));
       const originalsOnly=documents.length>0&&documents.every(doc=>doc.status==='unsupported');
       return <details className="unified-evidence-row" key={batch.id} open={review.includes(batch.id)&&batch.status==='pending' || undefined}>
@@ -235,6 +244,8 @@ export function UnifiedImportPanel({revision,refresh,zh,format,chart,newAccount,
               {(doc.rows?.length??0)>10&&<p className="muted">{tr('First 10 rows shown.','此处预览前 10 笔。')}</p>}
             </div>;
           })}
+          {batch.status!=='reversed'&&<button className="secondary compact" disabled={busy}
+            onClick={()=>{setFailed('');setSignIn(false);setDeleting(batch.id);}}>{tr('Delete statement','删除账单')}</button>}
           {batch.status==='pending'&&(originalsOnly||documents.some(doc=>doc.status==='parsed'))&&<button className="primary" disabled={busy}
             onClick={()=>action({action:'confirm',id:batch.id})}>{originalsOnly?tr('Keep original','保留原件'):tr('Confirm statement','确认入账')}</button>}
         </div>
@@ -268,5 +279,14 @@ export function UnifiedImportPanel({revision,refresh,zh,format,chart,newAccount,
         </details>}
       </div>)}
     </div>:null}
+    {deleting&&<WorkspaceSheet tr={tr} close={()=>{if(!busy)setDeleting(undefined);}} title={tr('Delete this statement?','确认删除账单？')}>
+      <div className="form"><p>{tr('Aurum reverses exclusive entries and preserves the original for audit. Linked records may need review first.',
+        'Aurum 会冲销仅属于此账单的分录，并保留原件供审计。部分关联记录需要先处理。')}</p>
+        {failed&&<p className="message error" role="alert">{failed}</p>}
+        {signIn&&<a className="secondary" href="/cdn-cgi/access/logout">{tr('Sign in again','重新登录')}</a>}
+        <button className="primary reset-confirm" disabled={busy} onClick={()=>action({action:'delete',id:deleting})}>
+          {tr('Confirm delete statement','确认删除账单')}</button>
+      </div>
+    </WorkspaceSheet>}
   </section>;
 }

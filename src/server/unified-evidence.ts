@@ -25,7 +25,7 @@ export const legacySchema=stateSchema.omit({journal:true,evidence:true});
 export const stageSchema=z.strictObject({document:documentSchema,batch:z.string().min(1).max(100),
   mime,account:z.string().min(1).max(100).optional(),bytes:z.string().max(Math.ceil(maxUnifiedFileBytes/3)*4)});
 const actionSchema=z.discriminatedUnion('action',[
-  z.strictObject({action:z.enum(['confirm','reverse','anchor','undo']),id}),
+  z.strictObject({action:z.enum(['confirm','reverse','anchor','undo','delete']),id}),
   z.strictObject({action:z.literal('resolve'),id,choice:z.enum(['expense','income','transfer','loan','defer']),counter:id.optional()})
 ]);
 const maxMetadata=1_500_000;
@@ -162,6 +162,14 @@ export class UnifiedEvidence {
     const evidence=await this.evidence();
     const at=new Date().toISOString(),item=input.data;
     const book=await this.ledger.matchingBook(evidence,item.action==='anchor'?evidence.documents.find(doc=>doc.id===item.id):undefined);
+    const batch=item.action==='delete'?evidence.batches.find(entry=>entry.id===item.id):undefined;
+    if(item.action==='delete') {
+      if(!batch||batch.status==='reversed') throw new HttpError(409,'statement_already_deleted');
+      const liveDocuments=new Set(evidence.batches.filter(entry=>entry.id!==batch.id&&entry.status==='confirmed').flatMap(entry=>entry.documents));
+      if(evidence.links.some(link=>batch.events.includes(link.event)&&liveDocuments.has(link.document))) {
+        throw new HttpError(409,'statement_has_shared_entries');
+      }
+    }
     let result:{book:Book;evidence:Evidence};
     try {
       if(item.action==='resolve'&&item.choice==='loan') {
@@ -174,9 +182,16 @@ export class UnifiedEvidence {
       if(item.action==='resolve') result=decide(book,evidence,item.id,item.choice,'review/'+crypto.randomUUID(),at,item.counter,false);
       else if(item.action==='confirm') result=confirmBatch(book,evidence,item.id,at,false);
       else if(item.action==='anchor') result=acceptAnchor(book,evidence,item.id,at);
-      else if(item.action==='reverse') result=undoBatch(book,evidence,item.id,at,false);
+      else if(item.action==='delete'&&batch?.status==='pending') result={book,evidence:{...evidence,
+        batches:evidence.batches.map(entry=>entry.id===item.id?{...entry,status:'reversed',reversedAt:at}:entry)}};
+      else if(item.action==='reverse'||item.action==='delete') result=undoBatch(book,evidence,item.id,at,false);
       else result=undoDecision(book,evidence,item.id,'undo-review/'+crypto.randomUUID(),at,false);
-    } catch {throw new HttpError(422,'invalid_evidence_action');}
+    } catch(error) {
+      if(item.action==='delete'&&error instanceof Error&&error.message==='undoClassificationFirst') {
+        throw new HttpError(409,'statement_has_classification');
+      }
+      throw new HttpError(422,'invalid_evidence_action');
+    }
     return this.ledger.commit(move,{},undefined,{
       writes:[await this.metadataWrite(result.evidence)],
       legacy:{accounts:result.book.accounts.slice(book.accounts.length),events:result.book.events.slice(book.events.length)}

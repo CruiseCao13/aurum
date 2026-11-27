@@ -17,6 +17,8 @@ import {exchange,movement,valueOn} from '../src/finance/operations.ts';
 import {SegmentedArchives} from '../src/server/segments.ts';
 import {IncrementalLedger} from '../src/server/incremental.ts';
 import {Encryption} from '../src/server/crypto.ts';
+import {BackupPreferences} from '../src/server/backup-preferences.ts';
+import {Files,maxUnifiedFileBytes} from '../src/server/archive.ts';
 import {packMetadata} from '../src/server/evidence-metadata.ts';
 import {unzipSync,zipSync} from 'fflate';
 
@@ -118,7 +120,7 @@ test('D1 Worker authentication, migration, guarded batches, replay, recovery and
       const productKeys=join(temporary,'product-keys.json');
       writeFileSync(productKeys,JSON.stringify({b1:backupKey}),{mode:0o600});
       migrate('unified-browser');
-      const live=boot('unified-browser',fileKey,'f1',true,false,{SYNTHETIC_TEST_RESET:true});
+      const live=boot('unified-browser',fileKey,'f1',true);
       await live.ready;
       assert.equal((await get7(live,'overview?month=2026-11')).status,200);
       const ready=await ok(await write7(live,'readiness',0,{}));
@@ -416,51 +418,68 @@ test('D1 Worker authentication, migration, guarded batches, replay, recovery and
         assert.deepEqual(uncaught,[]);
         const beforeReset=await ok(await get7(live,'overview?month=2026-11'));
         const intactZip=readFileSync(downloaded);
-        const attacked={...bundle};
-        const tail=entries.at(-1)[0];
-        const envelope=JSON.parse(Buffer.from(attacked[tail]).toString());
+        const corrupted={...bundle};
+        const last=entries.at(-1)[0];
+        const envelope=JSON.parse(Buffer.from(corrupted[last]).toString());
         envelope.ciphertext=(envelope.ciphertext[0]==='A'?'B':'A')+envelope.ciphertext.slice(1);
-        attacked[tail]=Buffer.from(JSON.stringify(envelope));
-        const corrupt=zipSync(attacked,{level:0});
-        const missingOriginal=zipSync(Object.fromEntries(entries.filter(([,bytes],index)=>bytes.length&&index!==entries.length-2)),{level:0});
-        for(const broken of [corrupt,missingOriginal]) {
-          const response=await write7(live,'restore/verify',0,broken,'POST','application/zip');
-          assert.deepEqual(await ok(response,422),{error:'invalid_verification_backup'});
+        corrupted[last]=Buffer.from(JSON.stringify(envelope));
+        const corrupt=zipSync(corrupted,{level:0});
+        for(const broken of [corrupt,zipSync(Object.fromEntries(entries.filter((_,index)=>index!==entries.length-2)),{level:0})]) {
+          assert.deepEqual(await ok(await write7(live,'restore/verify',0,broken,'POST','application/zip'),422),
+            {error:'invalid_verification_backup'});
         }
-        assert.equal((await r7(live,'test-ledger/reset',{method:'POST'})).status,401);
-        await page.getByLabel('Select an encrypted ZIP to verify').setInputFiles(downloaded);
+        assert.equal((await r7(live,'data/reset',{method:'POST'})).status,401);
+        const staleIdentity=await token(firstKeys.privateKey,{iat:Math.floor(Date.now()/1000)-3600});
+        assert.deepEqual(await ok(await r7(live,'data/identity',{headers:headers(staleIdentity)})),{recent:false});
+        const zipField=page.getByLabel('Select an encrypted ZIP to verify');
+        const [zipChooser]=await Promise.all([page.waitForEvent('filechooser'),zipField.tap()]);
+        await zipChooser.setFiles(downloaded);
         await button('Verify recovery').click();
         await page.getByText('Independent recovery check passed.',{exact:true}).waitFor();
-        await page.getByText('2 accounts · 8 entries · 5 evidence records · 5 originals',{exact:true}).waitFor();
+        await page.getByText(/2 accounts · 8 entries · 5 evidence records · 5 originals/).waitFor();
         assert.deepEqual(await ok(await get7(live,'overview?month=2026-11')),beforeReset);
-        const clonedProof=await ok(await write7(live,'restore/verify',0,intactZip,'POST','application/zip'));
-        assert.ok(clonedProof.proof);
-        assert.equal((await write7(live,'test-ledger/reset',0,{permit:clonedProof.proof,confirmation:'erase-test-ledger'})).status,422);
-        assert.equal((await write7(live,'test-ledger/reset',0,{permit:clonedProof.proof})).status,422);
-        const verificationKey=new Encryption('backup','b1',JSON.stringify({b1:backupKey}));
-        const stale=await verificationKey.seal(new TextEncoder().encode(JSON.stringify({id:archiveId,through:8,
-          revision:beforeReset.revision-1,headerHash:'0'.repeat(64),expires:Date.now()+60000,nonce:randomUUID()})),'test-ledger/authorize');
-        assert.deepEqual(await ok(await write7(live,'test-ledger/reset',0,{permit:stale,confirmation:'erase-test-ledger'}),409),
-          {error:'reset_revision_changed'});
-        await button('Review test ledger reset').click();
-        await dialog().getByRole('heading',{name:'Clear test ledger?'}).waitFor();
-        assert.equal(await button('Confirm clear test ledger',dialog()).isDisabled(),true);
+
+        await page.getByRole('checkbox',{name:'Back up changes automatically'}).check();
+        assert.deepEqual(await ok(await get7(live,'data/preferences')),{automatic:true});
+        const scheduledDb=await live.getD1Database('LEDGER'),scheduledBucket=await live.getR2Bucket('PRIVATE_FILES');
+        const fileEncryption=new Encryption('file','f1',JSON.stringify({f1:fileKey}));
+        const encryptedBackups=new SegmentedArchives(new IncrementalLedger(scheduledDb),scheduledBucket,
+          new Encryption('backup','b1',JSON.stringify({b1:backupKey})),new Files(scheduledBucket,fileEncryption,maxUnifiedFileBytes));
+        const scheduler=new BackupPreferences(scheduledDb,encryptedBackups);
+        await scheduler.scheduled('2026-11-28',false);
+        await scheduler.scheduled('2026-11-29',false);
+        assert.ok(await scheduledBucket.head('segmented/daily-2026-11-28/2.ae1'));
+        assert.equal(await scheduledBucket.head('segmented/daily-2026-11-29/0.ae1'),null);
+        await page.getByRole('checkbox',{name:'Back up changes automatically'}).uncheck();
+        assert.deepEqual(await ok(await get7(live,'data/preferences')),{automatic:false});
+        await button('Show backup history').click();
+        await page.getByRole('button',{name:'Preview backup',exact:true}).first().waitFor();
+
+        const recoveryRequired=await ok(await write7(live,'data/prepare',0,{action:'reset',recovery:randomUUID()}),404);
+        assert.equal(recoveryRequired.error,'segment_missing');
+        assert.equal((await write7(live,'data/reset',0,{permit:'no-confirmation'})).status,422);
+        const proof=await ok(await write7(live,'restore/verify',0,intactZip,'POST','application/zip'));
+        assert.equal((await write7(live,'data/reset',0,{permit:proof.proof,confirmation:'reset-ledger'})).status,422);
+
+        await button('Review ledger reset').click();
+        await dialog().getByRole('heading',{name:'Reset ledger?'}).waitFor();
+        assert.equal(await button('Confirm ledger reset',dialog()).isDisabled(),true);
         await page.screenshot({path:join(output,'12-clear-confirmation.png')});
         await button('Close',dialog()).click();
         assert.deepEqual(await ok(await get7(live,'overview?month=2026-11')),beforeReset);
 
         const localDb=await live.getD1Database('LEDGER');
         await localDb.prepare("CREATE TRIGGER synthetic_abort_reset BEFORE DELETE ON ledger_event BEGIN SELECT RAISE(ABORT,'synthetic_stop'); END").run();
-        await button('Review test ledger reset').click();
-        await dialog().getByRole('checkbox',{name:'This ledger contains only test data.'}).check();
-        await button('Confirm clear test ledger',dialog()).click();
+        await button('Review ledger reset').click();
+        await dialog().getByRole('checkbox',{name:'I understand the effect on the current ledger.'}).check();
+        await button('Confirm ledger reset',dialog()).click();
         await dialog().getByRole('alert').waitFor();
         assert.deepEqual(await ok(await get7(live,'overview?month=2026-11')),beforeReset);
-        assert.equal(await localDb.prepare('SELECT count(*) AS n FROM ledger_test_reset').first('n'),0);
+        assert.equal(await localDb.prepare('SELECT count(*) AS n FROM ledger_data_change').first('n'),0);
         await localDb.prepare('DROP TRIGGER synthetic_abort_reset').run();
 
         const preferences=await page.evaluate(()=>localStorage.getItem('aurum.private.preferences'));
-        await button('Confirm clear test ledger',dialog()).click();
+        await button('Confirm ledger reset',dialog()).click();
         await page.getByText('Accounts, transactions, evidence, chart and reports are empty.',{exact:true}).waitFor();
         const emptyView=await ok(await get7(live,'overview?month=2026-11'));
         assert.deepEqual(emptyView,{api:2,revision:beforeReset.revision+1,sequence:0,emptyAfterReset:true,chart:[],balances:[],monthly:[]});
@@ -473,43 +492,66 @@ test('D1 Worker authentication, migration, guarded batches, replay, recovery and
         await page.getByText('Backup and recovery',{exact:true}).click();
         await button('Recheck empty workspace').click();
         await page.getByText('Accounts, transactions, evidence, chart and reports are empty.',{exact:true}).waitFor();
-        await nav('overview');
-        await button('Add your first account').waitFor();
-        assert.equal(await history.count(),0);
-        await nav('capture');
-        assert.equal(await page.getByRole('heading',{name:'Statement history'}).count(),0);
-        await nav('assets');await button('All transactions').click();
-        await button('Show transactions',dialog()).click();
-        await dialog().getByText('No transactions found.',{exact:true}).waitFor();
-        await button('Close',dialog()).click();
-        await nav('settings');await page.getByText('Backup and recovery',{exact:true}).click();
-        await page.getByLabel('Restore an encrypted ZIP').setInputFiles(downloaded);
-        await button('Verify and restore backup').click();
+        await page.getByLabel('Select an encrypted ZIP to verify').setInputFiles(downloaded);
+        await button('Verify recovery').click();
+        await button('Review restore').click();
+        await dialog().getByRole('checkbox',{name:'I understand the effect on the current ledger.'}).check();
+        await button('Confirm restore',dialog()).click();
         await page.getByText(/Backup restored/).waitFor();
-        const restoredAfterReset=await ok(await get7(live,'overview?month=2026-11'));
-        assert.deepEqual(restoredAfterReset.balances,beforeReset.balances);
-        assert.equal(restoredAfterReset.sequence,8);
-        assert.equal((await write7(live,'test-ledger/prepare',0,{proof:clonedProof.proof})).status,409);
-        await assert.rejects(localDb.prepare('DELETE FROM ledger_event').run(),/append_only/);
-        await live.dispose();running.delete(live);
-        migrate('product-restore');
-        const recovery=boot('product-restore',fileKey,'f1',true);
-        await recovery.ready;
-        assert.equal((await write7(recovery,'test-ledger/prepare',0,{proof:'not-staging'})).status,404);
-        const rehearsal=await ok(await write7(recovery,'restore/verify',0,intactZip,'POST','application/zip'));
-        assert.deepEqual(rehearsal.counts,{accounts:2,events:8,evidence:5,originals:5});
-        assert.equal(rehearsal.proof,null);
-        await page.reload();
-        await page.getByText('Backup and recovery',{exact:true}).click();
-        await page.getByLabel('Restore an encrypted ZIP').setInputFiles(downloaded);
-        await button('Verify and restore backup').click();
-        await page.getByText(/Backup restored/).waitFor();
-        const recoveredView=await ok(await get7(recovery,'overview?month=2026-11'));
-        assert.equal(recoveredView.sequence,8);
-        assert.deepEqual(recoveredView.balances,overview.balances);
-        assert.equal((await get7(recovery,'evidence/originals/'+fileId)).status,200);
+        // The next phase starts a new ordinary-read window. Keep production's 90/minute guard.
+        await localDb.prepare("DELETE FROM throttle WHERE slot LIKE 'read:%'").run();
+        const restored=await ok(await get7(live,'overview?month=2026-11'));
+        assert.deepEqual(restored.balances,beforeReset.balances);
+        assert.equal(restored.sequence,8);
+        assert.equal((await get7(live,'evidence/originals/'+fileId)).status,200);
         await page.screenshot({path:join(output,'11-restore.png')});
-        await page.reload();
+
+        // Protect a newer nonempty ledger before overwriting it with the selected older archive.
+        const zeroAccount={id:'account/empty-close',currency:'SGD',role:'asset',label:'Synthetic closed account',
+          ownership:{registration:[],beneficial:'personal',ppm:1000000,scope:'included',purpose:'cash'}};
+        const manual={id:'synthetic-new-manual',kind:'income',posted:date,recordedAt:asOf,sourceKeys:['manual/synthetic-new-manual'],
+          postings:[{account:byName['Reserve account'],units:'1100'},{account:'system/SGD/income/income/other',units:'-1100'}]};
+        // Reuse an existing income category from the actual chart, rather than depending on an internal ID.
+        manual.postings[1].account=restored.chart.find(account=>account.role==='income').id;
+        const newVersion=await ok(await write7(live,'commands',restored.revision,{accounts:[zeroAccount],events:[manual]}));
+        assert.deepEqual(await ok(await write7(live,'accounts/delete',newVersion.revision,{id:byName['Reserve account']}),409),
+          {error:'account_has_balance'});
+        const closed=await ok(await write7(live,'accounts/delete',newVersion.revision,{id:zeroAccount.id}));
+        const changed=await ok(await write7(live,'transactions/change',closed.revision,{action:'correct',id:manual.id,amount:'1250',
+          posted:date,memo:'Synthetic corrected'}));
+        const correctedLedger=await ok(await get7(live,'overview?month=2026-11'));
+        assert.equal(correctedLedger.chart.find(account=>account.id===zeroAccount.id).profile.archived,true);
+        assert.equal(correctedLedger.balances.find(row=>row.account===byName['Reserve account']).units,'22250');
+        const correctedEvents=(await ok(await get7(live,'transactions?search=corrected'))).events;
+        const correctionId=correctedEvents.find(row=>row.event.revises===manual.id).event.id;
+        const deleted=await ok(await write7(live,'transactions/change',changed.revision,{action:'delete',id:correctionId}));
+        assert.equal((await ok(await get7(live,'overview?month=2026-11'))).balances.find(row=>row.account===byName['Reserve account']).units,'21000');
+        const refreshedEvidence=await ok(await get7(live,'evidence'));
+        const pendingImage=refreshedEvidence.evidence.batches.find(batch=>batch.documents.includes(imageHash));
+        await ok(await write7(live,'evidence/action',deleted.revision,{action:'delete',id:pendingImage.id}));
+        const evidenceAfter=await ok(await get7(live,'evidence'));
+        assert.equal(evidenceAfter.evidence.batches.find(batch=>batch.id===pendingImage.id).status,'reversed');
+        await page.reload();await page.getByText('Backup and recovery',{exact:true}).click();
+        await page.getByLabel('Select an encrypted ZIP to verify').setInputFiles(downloaded);
+        await button('Verify recovery').click();
+        await button('Review restore').click();
+        await dialog().getByRole('checkbox',{name:'I understand the effect on the current ledger.'}).check();
+        await button('Confirm restore',dialog()).click();
+        await page.getByText(/Backup restored/).waitFor();
+        assert.deepEqual((await ok(await get7(live,'overview?month=2026-11'))).balances,beforeReset.balances);
+        const audit=(await localDb.prepare('SELECT action,recovery_id FROM ledger_data_change ORDER BY previous_revision').all()).results;
+        assert.deepEqual(audit.map(item=>item.action),['reset','restore','restore']);
+        assert.ok((await ok(await get7(live,'archives/'+audit.at(-1).recovery_id))).through>8);
+
+        await button('Review ledger reset').click();
+        await dialog().getByRole('checkbox',{name:'I understand the effect on the current ledger.'}).check();
+        await button('Confirm ledger reset',dialog()).click();
+        await page.getByText('Accounts, transactions, evidence, chart and reports are empty.',{exact:true}).waitFor();
+        assert.equal(await localDb.prepare("SELECT count(*) AS n FROM ledger_data_change WHERE action='reset'").first('n'),2);
+        await nav('overview');await button('Add your first account').waitFor();
+        assert.equal(await history.count(),0);
+        await nav('capture');assert.equal(await page.getByRole('heading',{name:'Statement history'}).count(),0);
+        await nav('settings');
         await page.getByRole('button',{name:'Sign out',exact:true}).click();
         let logout=false;
         await page.route('**/cdn-cgi/access/logout',async route=>{
@@ -552,7 +594,10 @@ test('D1 Worker authentication, migration, guarded batches, replay, recovery and
     const ninth='0009_test_ledger_reset.sql';
     cpSync('migrations/'+ninth,join(migrationFolder,ninth));
     migrate('upgrade',migrationConfig);
-    const broken='0010_failure_test.sql';
+    const tenth='0010_ledger_lifecycle.sql';
+    cpSync('migrations/'+tenth,join(migrationFolder,tenth));
+    migrate('upgrade',migrationConfig);
+    const broken='0011_failure_test.sql';
     writeFileSync(join(migrationFolder,broken),"DELETE FROM ledger_original;\nINSERT INTO absent_probe_table VALUES (1);");
     const failedMigration=spawnSync(cli,['d1','migrations','apply','LEDGER','--local','--config',migrationConfig,'--persist-to',join(temporary,'upgrade')],{
       env:{...process.env,CI:'true',WRANGLER_SEND_METRICS:'false'},encoding:'utf8'
@@ -561,7 +606,7 @@ test('D1 Worker authentication, migration, guarded batches, replay, recovery and
     const upgraded=boot('upgrade');
     const upgradeDb=await upgraded.getD1Database('LEDGER');
     assert.equal(await upgradeDb.prepare('SELECT count(*) AS n FROM ledger_original').first('n'),1);
-    assert.deepEqual((await upgradeDb.prepare('SELECT name FROM d1_migrations ORDER BY id').all()).results.map(row=>row.name),[...earlier,sixth,seventh,eighth,ninth]);
+    assert.deepEqual((await upgradeDb.prepare('SELECT name FROM d1_migrations ORDER BY id').all()).results.map(row=>row.name),[...earlier,sixth,seventh,eighth,ninth,tenth]);
     await upgraded.dispose();running.delete(upgraded);
     rmSync(join(migrationFolder,broken));
     migrate('upgrade',migrationConfig);

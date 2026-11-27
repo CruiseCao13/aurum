@@ -10,7 +10,7 @@ import {WorkspaceSettings,type Preferences} from './WorkspaceSettings.tsx';
 import {AccountForm,EntryForm,WorkspaceSheet,kindOf,kindName,payOptions,type EntryKind} from './WorkspaceForms.tsx';
 import {PrivateRestorePanel} from './PrivateRestorePanel.tsx';
 import {asDecimal,currencies,expenseCategories,incomeCategories,isDate,parseAmount,singaporeDate,type Currency} from './core.ts';
-import {accountKinds,roundRatio,systemAccount,reversal,type AccountKind,type JournalAccount,type JournalEvent} from './finance/journal.ts';
+import {accountKinds,roundRatio,systemAccount,type AccountKind,type JournalAccount,type JournalEvent} from './finance/journal.ts';
 import type {BrokerPerformance} from './finance/broker.ts';
 import {valueOn} from './finance/operations.ts';
 import type {LedgerCommand,LedgerPage,LedgerView} from './finance/incremental.ts';
@@ -21,7 +21,7 @@ const ledger=ledgerHttp();
 const tabs={overview:Layers3,assets:Wallet,capture:CirclePlus,markets:ChartNoAxesCombined,settings:Settings2};
 type Tab=keyof typeof tabs;
 type Sheet='account'|'edit'|'detail'|'entry'|'report'|'transactions'|'logout';
-type Operation={label:string;command:LedgerCommand;key:string;account?:JournalAccount};
+type Operation={label:string;command:LedgerCommand;key:string;account?:JournalAccount;deleteAccount?:string;deleteEntry?:string};
 const currentTab=():Tab=>Object.hasOwn(tabs,location.hash.slice(1))?location.hash.slice(1) as Tab:'overview';
 const monthNow=()=>singaporeDate().slice(0,7);
 const prefsKey='aurum.private.preferences';
@@ -73,7 +73,7 @@ export function IncrementalWorkspace({demo}:{demo:(exit:()=>void)=>ReactNode}) {
   const shortDate=(day:string)=>dates.format(new Date(day+'T00:00:00Z'));
   const format=(amount:bigint,code:Currency)=>prefs.masked?'••••':money(amount,code,numbers);
   const chart=view?.chart??[];
-  const wallets=chart.filter(item=>!item.componentOf&&['asset','liability'].includes(item.role));
+  const wallets=chart.filter(item=>!item.componentOf&&!item.profile?.deletedAt&&['asset','liability'].includes(item.role));
   const active=wallets.filter(item=>!item.profile?.archived);
   const visibleArchived=showArchived&&wallets.some(item=>item.profile?.archived);
   const cash=payOptions(wallets);
@@ -156,7 +156,9 @@ export function IncrementalWorkspace({demo}:{demo:(exit:()=>void)=>ReactNode}) {
     busy.current=true;setPending(true);setError('');setNotice('');
     let committed=false;
     try {
-      if(draft.account) await unifiedWrite('accounts',view.revision,{id:draft.account.id,name:draft.account.label,profile:draft.account.profile});
+      if(draft.deleteAccount) await unifiedWrite('accounts/delete',view.revision,{id:draft.deleteAccount});
+      else if(draft.deleteEntry) await unifiedWrite('transactions/change',view.revision,{action:'delete',id:draft.deleteEntry});
+      else if(draft.account) await unifiedWrite('accounts',view.revision,{id:draft.account.id,name:draft.account.label,profile:draft.account.profile});
       else await ledger.append(draft.command,view.revision,draft.key);
       committed=true;setOperation(null);setSheet(null);
       await refresh();
@@ -210,7 +212,7 @@ export function IncrementalWorkspace({demo}:{demo:(exit:()=>void)=>ReactNode}) {
   }
   function reverse(event:JournalEvent) {
     const id=crypto.randomUUID();
-    setOperation({key:id,command:{accounts:[],events:[reversal(event,id,date,new Date().toISOString())]},
+    setOperation({key:id,deleteEntry:event.id,command:{accounts:[],events:[]},
       label:tr('Reverse ','冲销 ')+(event.memo||shortDate(event.posted??date))});
   }
   function archive() {
@@ -262,7 +264,7 @@ export function IncrementalWorkspace({demo}:{demo:(exit:()=>void)=>ReactNode}) {
     return <div className="row" key={event.id}><span className="row-icon">{event.kind==='income'?<ArrowDownLeft size={17}/>:<FileText size={16}/>}</span>
       <span className="row-label"><strong>{entryName(event)}</strong><small>{shortDate(event.posted??date)}</small></span>
       <span className="row-value">{line&&code?format(BigInt(line.units),code):'—'}</span>
-      {account&&event.posted&&!event.reverses&&['income','expense','transfer'].includes(event.kind)&&<button className="link-btn" onClick={()=>reverse(event)}>{tr('Reverse','冲销')}</button>}
+      {account&&event.posted&&!event.reverses&&event.sourceKeys.length===1&&event.sourceKeys[0].startsWith('manual/')&&['income','expense','transfer'].includes(event.kind)&&<button className="link-btn" onClick={()=>reverse(event)}>{tr('Reverse','冲销')}</button>}
     </div>;
   };
   function enterDemo() {location.hash='overview';setDemoOpen(true);}
@@ -381,6 +383,9 @@ export function IncrementalWorkspace({demo}:{demo:(exit:()=>void)=>ReactNode}) {
           <div className="detail-actions">
             <button className="secondary compact" onClick={()=>open('edit',actual.id)}>{tr('Edit account','编辑账户')}</button>
             {cash.some(row=>row.id===actual.id)&&<button className="secondary compact" onClick={()=>open('entry',actual.id)}>{tr('Record entry','记一笔')}</button>}
+            <button className="secondary compact" onClick={()=>setOperation({key:crypto.randomUUID(),deleteAccount:actual.id,
+              command:{accounts:[],events:[]},label:tr('Delete this account from active lists? Its existing transactions stay in your history.',
+                '将此账户从列表删除？已有流水将保留在历史和财报中。')})}>{tr('Delete account','删除账户')}</button>
             <button className="secondary compact" onClick={archive}>{actual.profile?.archived?tr('Restore account','恢复账户'):tr('Archive account','归档账户')}</button>
           </div>
           <AccountEvidenceDetail id={actual.id} currency={actual.currency} zh={zh} format={format} openImport={()=>{close();statementImport();}}/>
@@ -390,7 +395,7 @@ export function IncrementalWorkspace({demo}:{demo:(exit:()=>void)=>ReactNode}) {
           {statement?.next&&<div className="form"><button className="secondary compact" onClick={()=>void history(actual.id,statement)}>{tr('Load more','加载更多')}</button></div>}
         </div>}
         {sheet==='report'&&<ReportPanel zh={zh} format={format} masked={prefs.masked} currency={prefs.currency}/>}
-        {sheet==='transactions'&&<TransactionPanel chart={chart} zh={zh} format={format}/>}
+        {sheet==='transactions'&&<TransactionPanel chart={chart} zh={zh} format={format} revision={view.revision} refresh={refresh}/>}
         {sheet==='logout'&&<div className="form"><p>{tr('Sign out of Aurum on this device.','退出此设备上的 Aurum 登录。')}</p>
           <button className="danger" onClick={()=>location.replace('/cdn-cgi/access/logout')}>{tr('Sign out','退出登录')}</button></div>}
       </>}

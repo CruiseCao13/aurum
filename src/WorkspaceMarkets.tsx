@@ -3,7 +3,9 @@ import {useEffect,useState,type FormEvent} from 'react';
 import type {Currency} from './core.ts';
 import type {BrokerPerformance} from './finance/broker.ts';
 import {requestV2,describeLedgerError} from './incremental-client.ts';
-import {QuotePanel} from './QuotePanel.tsx';
+import type {Quote} from './server/moomoo.ts';
+import {MoomooAccountPanel} from './MoomooAccountPanel.tsx';
+import {QuotePanel,quoteFreshness} from './QuotePanel.tsx';
 import {WorkspaceSheet,type Translate} from './WorkspaceForms.tsx';
 
 export function WorkspaceMarkets({tr,masked,format,watchlist,setWatchlist,importFiles,newAccount,ledgerBalance}:{tr:Translate;masked:boolean;format:(amount:bigint,currency:Currency)=>string;
@@ -11,7 +13,12 @@ export function WorkspaceMarkets({tr,masked,format,watchlist,setWatchlist,import
   const [holdings,setHoldings]=useState<BrokerPerformance[]|null>(null);
   const [error,setError]=useState('');
   const [broker,setBroker]=useState<'Tiger'|'Moomoo'|null>(null);
+  const [live,setLive]=useState<Array<Quote&{broker:'tiger'|'moomoo'}>>([]);
+  const [connection,setConnection]=useState<boolean>();
+  const [quoteNotice,setQuoteNotice]=useState(false);
+  const [lastUpdated,setLastUpdated]=useState(false);
   const [symbol,setSymbol]=useState('');
+  const [request,setRequest]=useState(0);
   const zh=tr('en','zh')==='zh';
   useEffect(()=>{
     let active=true;
@@ -20,6 +27,37 @@ export function WorkspaceMarkets({tr,masked,format,watchlist,setWatchlist,import
     return ()=>{active=false;};
   },[zh]);
   const rows=holdings??[];
+  const symbols=[...new Set([...watchlist,...rows.map(row=>row.symbol)])].filter(code=>/^(US|HK)\.[A-Z0-9.-]{1,20}$/.test(code));
+  const key=symbols.slice(0,12).join(',');
+  const stamp=new Intl.DateTimeFormat(zh?'zh-SG':'en-SG',{dateStyle:'short',timeStyle:'short',timeZone:'Asia/Singapore'});
+  useEffect(()=>{
+    if(!key) return;
+    let active=true,inFlight=false;
+    async function read() {
+      if(document.hidden||inFlight) return;
+      inFlight=true;
+      const params=new URLSearchParams(key.split(',').map(symbol=>['symbol',symbol]));
+      try {
+        const response=await requestV2<{quotes:Array<Quote&{broker:'tiger'|'moomoo'}>;connected:boolean}>('markets/quotes?'+params);
+        if(!active) return;
+        setConnection(response.connected);setQuoteNotice(response.connected&&!response.quotes.length);
+        setLastUpdated(true);
+        setLive(previous=>response.connected?
+          [...response.quotes,...previous.filter(row=>key.split(',').includes(row.symbol)&&!response.quotes.some(quote=>quote.symbol===row.symbol))]:[]);
+      } catch {if(active) {setQuoteNotice(true);setLastUpdated(true);}}
+      finally {inFlight=false;}
+    }
+    void read();
+    const timer=window.setInterval(()=>void read(),60_000);
+    const visible=()=>{if(!document.hidden) void read();};
+    document.addEventListener('visibilitychange',visible);
+    return ()=>{active=false;window.clearInterval(timer);document.removeEventListener('visibilitychange',visible);};
+  },[key,request]);
+  const quoteRow=(symbol:string)=>{
+    const item=live.find(quote=>quote.symbol===symbol);
+    if(!item) return null;
+    return <small className="muted">{masked?'••••':item.currency+' '+item.price} · {item.broker==='tiger'?'Tiger':'Moomoo'} · {quoteFreshness(item,tr)} · {stamp.format(new Date(item.time))}</small>;
+  };
   const summaries=new Map<string,{date:string;currency:Currency;value:bigint}>();
   for(const row of rows) {
     if(row.marketValue===null) continue;
@@ -50,6 +88,7 @@ export function WorkspaceMarkets({tr,masked,format,watchlist,setWatchlist,import
         <dl className="compact-metrics"><div><dt>{tr('Cost basis','持仓成本')}</dt><dd>{optional(row.cost,row.currency)}</dd></div>
           <div><dt>{tr('Realized return','已实现收益')}</dt><dd>{optional(row.realized,row.currency)}</dd></div>
           <div><dt>{tr('Unrealized return','未实现收益')}</dt><dd>{optional(row.unrealized,row.currency)}</dd></div></dl>
+        {quoteRow(row.symbol)}
         <a className="text-action" href={'/api/v2/evidence/originals/'+row.source} download>{tr('Open source statement','打开原始结单')}<ArrowUpRight size={15}/></a>
       </details>)}</div>
     </section>}
@@ -59,10 +98,15 @@ export function WorkspaceMarkets({tr,masked,format,watchlist,setWatchlist,import
         <span className="row-label"><strong>{name}</strong><small>{rows.some(row=>row.broker===name)?tr('Statement history available','已有结单记录'):tr('Statements and connection options','结单与连接方式')}</small></span><ChevronRight size={18}/>
       </button>)}</div>
     </section>
-    <section className="finance-section"><h2>{tr('Watchlist','自选证券')}</h2>
+    <section className="finance-section"><div className="section-heading"><h2>{tr('Watchlist','自选证券')}</h2>
+      <button className="text-action" disabled={!key} onClick={()=>setRequest(value=>value+1)}>{tr('Refresh quotes','刷新行情')}</button></div>
       <div className="panel">
+        {symbols.length>12&&<p className="section-title muted">{tr('The first 12 eligible symbols are refreshed together.','前 12 个符合条件的证券代码会一起刷新。')}</p>}
+        {key&&lastUpdated&&(quoteNotice||connection===false)&&<p className="section-title muted">{connection===false?
+          tr('Authorize Tiger or Moomoo to see quotes.','授权 Tiger 或 Moomoo 后可查看报价。'):
+          tr('Quotes are temporarily unavailable. Last available quotes remain visible.','行情暂不可用，已取得的报价仍会显示。')}</p>}
         {watchlist.length===0&&<p className="section-title muted">{tr('Save a symbol for quick access to quotes.','保存证券代码，方便查看行情。')}</p>}
-        {watchlist.map(item=><div className="row" key={item}><Star size={16}/><button className="row-label text-action" onClick={()=>{setSymbol(item);setBroker('Moomoo');}}>{item}</button>
+        {watchlist.map(item=><div className="row" key={item}><Star size={16}/><button className="row-label text-action" onClick={()=>{setSymbol(item);setBroker(live.find(quote=>quote.symbol===item)?.broker==='tiger'?'Tiger':'Moomoo');}}>{item}{quoteRow(item)}</button>
           <button className="icon-btn" aria-label={tr('Remove ','移除 ')+item} onClick={()=>setWatchlist(watchlist.filter(value=>value!==item))}><Trash2 size={16}/></button></div>)}
         <form className="watch-input" onSubmit={addSymbol}><input name="symbol" aria-label={tr('Watch symbol','自选代码')} placeholder="US.AAPL" maxLength={23} pattern="[A-Za-z]{2}\.[A-Za-z0-9][A-Za-z0-9.\-]{0,18}" required/>
           <button type="submit" className="secondary compact"><Plus size={16}/>{tr('Add','添加')}</button></form>
@@ -71,11 +115,12 @@ export function WorkspaceMarkets({tr,masked,format,watchlist,setWatchlist,import
     {broker&&<WorkspaceSheet title={broker} close={()=>{setBroker(null);setSymbol('');}} tr={tr}>
       <div className="form"><button className="primary" onClick={importFiles}>{tr('Import a statement','导入券商结单')}</button>
         <button className="secondary" onClick={newAccount}>{tr('Manage ledger accounts','管理账本账户')}</button>
-        {broker==='Tiger'?<p className="muted">{tr('Statements are available. Account authorization and quotes are awaiting verified read-only access.','目前可用券商结单。账户授权和行情仍待核实只读权限。')}</p>:
-          <p className="muted">{tr('Quote authorization is separate from account holdings. Imported holdings come from statements.','行情授权与账户持仓分开。已展示的持仓来自券商结单。')}</p>}
+        <p className="muted">{tr('Quote authorization is separate from account holdings. Imported holdings come from statements.','行情授权与账户持仓分开。已展示的持仓来自券商结单。')}</p>
         <a className="text-action" href={broker==='Tiger'?'https://quant.itigerup.com/openapi/en/csharp/overview/openWay.html':'https://open.moomoo.com/api/overview/getting-started'} target="_blank" rel="noreferrer">{tr('Official authorization requirements','官方授权条件')}<ArrowUpRight size={15}/></a>
       </div>
-      {broker==='Moomoo'&&<QuotePanel zh={zh} masked={masked} initialSymbol={symbol}/>}
+      <QuotePanel zh={zh} masked={masked} initialSymbol={symbol} broker={broker==='Tiger'?'tiger':'moomoo'}
+        updated={()=>setRequest(value=>value+1)}/>
+      {broker==='Moomoo'&&<MoomooAccountPanel tr={tr} masked={masked}/>}
     </WorkspaceSheet>}
   </>;
 }

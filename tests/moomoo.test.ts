@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {beginQuoteAuthorization,exchangeQuoteAuthorization} from '../src/server/moomoo.ts';
+import {beginQuoteAuthorization,exchangeQuoteGrant,moomooAccountSnapshot,exchangeQuoteAuthorization} from '../src/server/moomoo.ts';
 
 test('quote OAuth requests PKCE and rejects a broader actual grant without fetching quotes',async ()=>{
   const {url,pending}=await beginQuoteAuthorization({clientId:'synthetic',redirectUri:'https://example.test/broker/callback'});
@@ -40,4 +40,35 @@ test('quote snapshot uses fixed read endpoint and retains upstream decimal preci
     symbol:'US.TEST',name:'Synthetic',date:'2026-11-25',time:new Date(stamp).toISOString(),
     price:'123456789.12345678901234',currency:'USD',freshness:'stale'
   }]);
+});
+
+test('Moomoo account authorization binds exactly one granted account and only reads balance and positions',async()=>{
+  const {url,pending}=await beginQuoteAuthorization({clientId:'synthetic-app',redirectUri:'https://aurum.example.test/account-callback'},Date.now(),'account');
+  assert.equal(new URL(url).searchParams.get('scope'),'trade:read');
+  const account='281756476993717634';
+  const exchange=(scope:string)=>exchangeQuoteGrant(pending,'synthetic-code',pending.state,async()=>Response.json({
+    access_token:'synthetic-account',token_type:'Bearer',expires_in:600,scope
+  }));
+  for(const scope of ['trade:read','trade:read accid:*','trade:read accid:'+account+' trade:write','trade:read accid:'+account+' accid:9']) {
+    await assert.rejects(exchange(scope),/unsafe_broker_scope/);
+  }
+  const grant=await exchange('trade:read accid:'+account);
+  const paths:string[]=[];
+  const read=async (input:URL|RequestInfo,options?:RequestInit) => {
+    const target=new URL(String(input));
+    assert.equal(target.origin,'https://webapi.moomoo.com');
+    assert.equal(options?.method,'GET');
+    paths.push(target.pathname+target.search);
+    if(target.pathname.endsWith('authorized_trd_accs')) return new Response('{"s":"ok","d":{"accounts":[{"account_id":'+account+
+      ',"security_firm":"SYNTHETIC","acc_type":"cash","account_card_number":"excluded"}]}}');
+    if(target.pathname.endsWith('/funds')) return Response.json({s:'ok',d:{currency:'SGD',cash:'23.65',total_assets:'420.00'}});
+    return Response.json({s:'ok',d:[{code:'US.TEST',stock_name:'Test',qty:'0.125',currency:'USD',cost_price:'10.25',cost_price_valid:false}]});
+  };
+  const snapshot=await moomooAccountSnapshot(grant,read);
+  assert.deepEqual(paths,[
+    '/api/v1.0/accounts/authorized_trd_accs','/api/v1.0/accounts/'+account+'/funds?currency=SGD','/api/v1.0/accounts/'+account+'/positions']);
+  assert.equal(snapshot.funds.cash,'23.65');
+  assert.equal(snapshot.positions[0].quantity,'0.125');
+  assert.equal(snapshot.positions[0].cost,null);
+  assert.doesNotMatch(JSON.stringify(snapshot),new RegExp(account+'|excluded'));
 });

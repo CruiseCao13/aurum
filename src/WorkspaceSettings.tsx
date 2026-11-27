@@ -4,9 +4,7 @@ import {currencies,type Currency} from './core.ts';
 import type {Language,Theme} from './store.ts';
 import type {LedgerView} from './finance/incremental.ts';
 import type {Translate} from './WorkspaceForms.tsx';
-import {PrivateBackupPanel} from './PrivateBackupPanel.tsx';
 import {BackupVerificationPanel} from './BackupVerificationPanel.tsx';
-import {PrivateRestorePanel} from './PrivateRestorePanel.tsx';
 import {requestV2,describeLedgerError} from './incremental-client.ts';
 
 export type Preferences={language:Language;theme:Theme;currency:Currency;masked:boolean;watchlist:string[]};
@@ -74,9 +72,7 @@ export function WorkspaceSettings({prefs,setPrefs,tr,openDemo,connections,signOu
     </SettingsGroup>
     <SettingsGroup title={tr('Data and session','数据与会话')}>
       <details className="settings-detail"><summary><Database size={17}/>{tr('Backup and recovery','备份与恢复')}</summary>
-        <PrivateBackupPanel zh={zh}/>
         <BackupVerificationPanel tr={tr} currency={prefs.currency} onReset={onReset} emptyRevision={restoreBase===0?undefined:restoreBase}/>
-        {restoreBase!==undefined?<PrivateRestorePanel tr={tr} base={restoreBase}/>:<p className="settings-note muted">{tr('Restore a backup into an empty workspace to protect existing records.','请在空工作区恢复备份，以保护现有记录。')}</p>}
       </details>
       <SettingsAction icon={<FlaskConical size={17}/>} title={tr('Explore demo','体验演示')} detail={tr('Separate sample workspace','独立合成数据工作区')} onClick={openDemo}/>
       <SettingsAction icon={<LogOut size={17}/>} title={tr('Sign out','退出登录')} onClick={signOut}/>

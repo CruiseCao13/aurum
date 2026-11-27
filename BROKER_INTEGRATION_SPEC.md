@@ -41,3 +41,11 @@ Tiger 为首选结单，Moomoo 为辅助。两种定位文字提取规则已有�
 - **Moomoo。** 官方 OAuth 2.1 + PKCE 文档列出 `quote:read` 和 `trade:read`，后者可查询账户资产、持仓、订单和成交。当前 Aurum 连接仍接受仅 `quote:read` 的实际授予令牌。官方行情表列出新加坡、马来西亚本地证券未提供 API 报价，美股部分交易所权益有促销和问卷条件。本地市场行情的限制与居住地/开户账户的美股资格是不同问题，需在授权页面核对账户地区、订阅、报价时间和再使用限制。 [授权范围](https://open.moomoo.com/api/overview/getting-started) · [行情权限](https://open.moomoo.com/api/overview/api-authority) · [费用](https://open.moomoo.com/api/overview/api-fee)
 
 同市场、同证券、同交易时段且账户有一致的数据使用权时，可用一份带时间戳的授权报价供两家持仓显示。报价需标明实时或延迟；现金和成交始终来自各自账单或单独的只读授权。真实结单和真实授权尚未验收。用文件验证时先从经批准的脱敏 Tiger 样本确认股息、费用、外币现金、证券标识和交割日，再在独立测试环境验证 Moomoo。本轮未开通订阅或账户连接。
+
+## V0.8 数据管理与行情
+
+Tiger 已发布可撤销的个人 OAuth2 和 HTTPS MCP 报价。Aurum 仅请求 `api.quote:read` 与 `api.basic:read`，核对实际回包，发送固定的 `get_quote` 请求。签名认证会继承账户本身的权限，因此没有采用。Tiger 实时权益与 App 权益独立。缺少实时权益时官方支持延迟报价。这轮未完成 Tiger 的账户、流水及成交同步。 [Tiger OAuth2](https://docs-en.itigerup.com/docs/authentication) · [报价协议与延迟](https://docs-en.itigerup.com/docs/remote-mcp)
+
+Moomoo 行情沿用独立的 `quote:read`。账户快照通过另一份 `trade:read` 授权，仅接受一个明确的 `accid:`，拒绝通配账户或写权限。服务端逐次核对授权账户，再查询资金与持仓并去除卡号和内部账户编号。历史成交和自动入账保留在后续真实机构适配范围。 [授权文档](https://open.moomoo.com/api/overview/getting-started) · [资金](https://open.moomoo.com/api/trading/account/get-funds) · [持仓](https://open.moomoo.com/api/trading/account/get-positions)
+
+Workers 继续使用现有独立市场密钥环。所需开关为 `TIGER_CONNECTION=enabled`、`MOOMOO_CONNECTION=enabled` 或独立的 `MOOMOO_ACCOUNT_CONNECTION=enabled`，需对应官方客户端 ID 和精确回调。回调分别为 `/api/v2/markets/tiger/callback`、`/api/v2/markets/moomoo/callback`、`/api/v2/markets/moomoo-account/callback`。权限与实户适用性需要所有者在官方页面完成。Aurum 根据授权读取报价和快照。真实订阅费用需在官方页面核对。无实户授权时保持结单导入可用。 [Moomoo 权限](https://open.moomoo.com/api/overview/api-authority) · [Moomoo 费用](https://open.moomoo.com/api/overview/api-fee)

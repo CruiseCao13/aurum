@@ -13,7 +13,7 @@ const snapshots=z.object({ret_code:z.literal(0),data:z.object({snapshot_list:z.a
   code:symbolCode,name:z.string().min(1).max(160),data_date:z.string().refine(isDate),
   update_time:z.number().int().positive(),last_price:z.string().regex(/^\d{1,14}(?:\.\d{1,14})?$/)
 })).max(50)})});
-export type Quote={symbol:string;name:string;date:string;time:string;price:string;currency:'USD'|'HKD';freshness:'unverified'|'stale'};
+export type Quote={symbol:string;name:string;date:string;time:string;price:string;currency:'USD'|'HKD';freshness:'unverified'|'stale'|'delayed'|'real-time'};
 export interface MarketDataProvider {quotes(symbols:string[]):Promise<Quote[]>}
 export interface BrokerConnector {
   positions():Promise<ReadonlyArray<{symbol:string;quantity:string;unitCost:string;currency:string}>>;
@@ -21,21 +21,21 @@ export interface BrokerConnector {
 }
 type Transport=typeof fetch;
 type OAuth={clientId:string;redirectUri:string};
-export type Pending=OAuth&{state:string;verifier:string;until:number};
+export type Pending=OAuth&{state:string;verifier:string;until:number;purpose?:'account'};
 function redirectUri(value:string) {
   const uri=new URL(value);
   if(uri.protocol!=='https:' || uri.username || uri.password || uri.hash || uri.search) throw new Error('invalid_oauth_redirect');
   return uri.href;
 }
-export async function beginQuoteAuthorization(oauth:OAuth,now=Date.now()) {
-  const pending:Pending={clientId:oauth.clientId,redirectUri:redirectUri(oauth.redirectUri),state:random(),verifier:random(),until:now+300_000};
+export async function beginQuoteAuthorization(oauth:OAuth,now=Date.now(),purpose?:'account') {
+  const pending:Pending={clientId:oauth.clientId,redirectUri:redirectUri(oauth.redirectUri),state:random(),verifier:random(),until:now+300_000,purpose};
   const challenge=fromBytes(new Uint8Array(await crypto.subtle.digest('SHA-256',utf8.encode(pending.verifier))));
   const url=new URL('/oauth2/authorize/confirm',endpoint);
   url.search=new URLSearchParams({client_id:pending.clientId,redirect_uri:pending.redirectUri,response_type:'code',
-    scope:'quote:read',state:pending.state,code_challenge:challenge,code_challenge_method:'S256'}).toString();
+    scope:purpose==='account'?'trade:read':'quote:read',state:pending.state,code_challenge:challenge,code_challenge_method:'S256'}).toString();
   return {url:url.href,pending};
 }
-async function responseText(response:Response,max:number) {
+export async function responseText(response:Response,max:number) {
   if(!response.ok || !response.body || Number(response.headers.get('content-length'))>max) throw new Error('market_unavailable');
   const stream=response.body.getReader();
   const decoder=new TextDecoder('utf8',{fatal:true});
@@ -54,8 +54,11 @@ export async function exchangeQuoteGrant(pending:Pending,code:string,state:strin
   const response=await transport(new URL('/oauth2/token',endpoint),{method:'POST',redirect:'error',signal:AbortSignal.timeout(5000),
     body:new URLSearchParams({grant_type:'authorization_code',code,client_id:pending.clientId,redirect_uri:pending.redirectUri,code_verifier:pending.verifier})});
   const token=grant.parse(JSON.parse(await responseText(response,32_768)));
-  if(token.scope.trim()!=='quote:read') throw new Error('unsafe_broker_scope');
-  return {token:token.access_token,expires:now+token.expires_in*1000,scope:'quote:read' as const};
+  const scope=token.scope.trim();
+  if(pending.purpose==='account') {
+    if(!accountScope(scope)) throw new Error('unsafe_broker_scope');
+  } else if(scope!=='quote:read') throw new Error('unsafe_broker_scope');
+  return {token:token.access_token,expires:now+token.expires_in*1000,scope};
 }
 export async function exchangeQuoteAuthorization(pending:Pending,code:string,state:string,transport:Transport=fetch,now=Date.now()) {
   return quoteProvider(await exchangeQuoteGrant(pending,code,state,transport,now),transport);
@@ -91,4 +94,37 @@ class MoomooQuoteProvider implements MarketDataProvider {
         freshness:Date.now()-item.update_time>900_000?'stale':'unverified'}];
     });
   }
+}
+
+const accountId=z.string().regex(/^[1-9]\d{0,19}$/);
+function accountScope(scope:string) {
+  const items=scope.split(/\s+/),allowed=items.find(item=>item.startsWith('accid:'));
+  return items.length===2&&items.includes('trade:read')&&allowed&&accountId.safeParse(allowed.slice(6)).success?allowed.slice(6):null;
+}
+const financialDecimal=z.string().regex(/^-?\d{1,24}(?:\.\d{1,16})?$/);
+const accountPayload=z.object({s:z.literal('ok'),d:z.object({accounts:z.array(z.object({account_id:accountId,
+  security_firm:z.string().max(80),acc_type:z.string().max(80)})).max(64)})});
+const fundsPayload=z.object({s:z.literal('ok'),d:z.object({currency:z.literal('SGD'),cash:financialDecimal,total_assets:financialDecimal})});
+const positionsPayload=z.object({s:z.literal('ok'),d:z.array(z.object({
+  code:z.string().min(1).max(36),stock_name:z.string().max(160),qty:financialDecimal,currency:z.string().regex(/^[A-Z]{3}$/),
+  cost_price:financialDecimal.optional(),cost_price_valid:z.boolean().optional(),market_val:financialDecimal.optional()
+})).max(500)});
+
+export async function moomooAccountSnapshot(session:{token:string;scope:string;expires:number},transport:Transport=fetch) {
+  const account=accountScope(session.scope);
+  if(!account||session.expires<=Date.now()) throw new Error('unsafe_broker_scope');
+  async function read(path:string) {
+    const response=await transport(new URL(path,endpoint),{method:'GET',redirect:'error',signal:AbortSignal.timeout(5000),
+      headers:{Authorization:'Bearer '+session.token}});
+    const parse=JSON.parse as (raw:string,reviver:(key:string,value:unknown,context?:{source?:string})=>unknown)=>unknown;
+    return parse(await responseText(response,512_000),(key,value,context)=>key==='account_id'&&typeof value==='number'?context?.source:value);
+  }
+  const authorized=accountPayload.parse(await read('/api/v1.0/accounts/authorized_trd_accs'));
+  const match=authorized.d.accounts.find(row=>row.account_id===account);
+  if(!match) throw new Error('unsafe_broker_scope');
+  const base='/api/v1.0/accounts/'+account;
+  const [funds,positions]=await Promise.all([read(base+'/funds?currency=SGD'),read(base+'/positions')]);
+  return {observedAt:new Date().toISOString(),broker:match.security_firm,funds:fundsPayload.parse(funds).d,
+    positions:positionsPayload.parse(positions).d.map(row=>({symbol:row.code,name:row.stock_name,quantity:row.qty,currency:row.currency,
+      cost:row.cost_price_valid?row.cost_price??null:null,marketValue:row.market_val??null}))};
 }

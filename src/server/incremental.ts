@@ -1,7 +1,7 @@
 import {packMetadata,unpackMetadata} from './evidence-metadata.ts';
 import type {LedgerSession,LedgerStatement,LedgerStorage} from './ledger-storage.ts';
 import {singaporeDate} from '../core.ts';
-import {append,accountProfile,type Book,type JournalAccount,type JournalEvent} from '../finance/journal.ts';
+import {append,accountProfile,reversal,type Book,type JournalAccount,type JournalEvent} from '../finance/journal.ts';
 import {z} from 'zod';
 import {commandSchema,pageLimit,type FlowKind,type LedgerCommand,type LedgerPage,type LedgerView} from '../finance/incremental.ts';
 import {bankSource,validateEvidence,type Evidence,type EvidenceDocument} from '../finance/evidence.ts';
@@ -20,6 +20,26 @@ const key=(...values:string[])=>json(values);
 function distinct<T>(values:T[]) {return [...new Set(values)];}
 function parseRows<T>(rows:Row[]){return rows.map(row=>JSON.parse(row.payload) as T);}
 function add(map:Map<string,bigint>,id:string,units:bigint) {map.set(id,(map.get(id)??0n)+units);}
+
+export function ledgerProjection(book:Book,entries:JournalEvent[]) {
+  const byAccount=new Map(book.accounts.map(account=>[account.id,account]));
+  const byEvent=new Map(book.events.map(event=>[event.id,event]));
+  const totals=new Map<string,bigint>(),days=new Map<string,bigint>(),months=new Map<string,bigint>();
+  for(const event of entries) {
+    const original=event.reverses?byEvent.get(event.reverses)!:event;
+    const invested=event.postings.some(line=>byAccount.get(line.account)?.ownership?.purpose==='investment');
+    for(const line of event.postings) {
+      const units=BigInt(line.units),account=byAccount.get(line.account)!;
+      add(totals,line.account,units);
+      add(days,key(line.account,event.posted??''),units);
+      if(!event.posted||original.kind==='exchange'||original.kind==='trade'||!['income','expense'].includes(account.role)) continue;
+      const kind:FlowKind=invested||account.id.endsWith('/income/dividend')?'investment':account.role as 'income'|'expense';
+      add(months,key(event.posted.slice(0,7),account.currency,kind),-units);
+    }
+  }
+  const financial=flowValues(book.accounts,entries,book.events);
+  return {byAccount,totals,days,months,financial};
+}
 
 export class IncrementalLedger {
   private readonly db:LedgerSession;
@@ -137,11 +157,50 @@ export class IncrementalLedger {
     const prior=await this.account(patch.data.id);
     if(!prior) throw new HttpError(404,'not_found');
     const {profile,name}=patch.data;
+    if(prior.profile?.deletedAt||profile.deletedAt) throw new HttpError(409,'account_deleted');
     if(!['asset','liability'].includes(prior.role)||prior.componentOf||
        (profile.kind==='liability')!==(prior.role==='liability')||
        (prior.profile&&prior.profile.kind!==profile.kind)) throw new HttpError(422,'invalid_account');
     return this.commit(move,{},undefined,{writes:[this.db.prepare('UPDATE ledger_chart SET payload=? WHERE id=?')
       .bind(json({...prior,label:name,profile}),prior.id)]});
+  }
+
+  async deleteAccount(move:Move,id:string) {
+    const receipt=await this.replay(move);
+    if(receipt) return receipt;
+    const prior=await this.account(id);
+    if(!prior||!['asset','liability'].includes(prior.role)||prior.componentOf||prior.profile?.deletedAt) {
+      throw new HttpError(409,'invalid_account');
+    }
+    const balance=await this.db.prepare('SELECT units FROM ledger_total WHERE account=?').bind(id).first<string>('units');
+    if(BigInt(balance??'0')!==0n) throw new HttpError(409,'account_has_balance');
+    if(await this.db.prepare("SELECT id FROM ledger_chart WHERE payload->>'$.componentOf'=? LIMIT 1").bind(id).first()) {
+      throw new HttpError(409,'account_has_components');
+    }
+    const profile={kind:prior.role==='liability'?'liability':prior.ownership?.purpose==='investment'?'investment':'bank',
+      ...prior.profile,archived:true,deletedAt:new Date().toISOString()};
+    return this.commit(move,{},undefined,{writes:[this.db.prepare('UPDATE ledger_chart SET payload=? WHERE id=?')
+      .bind(json({...prior,profile}),id)]});
+  }
+  async changeManualEntry(move:Move,id:string,input:{amount?:string;posted?:string;memo?:string}) {
+    const receipt=await this.replay(move);
+    if(receipt) return receipt;
+    const raw=await this.db.prepare('SELECT payload FROM ledger_event WHERE id=?').bind(id).first<string>('payload');
+    const original=raw?JSON.parse(raw) as JournalEvent:null;
+    if(!original?.posted||!['income','expense','transfer'].includes(original.kind)||original.postings.length!==2||
+       original.sourceKeys.length!==1||!original.sourceKeys[0].startsWith('manual/')) throw new HttpError(409,'entry_requires_evidence');
+    if(await this.db.prepare('SELECT id FROM ledger_event WHERE reverses=?').bind(id).first()) throw new HttpError(409,'entry_already_corrected');
+    const now=new Date().toISOString(),operationId=crypto.randomUUID();
+    const events=[reversal(original,operationId,original.posted,now)];
+    if(input.amount!==undefined) {
+      const units=BigInt(input.amount);
+      if(units<=0n||!input.posted||input.posted>singaporeDate()) throw new HttpError(422,'invalid_posting');
+      const replacementId=crypto.randomUUID();
+      events.push({...original,id:replacementId,revises:original.id,sourceKeys:['manual/'+replacementId],
+        dates:undefined,posted:input.posted,recordedAt:now,memo:input.memo,
+        postings:original.postings.map(line=>({...line,units:String(BigInt(line.units)<0n?-units:units)}))});
+    }
+    return this.commit(move,{accounts:[],events});
   }
 
   /** A backup fixes both the account chart and append-only sequence in one transaction. */
@@ -178,6 +237,17 @@ export class IncrementalLedger {
     }
     if(legacy) writes.push(this.db.prepare('INSERT INTO ledger_legacy_metadata VALUES(1,?)').bind(json(legacy)));
     return writes;
+  }
+  async currentBackup(revision:number) {
+    return this.db.prepare('SELECT id FROM ledger_backup_index WHERE revision=? ORDER BY created_at DESC LIMIT 1')
+      .bind(revision).first<string>('id');
+  }
+  async rememberBackup(id:string,revision:number,createdAt:string) {
+    await this.db.prepare('INSERT INTO ledger_backup_index VALUES (?,?,?) ON CONFLICT(id) DO NOTHING').bind(id,revision,createdAt).all();
+  }
+  async assertSnapshot(revision:number) {
+    const replacement=await this.db.prepare('SELECT previous_revision FROM ledger_data_change WHERE previous_revision>=? LIMIT 1').bind(revision).first();
+    if(replacement) throw new HttpError(409,'backup_source_changed');
   }
   async backupEvents(after:number,through:number) {
     return parseRows<JournalEvent>((await this.db.prepare('SELECT payload FROM ledger_event WHERE seq>? AND seq<=? ORDER BY seq LIMIT ?')
@@ -279,6 +349,10 @@ export class IncrementalLedger {
     let book;
     try {
       const today=restoring?null:singaporeDate();
+      if(!restoring) {
+        const deleted=new Set(chart.filter(account=>Boolean(account.profile?.deletedAt)).map(account=>account.id));
+        if(events.some(event=>event.postings.some(line=>deleted.has(line.account)))) throw new Error('account_deleted');
+      }
       if(today&&events.some(event=>event.posted!==null && event.posted>today)) throw new Error('future_event');
       book=append({version:2,accounts:chart,events:existingEvents},accounts,events,false);
       if(book.events.length!==existingEvents.length+events.length) throw new Error('duplicate_event');
@@ -298,23 +372,7 @@ export class IncrementalLedger {
       this.db.prepare("INSERT INTO ledger_source SELECT s.value,e.value->>'$.event.id' FROM json_each(?) e,json_each(e.value,'$.event.sourceKeys') s").bind(records),
       this.db.prepare("INSERT INTO ledger_line SELECT e.value->>'$.seq',p.value->>'$.account' FROM json_each(?) e,json_each(e.value,'$.event.postings') p").bind(records)
     );
-    const byAccount=new Map(book.accounts.map(account=>[account.id,account]));
-    const byEvent=new Map(book.events.map(event=>[event.id,event]));
-    const totals=new Map<string,bigint>(),days=new Map<string,bigint>(),months=new Map<string,bigint>();
-    for(const {event} of rows) {
-      const original=event.reverses?byEvent.get(event.reverses)!:event;
-      const invested=event.postings.some(line=>byAccount.get(line.account)?.ownership?.purpose==='investment');
-      for(const line of event.postings) {
-        const units=BigInt(line.units),account=byAccount.get(line.account)!;
-        add(totals,line.account,units);
-        add(days,key(line.account,event.posted??''),units);
-        if(!event.posted||original.kind==='exchange'||original.kind==='trade'||!['income','expense'].includes(account.role)) continue;
-        const kind:FlowKind=invested||account.id.endsWith('/income/dividend')?'investment':account.role as 'income'|'expense';
-        add(months,key(event.posted.slice(0,7),account.currency,kind),-units);
-      }
-    }
-    const entries=rows.map(row=>row.event);
-    const financial=flowValues(book.accounts,entries,book.events);
+    const {byAccount,totals,days,months,financial}=ledgerProjection(book,rows.map(row=>row.event));
     const financialKeys=financial.map(row=>[row.day,row.currency,row.kind,row.category]);
     const [oldTotals,oldDays,oldMonths,oldFinancial]=await this.db.batch<Record<string,unknown>>([
       this.db.prepare('SELECT account,units FROM ledger_total WHERE account IN (SELECT value FROM json_each(?))').bind(json([...totals.keys()])),

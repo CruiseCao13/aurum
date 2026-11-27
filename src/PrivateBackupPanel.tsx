@@ -1,14 +1,12 @@
 import {useEffect,useRef,useState} from 'react';
-import {requestV2,LedgerHttpError} from './incremental-client.ts';
+import {LedgerHttpError} from './incremental-client.ts';
+import {createBackupDownload,downloadBackup,type BackupDownload} from "./backup-client.ts";
 
-type Backup={id:string;parts:number;through:number};
-const maxDownload=64*1024*1024;
-
-export function PrivateBackupPanel({zh}:{zh:boolean}) {
+export function PrivateBackupPanel({zh,onBackup}:{zh:boolean;onBackup?:()=>void}) {
   const [message,setMessage]=useState('');
   const [running,setRunning]=useState(false);
-  const [download,setDownload]=useState<{url:string;name:string}|null>(null);
-  const file=useRef<{id:string;parts:Uint8Array[];size:number}|null>(null);
+  const [download,setDownload]=useState<{url:string;name:string;file:File}|null>(null);
+  const file=useRef<BackupDownload|null>(null);
   const current=useRef(false);
   const cancelled=useRef(false);
   const tr=(en:string,han:string)=>zh?han:en;
@@ -21,39 +19,23 @@ export function PrivateBackupPanel({zh}:{zh:boolean}) {
   async function prepare() {
     if(current.current) return;
     current.current=true;setRunning(true);setDownload(null);
-    const job=file.current??{id:crypto.randomUUID(),parts:[],size:0};
+    const job=file.current??createBackupDownload(crypto.randomUUID());
     file.current=job;
-    const headers={'X-Aurum-Intent':'write','Idempotency-Key':job.id};
     setMessage(tr('Preparing an encrypted backup…','正在准备加密备份…'));
     try {
-      const archive=await requestV2<Backup>('archives',{method:'POST',headers});
-      for(let part=job.parts.length;part<archive.parts;part++) {
-        if(cancelled.current) return;
-        if(part) await requestV2('archives/'+archive.id+'/'+part,{method:'PUT',headers});
-        const response=await fetch('/api/v2/archives/'+archive.id+'/'+part,{cache:'no-store',redirect:'manual'});
-        if(!response.ok) throw new LedgerHttpError(response.type==='opaqueredirect'?401:response.status);
-        const bytes=new Uint8Array(await response.arrayBuffer());
-        if(job.size+bytes.length>maxDownload) {
-          file.current=null;
-          setMessage(tr('This backup exceeds the phone download limit. Use the segmented recovery procedure.',
-            '备份超过手机打包上限。请使用分段备份流程。'));
-          return;
-        }
-        job.size+=bytes.length;job.parts.push(bytes);
-        setMessage(tr('Encrypted parts '+(part+1)+' of '+archive.parts,'已准备 '+(part+1)+' / '+archive.parts+' 段'));
-      }
-      const {zipSync}=await import('fflate');
-      if(cancelled.current) return;
-      const files=Object.fromEntries(job.parts.map((bytes,part)=>[archive.id+'/'+part+'.ae1',bytes]));
-      const bundle=zipSync(files,{level:0});
-      const name='aurum-'+new Date().toISOString().slice(0,10)+'-'+archive.id+'.zip';
-      setDownload({url:URL.createObjectURL(new Blob([new Uint8Array(bundle)],{type:'application/zip'})),name});
+      const backup=await downloadBackup(job,true,(done,total)=>setMessage(tr(
+        'Encrypted parts '+done+' of '+total,'已准备 '+done+' / '+total+' 段')),()=>cancelled.current);
+      if(!backup||cancelled.current) return;
+      setDownload({url:URL.createObjectURL(backup),name:backup.name,file:backup});
       file.current=null;
+      onBackup?.();
       setMessage(tr('Backup ready. Save a copy to Files.','备份已就绪，请将副本存到「文件」。'));
     } catch(error) {
       if(cancelled.current) return;
       if(error instanceof LedgerHttpError&&[401,403].includes(error.status)) {
         setMessage(tr('Your session expired. Sign in again to continue.','登录已失效，请重新登录后继续。'));
+      } else if(error instanceof LedgerHttpError&&error.status===413) {
+        file.current=null;setMessage(tr('This backup exceeds the phone download limit.','备份超过手机打包上限。'));
       } else if(error instanceof LedgerHttpError&&error.status===429) {
         setMessage(tr('Pause for one minute, then resume preparing the same backup.','请等待一分钟，再继续准备同一份备份。'));
       } else {
@@ -72,6 +54,10 @@ export function PrivateBackupPanel({zh}:{zh:boolean}) {
       {file.current&&!running?tr('Resume encrypted backup','继续加密备份'):tr('Prepare encrypted backup','准备加密备份')}
     </button>
     {message&&<p className="message" role="status">{message}</p>}
-    {download&&<a className="secondary" href={download.url} download={download.name}>{tr('Download encrypted ZIP','下载加密 ZIP')}</a>}
+    {download&&<div className="data-actions">
+      <a className="secondary" href={download.url} download={download.name}>{tr('Download encrypted ZIP','下载加密 ZIP')}</a>
+      {typeof navigator.canShare==='function'&&navigator.canShare({files:[download.file]})&&
+        <button className="secondary" onClick={()=>void navigator.share({files:[download.file]}).catch(()=>{})}>{tr('Share or save to Files','共享或存储到「文件」')}</button>}
+    </div>}
   </section>;
 }

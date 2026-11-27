@@ -12,7 +12,7 @@ export const moment = z.union([
 ]);
 export const accountKinds=['bank','cash','investment','savings','receivable','liability','other'] as const;
 export const accountProfile=z.strictObject({
-  kind:z.enum(accountKinds),institution:z.string().trim().min(1).max(80).optional(),archived:z.boolean().optional()
+  kind:z.enum(accountKinds),institution:z.string().trim().min(1).max(80).optional(),archived:z.boolean().optional(),deletedAt:z.iso.datetime().optional()
 });
 export type AccountKind=typeof accountKinds[number];
 export const chartAccount = z.strictObject({
