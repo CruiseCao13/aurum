@@ -106,3 +106,5 @@ Tiger 与 Moomoo 坐标解析器可保留同份结单的多个账户、多个币
 - 当前类型检查、lint 和 95 项 Node 测试通过。公开 DBS/POSB 继续为 7/7 笔对照一致，POSB 样张原件差额继续阻断直接入账。公开 OCBC 扫描样张不含可核对流水。
 - Wrangler dry run 的目标是 `aurum-staging`，绑定为既有隔离 D1/R2。静态验收包根目录为 index.html，所有 OCR、PDF 和证券目录资源同源。
 - Node 假 IndexedDB 对 74,579,929 字节 ZIP 再次独立恢复，10 份原件哈希一致。结束 RSS 575 MiB，进程峰值 852,948 KiB。该测量用 Blob 回退路径，不能据此估计 OPFS 或 iPhone 峰值。
+- Chromium 与 Linux WebKit 的窄屏独立工作区各通过四项回归，涵盖加密备份恢复、只读核验报告、2026 财报和自选重开及删除。公开 DBS 财富结单另走完实际文件选择、两笔确认及期初锚定，最终与原件 SGD 584,929.88 一致，未调用远程财务 API。
+- 隔离 Workerd、D1、R2 的生产构建测试通过，覆盖受保护导入、财报、原件和备份恢复。Wrangler dry run 通过。staging 由已配置的 Workers Builds 发布，保留生产分支。

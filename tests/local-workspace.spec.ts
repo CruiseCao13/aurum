@@ -169,7 +169,7 @@ test('the 2026 statement imports dated history locally and renders a savings rat
   await expect(sheet.getByText('1 dated observations')).toBeVisible();
   await sheet.getByRole('button',{name:'Confirm historical data'}).click();
   await expect(sheet.getByText(/Historical prices and rates saved/)).toBeVisible();
-  await sheet.getByLabel('Period',{exact:true}).selectOption('2026');
+  await sheet.getByRole('combobox',{name:'Period',exact:true}).selectOption('2026');
   await sheet.getByRole('button',{name:'Generate statement'}).click();
   await expect(sheet.getByRole('heading',{name:'2026 Annual statement'})).toBeVisible();
   await expect(sheet.getByRole('heading',{name:'Monthly savings rate'})).toBeVisible();
