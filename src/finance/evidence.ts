@@ -2,7 +2,7 @@ import Papa from 'papaparse';
 import {z} from 'zod';
 import {currencies, isDate, parseAmount} from '../core.ts';
 import {decimal,exactDecimal,moment,type Book} from './journal.ts';
-import {brokerageSchema} from './broker.ts';
+import {brokerCashParser,brokerageSchema,brokerStatements} from './broker.ts';
 import {exchangeDocument} from './exchange-schema.ts';
 import {payroll,payrollTotals} from './payroll.ts';
 import type {ScanSummary} from './documents/ocr.ts';
@@ -38,7 +38,7 @@ export const scanReviewSchema=z.strictObject({count:z.number().int().positive().
 export const documentSchema = z.strictObject({
   id:hash, name:fileName, importedAt:timestamp,
   format:z.enum(['csv','payroll','balance','pdf','image','image-note','unsupported','exchange']),
-  brokerage:brokerageSchema.optional(),exchange:exchangeDocument.optional(),
+  brokerage:brokerageSchema.optional(),brokerageSections:z.array(brokerageSchema).min(1).max(20).optional(),exchange:exchangeDocument.optional(),
   parser:identifier, status:z.enum(['parsed','unsupported']), extraction:z.literal('ocr').optional(),
   scanReview:scanReviewSchema.extend({at:timestamp}).optional(),
   wealth:z.strictObject({asOf:date,positions:z.array(z.strictObject({
@@ -251,6 +251,10 @@ export function validateEvidence(raw:unknown,book:Book): Evidence {
     if(packet&&(!documents.get(packet)?.exchange?.packageVersion||batchByDocument.get(packet)!==batchByDocument.get(document.id))) {
       throw new Error('invalidEvidence');
     }
+    const brokers=brokerStatements(document);
+    if(new Set(brokers.map(item=>item.broker+'/'+item.account)).size!==brokers.length||
+      brokers.length&&document.format!=='pdf'||document.brokerageSections&&!document.brokerage||
+      document.parser===brokerCashParser&&(!document.brokerage?.cash?.length||document.brokerageSections)) throw new Error('invalidEvidence');
     const matched = document.format === 'pdf' ? Boolean(document.report || document.payroll || document.wealth || document.brokerage) :
       document.format === 'csv' ? Boolean(document.rows?.length||document.exchange&&document.report) :
       document.format === 'payroll' ? Boolean(document.payroll) :

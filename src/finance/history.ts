@@ -1,3 +1,4 @@
+import {brokerBankType,brokerCashParser} from './broker.ts';
 import {isDate,singaporeDate} from '../core.ts';
 import {rowLocator, validateEvidence,type Evidence,type EvidenceDocument} from './evidence.ts';
 import {accountKey,append,balancesOn,systemAccount,type Book} from './journal.ts';
@@ -7,8 +8,20 @@ const canonicalBank=(value:string)=>/^(DBS|POSB|DBS\s*\/\s*POSB)$/i.test(value)?
 
 export function cleanStatement(document:EvidenceDocument) {
   const {report,rows,statementCheck} = document;
-  if (!['dbs-posb-text-v1','sg-bank-columns-v2','aurum-exchange-draft-0.1'].includes(document.parser) || !report || !rows || !statementCheck ||
+  if (!['dbs-posb-text-v1','sg-bank-columns-v2','aurum-exchange-draft-0.1',brokerCashParser].includes(document.parser) || !report || !rows || !statementCheck ||
     statementCheck.discrepancy !== '0' || statementCheck.mismatch.length) return false;
+  if(document.parser===brokerCashParser) {
+    const statement=document.brokerage,section=statement?.cash?.[0];
+    if(!section||statement.cash?.length!==1||statement.broker!==report.institution||statement.from!==report.from||
+      statement.to!==report.to||section.currency!==report.currency||section.opening!==report.opening||
+      section.closing!==report.closing||section.rows.length!==rows.length||rows.some((row,index)=>{
+        const item=section.rows[index];
+        return brokerBankType(item)!==row.type||item.date.date!==row.posted||item.amount!==row.amount||
+          item.balance!==row.observedBalance||item.reference!==row.reference||item.related!==row.transferRef||
+          item.locator!==rowLocator(row,index)||(row.sourceAccount??row.account)!==statement.account||
+          (index>0&&rows[index-1].posted>row.posted);
+      })) return false;
+  }
   let balance=BigInt(report.opening);
   for (const row of rows) {
     if (canonicalBank(row.institution) !== canonicalBank(report.institution) || row.account !== report.account || row.currency !== report.currency ||

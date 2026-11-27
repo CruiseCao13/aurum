@@ -6,6 +6,7 @@ import type {FileRecord} from './repository.ts';
 import {type OriginalFiles,maxUnifiedFileBytes,supportedFile} from './archive.ts';
 import {decode,sha256} from './crypto.ts';
 import {HttpError} from './state.ts';
+import {brokerCashParser} from '../finance/broker.ts';
 import {bankSource,bankRows,documentSchema,geometryBankParser,emptyEvidence,evidenceSchema,rowLocator,scanReviewSchema,stageBatch,validateEvidence,type Evidence,type EvidenceDocument} from '../finance/evidence.ts';
 import {confirmBatch,decide,exceptions,resolveOverlap,undoBatch,undoDecision} from '../finance/reconciliation.ts';
 import {disableRule,rememberRule} from '../finance/review.ts';
@@ -117,7 +118,7 @@ export class UnifiedEvidence {
     const {batch,mime,account,scanReview}=input.data;
     const draft=input.data.document;
     if(draft.exchange||draft.scanReview||draft.rows?.some(row=>row.review||row.category||
-      draft.parser!==geometryBankParser&&(row.observedBalance!==undefined||row.referenceKind))) throw new HttpError(422,'invalid_evidence');
+      ![geometryBankParser,brokerCashParser].includes(draft.parser)&&(row.observedBalance!==undefined||row.referenceKind))) throw new HttpError(422,'invalid_evidence');
     if(draft.extraction==='ocr'&&(!scanReview||!['application/pdf','image/png','image/jpeg'].includes(mime)||
       scanReview.count!==draft.rows?.length||scanReview.opening!==draft.report?.opening||scanReview.closing!==draft.report?.closing||
       !draft.rows||draft.rows.some(row=>row.observedBalance===undefined)||!cleanStatement(draft))) throw new HttpError(422,'scan_review_required');
@@ -171,7 +172,7 @@ export class UnifiedEvidence {
     const original=await this.original(document.id);
     if(original&&!upgrade) throw new HttpError(409,'duplicate_original');
     if((!existing||upgrade)&&evidence.batches.some(item=>item.id===batch)) throw new HttpError(409,'duplicate_batch');
-    if(document.report&&document.parser===geometryBankParser) {
+    if(document.report&&[geometryBankParser,brokerCashParser].includes(document.parser)) {
       const active=new Set(evidence.batches.filter(item=>item.status==='confirmed').flatMap(item=>item.documents));
       bankOverlap(evidence.documents.filter(doc=>active.has(doc.id)&&doc.id!==document.id))(document);
     }

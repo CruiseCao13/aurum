@@ -12,15 +12,43 @@ const fill=z.strictObject({
   reference:token,symbol:token,currency,side:z.enum(['buy','sell']),quantity:positive,price:positive,fee:minor,
   activity:moment,locator:z.string().regex(/^P\d+:R\d+$/)
 });
+export const brokerCashParser='sg-broker-cash-v1';
+const cashKind=z.enum(['deposit','withdrawal','buy','sell','dividend','interest','fee','tax','fx','unknown']);
+const signedMinor=z.string().regex(/^-?(0|[1-9]\d{0,23})$/);
+const cashLine=z.strictObject({date:moment,kind:cashKind,label:z.string().min(1).max(180),amount:signedMinor,
+  balance:signedMinor,reference:token,related:token.optional(),locator:z.string().regex(/^P\d+:R\d+$/)});
+const cashSection=z.strictObject({currency,opening:signedMinor,closing:signedMinor,rows:z.array(cashLine).min(1).max(1000)})
+  .refine(section=>new Set(section.rows.map(row=>row.reference)).size===section.rows.length);
+export function brokerBankType(row:z.infer<typeof cashLine>) {
+  const units=BigInt(row.amount);
+  if(row.kind==='deposit'&&units>0n||row.kind==='withdrawal'&&units<0n) return 'transfer';
+  if((row.kind==='dividend'||row.kind==='interest')&&units>0n||(row.kind==='fee'||row.kind==='tax')&&units<0n) return row.kind;
+  return undefined;
+}
+export function reconcileBrokerCash(section:z.infer<typeof cashSection>) {
+  let balance=BigInt(section.opening);
+  const mismatch:string[]=[];
+  for(const row of section.rows) {
+    balance+=BigInt(row.amount);
+    if(balance!==BigInt(row.balance)) mismatch.push(row.locator);
+  }
+  return {discrepancy:String(BigInt(section.closing)-balance),mismatch};
+}
+
 const holding=z.strictObject({symbol:token,currency,opening:decimal,closing:decimal,marketValue:minor,locator:z.string().regex(/^P\d+:R\d+$/)});
 export const brokerageSchema=z.strictObject({
   broker:z.enum(['Tiger','Moomoo']),account:token,from:day,to:day,
-  fills:z.array(fill).max(250),positions:z.array(holding).max(250)
+  fills:z.array(fill).max(250),positions:z.array(holding).max(250),cash:z.array(cashSection).max(20).optional()
 }).refine(item=>item.from<=item.to&&
   new Set(item.fills.map(row=>row.reference)).size===item.fills.length&&
   new Set(item.positions.map(row=>row.symbol+'/'+row.currency)).size===item.positions.length&&
-  item.fills.every(row=>row.activity.date>=item.from&&row.activity.date<=item.to));
+  item.fills.every(row=>row.activity.date>=item.from&&row.activity.date<=item.to)&&
+  (item.cash??[]).every(section=>section.rows.every(row=>row.date.date>=item.from&&row.date.date<=item.to))&&
+  new Set(item.cash?.map(section=>section.currency)).size===(item.cash?.length??0));
 export type BrokerageStatement=z.infer<typeof brokerageSchema>;
+export const brokerStatements=(document:Pick<Evidence['documents'][number],'brokerage'|'brokerageSections'>)=>
+  [...document.brokerage?[document.brokerage]:[],...document.brokerageSections??[]];
+
 type Lot={quantity:bigint;cost:bigint};
 const precision=10n**16n;
 function qty(value:string) {
@@ -51,10 +79,12 @@ export function brokeragePerformance(evidence:Evidence,from:string,to:string):Br
   const confirmed=new Set(evidence.batches.filter(batch=>batch.status==='confirmed').flatMap(batch=>batch.documents));
   const groups=new Map<string,Array<{doc:string;statement:BrokerageStatement}>>();
   for(const item of evidence.documents) {
-    const s=item.brokerage;
-    if(!confirmed.has(item.id)||!s||s.to>to) continue;
-    const id=s.broker+'/'+s.account;
-    groups.set(id,[...groups.get(id)??[],{doc:item.id,statement:s}]);
+    if(!confirmed.has(item.id)) continue;
+    for(const s of brokerStatements(item)) {
+      if(s.to>to) continue;
+      const id=s.broker+'/'+s.account;
+      groups.set(id,[...groups.get(id)??[],{doc:item.id,statement:s}]);
+    }
   }
   const output:BrokerPerformance[]=[];
   for(const documents of groups.values()) {
