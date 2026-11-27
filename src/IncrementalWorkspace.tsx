@@ -1,4 +1,4 @@
-import {useEffect,useRef,useState,type FormEvent} from 'react';
+import {useEffect,useMemo,useRef,useState,type FormEvent} from 'react';
 import {ArrowRight,ChartNoAxesCombined,CirclePlus,Layers3,Settings2,Wallet} from 'lucide-react';
 import {QuotePanel} from './QuotePanel.tsx';
 import {BrandIcon} from './Brand.tsx';
@@ -15,9 +15,9 @@ const tabs={overview:Layers3,assets:Wallet,capture:CirclePlus,markets:ChartNoAxe
 type Tab=keyof typeof tabs;
 const currentTab=():Tab=>Object.hasOwn(tabs,location.hash.slice(1))?location.hash.slice(1) as Tab:'overview';
 function currentMonth() {return singaporeDate().slice(0,7);}
-function money(units:bigint,currency:Currency,language:string) {
+function money(units:bigint,currency:Currency,numbers:Intl.NumberFormat) {
   const [whole,fraction]=asDecimal(units).replace(/^-/,'').split('.');
-  return (units<0n?'−':'')+currency+' '+new Intl.NumberFormat(language).format(BigInt(whole))+'.'+fraction;
+  return (units<0n?'−':'')+currency+' '+numbers.format(BigInt(whole))+'.'+fraction;
 }
 function note(data:FormData,key:string){return String(data.get(key)??'').trim();}
 function owned(id:string,label:string,currency:Currency):JournalAccount {
@@ -47,7 +47,11 @@ export function IncrementalWorkspace() {
   const t=(key:Key)=>copy[key][zh?1:0];
   const tr=(en:string,han:string)=>zh?han:en;
   const date=singaporeDate();
-  const format=(amount:bigint,code:Currency)=>masked?'••••':money(amount,code,zh?'zh-SG':'en-SG');
+  const locale=zh?'zh-SG':'en-SG';
+  const numbers=useMemo(()=>new Intl.NumberFormat(locale),[locale]);
+  const dates=useMemo(()=>new Intl.DateTimeFormat(locale,{timeZone:'UTC',dateStyle:'medium'}),[locale]);
+  const month=useMemo(()=>new Intl.DateTimeFormat(locale,{timeZone:'UTC',month:'long'}),[locale]);
+  const format=(amount:bigint,code:Currency)=>masked?'••••':money(amount,code,numbers);
   const chart=view?.chart??[];
   const wallets=chart.filter(item=>item.role==='asset'||item.role==='liability');
   const cash=chart.filter(item=>item.role==='asset'&&item.ownership?.purpose==='cash');
@@ -169,13 +173,13 @@ export function IncrementalWorkspace() {
     <main className="workspace">
       <header className="top"><a className="top-brand" href="#overview"><BrandIcon/><span className="wordmark">Aurum</span></a>
         <button className="secondary compact" aria-pressed={masked} onClick={()=>setMasked(!masked)}>{t('privacy')}</button></header>
-      <div className="content"><div className="page-header"><h1>{t(tab)}</h1><time dateTime={date}>{date}</time></div>
+      <div className="content"><div className="page-header"><h1>{t(tab)}</h1><time dateTime={date}>{dates.format(new Date(date))}</time></div>
         {!proposal&&showError()}{notice&&<p className="message" role="status">{t(notice)}</p>}
         {!proposal&&needsSync&&<button className="secondary" disabled={pending} onClick={reload}>{t('cloudRefresh')}</button>}
         {tab==='overview'&&<>
           <section className="hero"><div className="hero-amount"><p className="eyebrow">{t('net')}</p>
             <p className="net-number">{!wallets.length?'—':total===null?t('uncertainty'):format(total,currency)}</p></div></section>
-          <section className="panel incremental-section"><h2 className="section-title">{t('monthly')}</h2>
+          <section className="panel incremental-section"><h2 className="section-title">{month.format(new Date(date))+(zh?'':' ')+t('monthly')}</h2>
             {view.monthly.length?view.monthly.map(row=><div className="row" key={row.currency+row.kind}>
               <span className="row-label">{row.kind==='investment'?tr('Investment cash flow','投资现金流'):t(row.kind)}</span>
               <strong className="row-value">{format(BigInt(row.units),row.currency)}</strong></div>)
@@ -193,7 +197,9 @@ export function IncrementalWorkspace() {
               const wallet=wallets.find(item=>item.id===account)!;
               const amount=event.postings.find(line=>line.account===account)?.units??'0';
               const canReverse=event.posted&&!event.reverses&&['income','expense','transfer'].includes(event.kind);
-              return <div className="row" key={seq}><span className="row-label">{event.memo||event.kind}<small>{event.posted??tr('Opening','期初')}</small></span>
+              const kind=event.kind==='expense'?tr('Expense','支出'):['income','transfer','reversal'].includes(event.kind)
+                ? t(event.kind as 'income'|'transfer'|'reversal') : tr('Ledger entry','账本记录');
+              return <div className="row" key={seq}><span className="row-label">{event.memo||kind}<small>{event.posted?dates.format(new Date(event.posted)):tr('Opening','期初')}</small></span>
                 <strong className="row-value">{format(BigInt(amount),wallet.currency)}</strong>
                 {canReverse&&<button className="secondary compact" disabled={pending||needsSync} onClick={()=>proposeReversal(event)}>{t('undo')}</button>}
               </div>;

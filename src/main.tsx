@@ -690,4 +690,4 @@ function App() {
     </Modal>}
   </div>;
 }
-createRoot(document.getElementById('root')!).render(import.meta.env.VITE_AURUM_INCREMENTAL === 'true' ? <IncrementalWorkspace/> : <App/>);
+createRoot(document.getElementById('root')!).render(privateMode && import.meta.env.VITE_AURUM_INCREMENTAL === 'true' ? <IncrementalWorkspace/> : <App/>);
