@@ -1,4 +1,5 @@
 import {BrokerStatementReview,brokerSelection,brokerTargets,emptyBrokerChoice,type BrokerChoice} from './BrokerStatementReview.tsx';
+import {eligibleBrokerCashWallets} from './finance/broker-wallets.ts';
 import {LedgerOriginal} from './LedgerOriginal.tsx';
 import {CheckCircle2,FileText,Upload} from 'lucide-react';
 import {useEffect,useRef,useState,type ChangeEvent} from 'react';
@@ -237,7 +238,8 @@ export function UnifiedImportPanel({revision,refresh,zh,format,chart,newAccount,
     return {action:'confirm-broker',id,mappings:brokerSelection(doc,choice),edits:Object.values(choice.edits)};
   };
   const brokerReady=(id:string,doc:EvidenceDocument)=>!Object.values(brokerChoice(id).invalid).some(Boolean)&&
-    brokerSelection(doc,brokerChoice(id)).every(item=>item.wallet);
+    brokerSelection(doc,brokerChoice(id)).every((item,_,all)=>eligibleBrokerCashWallets(chart,item.currency,
+      new Set(all.filter(other=>other!==item).map(other=>other.wallet))).some(wallet=>wallet.id===item.wallet));
   function confirmDrafts() {
     void perform(async()=>{
       let nextRevision=revision,posted=0,stored=0,skipped=0;
