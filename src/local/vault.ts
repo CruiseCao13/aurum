@@ -1,3 +1,4 @@
+import {exportSegmented,importSegmented,isSegmentedBackup} from './segmented-backup.ts';
 import Dexie,{type Table} from 'dexie';
 import type {SqlJsStatic} from 'sql.js';
 import {maxUnifiedFileBytes,supportedFile,type OriginalFiles} from '../server/archive.ts';
@@ -11,7 +12,7 @@ import type {JournalEvent} from '../finance/journal.ts';
 import {emptyState} from '../store.ts';
 import {BrowserLedgerStorage} from './sqlite.ts';
 import {localKey,newSalt,openLocal,sealLocal,type Sealed} from './crypto.ts';
-import {localPacket,packOriginal,readPacket,type LocalPacket} from './backup.ts';
+import {decryptBackup,localPacket,packOriginal,readPacket,type LocalPacket} from './backup.ts';
 
 type VaultRecord=Sealed & {id:'ledger';format:1;salt:Uint8Array<ArrayBuffer>;generation:string};
 type OriginalRecord=Sealed & {id:string};
@@ -91,7 +92,10 @@ export class LocalVault {
     } finally {raw.fill(0);}
   }
   private async store(before:VaultRecord,storage:BrowserLedgerStorage,originals:Map<string,OriginalRecord>,backup?:VaultSnapshot) {
-    const record=await this.sealed(storage);
+    await this.persist(before,await this.sealed(storage),originals,backup);
+  }
+
+  private async persist(before:VaultRecord,record:VaultRecord,originals:Map<string,OriginalRecord>,backup?:VaultSnapshot) {
     await this.db.transaction('rw',this.db.vault,this.db.originals,this.db.recovery,async()=>{
       this.assertOpen();
       if((await this.db.vault.get('ledger'))?.generation!==before.generation) throw new HttpError(409,'revision_conflict');
@@ -150,6 +154,59 @@ export class LocalVault {
     }));
   }
 
+  async exportBackup(password:string) {
+    const record=await this.record();
+    const storage=await this.load(record);
+    try {
+      const result=await exportSegmented(new IncrementalLedger(storage),
+        this.originals(new Map(),id=>this.db.originals.get(id)),password);
+      if((await this.record()).generation!==record.generation) throw new HttpError(409,'backup_source_changed');
+      return result;
+    } finally {storage.close();}
+  }
+
+  private async rebaseRestore(storage:BrowserLedgerStorage,revision:number) {
+    const db=storage.withSession();
+    await db.batch([
+      db.prepare('DELETE FROM ledger_receipt'),
+      db.prepare('UPDATE ledger_head SET revision=?').bind(revision)
+    ]);
+  }
+
+  async prepareBackup(file:Blob,credential:string) {
+    const anchor=await this.record();
+    const previous=await this.load(anchor);
+    let revision:number;
+    try {revision=(await new IncrementalLedger(previous).assertReadable()).revision;}
+    finally {previous.close();}
+    const recovered=new BrowserLedgerStorage(this.sql,this.migrations);
+    const originals=new Map<string,OriginalRecord>();
+    const files=this.originals(originals,async()=>undefined);
+    try {
+      const ledger=new IncrementalLedger(recovered);
+      if(await isSegmentedBackup(file)) {
+        await importSegmented(file,ledger,files,credential);
+      } else {
+        const {data,originals}=await decryptBackup(file,credential);
+        await new UnifiedEvidence(recovered,ledger).migrate({id:crypto.randomUUID(),hash:crypto.randomUUID(),revision:0},
+          {...(data.legacy??emptyState()),journal:data.book,evidence:data.evidence},originals,files);
+      }
+      const manifest=await ledger.backupStart();
+      await this.rebaseRestore(recovered,revision+1);
+      const prepared=await this.sealed(recovered);
+      return {
+        events:manifest.through,originals:manifest.originals?.length??0,
+        accounts:manifest.accounts.filter(account=>!account.componentOf&&['asset','liability'].includes(account.role)).length,
+        apply:async(password:string)=>{
+          const backup=await this.snapshot();
+          if(backup.record.generation!==anchor.generation) throw new HttpError(409,'revision_conflict');
+          (await openLocal(await localKey(password,this.salt),anchor,stateContext(anchor))).fill(0);
+          await this.persist(anchor,prepared,originals,backup);
+        }
+      };
+    } finally {recovered.close();}
+  }
+
   async exportPacket():Promise<LocalPacket> {
     const source=await this.snapshot();
     const storage=await this.load(source.record);
@@ -191,7 +248,7 @@ export class LocalVault {
         await new UnifiedEvidence(storage,ledger).migrate({id:crypto.randomUUID(),hash:await sha256(bytes),revision:0},
           {...(validated.data.legacy??emptyState()),journal:validated.data.book,evidence:validated.data.evidence},
           validated.originals,this.originals(pending,async()=>undefined));
-        await storage.withSession().prepare('UPDATE ledger_head SET revision=?').bind(revision+1).all();
+        await this.rebaseRestore(storage,revision+1);
         await this.store(backup.record,storage,pending,backup);
       } finally {storage.close();}
     } finally {previous.close();}
@@ -209,7 +266,7 @@ export class LocalVault {
     const restore=await this.load(previous.vault);
     try {
       const revision=(await new IncrementalLedger(existing).assertReadable()).revision;
-      await restore.withSession().prepare('UPDATE ledger_head SET revision=?').bind(revision+1).all();
+      await this.rebaseRestore(restore,revision+1);
       await this.store(current.record,restore,new Map(previous.originals.map(file=>[file.id,file])),current);
     } finally {existing.close();restore.close();}
   }

@@ -6,7 +6,7 @@ import {IncrementalWorkspace} from './IncrementalWorkspace.tsx';
 import {installLocalTransport} from './incremental-client.ts';
 import {saveDownload} from './LedgerOriginal.tsx';
 import {LocalDatabase,LocalVault} from './local/vault.ts';
-import {decryptBackup,encryptBackup,localBackupLimit,type LocalPacket} from './local/backup.ts';
+import {segmentedArchiveLimit} from './local/segmented-backup.ts';
 
 const rawMigrations=import.meta.glob<string>('../migrations/*.sql',{eager:true,query:'?raw',import:'default'});
 const migrations=Object.keys(rawMigrations).sort().map(name=>rawMigrations[name]);
@@ -79,7 +79,7 @@ function LocalDataPanel({vault,onRestored}:{vault:LocalVault;onRestored:()=>void
   const zh=document.documentElement.lang.startsWith('zh');
   const tr=(en:string,cn:string)=>zh?cn:en;
   const [message,setMessage]=useState(''),[fault,setFault]=useState(''),[busy,setBusy]=useState(false);
-  const [file,setFile]=useState<File>(),[preview,setPreview]=useState<{packet:LocalPacket;generation:string}>();
+  const [file,setFile]=useState<File>(),[preview,setPreview]=useState<Awaited<ReturnType<LocalVault['prepareBackup']>>>();
   const [recovery,setRecovery]=useState(false),[reviewPrevious,setReviewPrevious]=useState(false);
   useEffect(()=>{void vault.hasRecovery().then(setRecovery,()=>{});},[vault]);
   function perform(event:FormEvent<HTMLFormElement>,work:(phrase:string)=>Promise<void>) {
@@ -97,36 +97,36 @@ function LocalDataPanel({vault,onRestored}:{vault:LocalVault;onRestored:()=>void
   }
   return <div className="form">
     <form className="form" onSubmit={event=>perform(event,async phrase=>{
-      const archive=await encryptBackup(await vault.exportPacket(),phrase);
-      saveDownload(archive,'Aurum-'+new Date().toISOString().slice(0,10)+'.aurum');
+      const archive=await vault.exportBackup(phrase);
+      saveDownload(archive,'Aurum-'+new Date().toISOString().slice(0,10)+'.zip');
       setMessage(tr('Encrypted backup ready to save in Files.','加密备份已生成，可保存到「文件」。'));
     })}>
       <label>{tr('New backup password','新备份密码')}<input type="password" name="phrase" minLength={12} maxLength={256}
         autoComplete="new-password" required disabled={busy}/></label>
       <button type="submit" className="secondary compact" disabled={busy}>{tr('Download encrypted backup','下载加密备份')}</button>
     </form>
-    <label>{tr('Select a local backup','选择本机备份')}<input className="file-choice" type="file" accept=".aurum,application/octet-stream" disabled={busy}
+    <label>{tr('Select a local backup','选择本机备份')}<input className="file-choice" type="file" accept=".aurum,.zip,application/zip,application/octet-stream" disabled={busy}
       onChange={event=>{
         const current=event.currentTarget,chosen=current.files?.[0];
         current.value='';setFile(undefined);setPreview(undefined);setFault('');setMessage('');
-        if(chosen&&chosen.size>localBackupLimit) {setFault(tr('The backup exceeds 64 MiB.','备份超过 64 MiB。'));return;}
+        if(chosen&&chosen.size>segmentedArchiveLimit) {setFault(tr('The backup exceeds 2 GiB.','备份超过 2 GiB。'));return;}
         setFile(chosen);
       }}/></label>
     {file&&!preview&&<form className="form" onSubmit={event=>perform(event,async phrase=>{
-      const generation=await vault.restorePoint();
-      const result=await decryptBackup(file,phrase);
-      setPreview({packet:result.data,generation});setMessage('');
+      setPreview(await vault.prepareBackup(file,phrase));setMessage('');
     })}>
       <strong dir="auto">{file.name}</strong>
+      <p className="muted">{tr('For a Worker ZIP, enter its backup key on this device. A keyring JSON is also accepted.',
+        'Worker ZIP 使用对应备份密钥。在本机输入即可，也可填写密钥集 JSON。')}</p>
       <label>{tr('Backup password','备份密码')}<input type="password" name="phrase" aria-label={tr('Backup password','备份密码')} required
-        minLength={12} maxLength={256} autoComplete="off" disabled={busy}/></label>
+        minLength={12} maxLength={4096} autoComplete="off" disabled={busy}/></label>
       <button className="secondary compact" disabled={busy}>{tr('Verify backup','验证备份')}</button>
     </form>}
     {preview&&<form className="form" onSubmit={event=>perform(event,async phrase=>{
-      await vault.replace(preview.packet,preview.generation,phrase);
+      await preview.apply(phrase);
       onRestored();
     })}>
-      <p>{tr('Verified backup','备份已验证')} · {preview.packet.book.events.length} {tr('entries','笔交易')} · {preview.packet.files.length} {tr('originals','份原件')}</p>
+      <p>{tr('Verified backup','备份已验证')} · {preview.events} {tr('entries','笔交易')} · {preview.originals} {tr('originals','份原件')}</p>
       <p>{tr('Restoring replaces this ledger. A recovery copy is saved on this device first.',
         '恢复会替换当前账本。系统先在此设备保留恢复副本。')}</p>
       <label>{tr('Confirm with ledger password','用账本密码确认')}<input type="password" name="phrase" required

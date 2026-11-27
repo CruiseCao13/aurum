@@ -237,3 +237,83 @@ test('bank and broker cash statements settle one transfer without income or adde
     assert.equal(backup.evidence.links.length,3);
   } finally {await db.delete();}
 });
+
+test('Worker ZIP migrates original hashes and ledger projections after isolated verification',async()=>{
+  const {backupSegments}=await import('../src/server/segments.ts');
+  const {Encryption}=await import('../src/server/crypto.ts');
+  const {UnifiedEvidence}=await import('../src/server/unified-evidence.ts');
+  const {emptyState}=await import('../src/store.ts');
+  const {zipSync}=await import('fflate');
+  const storage=new BrowserLedgerStorage(sql,migrations),ledger=new IncrementalLedger(storage);
+  const records=new Map<string,Uint8Array<ArrayBuffer>>();
+  const files={save:async(file:{id:string},bytes:Uint8Array<ArrayBuffer>)=>{records.set(file.id,bytes);},
+    read:async(file:{id:string})=>records.get(file.id)!};
+  const csv=bankHeader+'\nPOSB,test,WORKER-LEG,'+posted+','+posted+',,SGD,5.21,income,Synthetic Worker original,,';
+  const {document,digest,bytes}=await prepareEvidenceFile(new File([csv],'worker.csv'),at);
+  const evidence=new UnifiedEvidence(storage,ledger);
+  const equity=systemAccount('equity','SGD','worker-opening');
+  const starting=pair({id:'starting',posted,recordedAt:at,sourceKeys:[]},'opening',account,equity,2000n);
+  await evidence.migrate({id:'accounts',revision:0,hash:'accounts'},
+    {...emptyState(),journal:{version:2,accounts:[account,equity],events:[starting]}},[],files);
+  await evidence.stage({id:'original',revision:1,hash:'original'},
+    {document,batch:'from-worker',mime:'text/csv',account:account.id,bytes:base64(new Uint8Array(bytes))},files);
+  await evidence.action({id:'confirmed',revision:2,hash:'confirmed'},{action:'confirm',id:'from-worker'});
+  const rawKey=base64(crypto.getRandomValues(new Uint8Array(32)));
+  const crypt=new Encryption('backup','test-key',JSON.stringify({'test-key':rawKey}));
+  const id=crypto.randomUUID(),segments:Record<string,Uint8Array>={};
+  for await(const segment of backupSegments(ledger,crypt,id,files))
+    segments[id+'/'+segment.part+'.ae1']=new TextEncoder().encode(segment.raw);
+  const zip=new Blob([Uint8Array.from(zipSync(segments,{level:0}))]);
+  const db=new LocalDatabase('worker-target-'+crypto.randomUUID());
+  try {
+    const target=await LocalVault.open(db,sql,migrations,phrase,true);
+    await assert.rejects(target.prepareBackup(zip,base64(crypto.getRandomValues(new Uint8Array(32)))));
+    const last=Object.keys(segments).at(-1)!;
+    const malformed={...segments};delete malformed[last];
+    await assert.rejects(target.prepareBackup(new Blob([Uint8Array.from(zipSync(malformed,{level:0}))]),rawKey));
+    const plan=await target.prepareBackup(zip,rawKey);
+    assert.equal(plan.events,2);
+    assert.equal(plan.originals,1);
+    assert.equal((await (await send(target,'/overview?month='+posted.slice(0,7))).json()).sequence,0);
+    await assert.rejects(plan.apply('wrong workspace passphrase'));
+    await plan.apply(phrase);
+    const restored=await target.exportPacket();
+    assert.deepEqual(restored.book.events,await ledger.backupEvents(0,2));
+    assert.equal(restored.files[0].id,digest);
+    assert.equal(await (await send(target,'/evidence/originals/'+digest)).text(),csv);
+    const report=await (await send(target,'/reports?from='+posted+'&to='+posted)).json();
+    assert.equal(report.currencies[0].net,'2521');
+    assert.equal(report.currencies[0].income,'521');
+    assert.deepEqual((await (await send(target,'/overview?month='+posted.slice(0,7))).json()).balances,
+      (await ledger.overview(posted.slice(0,7))).balances);
+    const localArchive=await target.exportBackup(phrase);
+    const stale=await target.prepareBackup(localArchive,phrase);
+    const updated=await send(target,'/accounts',{id:account.id,name:'Synthetic updated bank',profile:{kind:'bank'}},1);
+    assert.equal(updated.status,200,await updated.text());
+    await assert.rejects(stale.apply(phrase),/revision_conflict/);
+    assert.equal((await target.exportPacket()).book.accounts.find(item=>item.id===account.id)?.label,'Synthetic updated bank');
+  } finally {storage.close();await db.delete();}
+});
+
+test('an IndexedDB quota failure retains the prior ledger and original inventory',async()=>{
+  const db=new LocalDatabase('quota-target-'+crypto.randomUUID());
+  try {
+    const vault=await LocalVault.open(db,sql,migrations,phrase,true);
+    const wallet=await send(vault,'/commands',{accounts:[account],events:[]},0);
+    assert.equal(wallet.status,200,await wallet.text());
+    const csv=bankHeader+'\nPOSB,test,QUOTA-X,'+posted+','+posted+',,SGD,5.21,income,Synthetic quota case,,';
+    const {document,bytes,digest}=await prepareEvidenceFile(new File([csv],'quota.csv'),at);
+    const request={document,batch:'retry',mime:'text/csv',account:account.id,bytes:base64(new Uint8Array(bytes))};
+    const prior=(await db.vault.get('ledger'))!.generation;
+    const fail=()=>{throw new DOMException('synthetic simulated quota','QuotaExceededError');};
+    db.vault.hook('updating',fail);
+    const rejected=await send(vault,'/evidence/stage',request,1);
+    db.vault.hook('updating').unsubscribe(fail);
+    assert.equal(rejected.status,413,await rejected.text());
+    assert.equal((await db.vault.get('ledger'))!.generation,prior);
+    assert.equal(await db.originals.get(digest),undefined);
+    const retry=await send(vault,'/evidence/stage',request,1);
+    assert.equal(retry.status,200,await retry.text());
+    assert.equal(await (await send(vault,'/evidence/originals/'+digest)).text(),csv);
+  } finally {await db.delete();}
+});
