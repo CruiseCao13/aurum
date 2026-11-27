@@ -1,8 +1,8 @@
 export const copy = {
   overview:['Overview','总览'], assets:['Assets','资产'], capture:['Capture','录入'], markets:['Markets','市场'], settings:['Settings','设置'],
   demo:['Demo workspace','演示工作区'], demoOnly:['Synthetic data only','仅使用合成数据'], enter:['Enter demo','进入演示'],
-  welcome:['A clear view of what you own.','清晰掌握自己的财务状况。'], loginNote:['Explore with sample data. No credentials required.','使用示例数据体验，无需输入凭证。'],
-  net:['Net worth','净资产'], trend:['Net worth trend','净资产走势'], snapshot:['Snapshot','快照'], change:['Change over period','区间变动'],
+  welcome:['Build wealth with clarity.','看清当下，积累长期财富。'], loginNote:['Explore with sample data. No credentials required.','使用示例数据体验，无需输入凭证。'],
+  grossAssets:['Total assets','总资产'], net:['Net worth','净资产'], trend:['Net worth trend','净资产走势'], snapshot:['Snapshot','快照'], change:['Change over period','区间变动'],
   detail:['View trend details','查看走势详情'], all:['All','全部'], month:['1M','1 月'], year:['1Y','1 年'],
   allocation:['Asset breakdown','资产构成'], monthly:['cash flow','现金流'], income:['Income','收入'], expense:['Expenses','支出'],
   saved:['Net cash flow','净现金流'], contributions:['Contributions','资金投入'], marketReturn:['Market movement','市场变动'],

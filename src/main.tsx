@@ -1,14 +1,15 @@
 import {useEffect, useRef, useState, type FormEvent, type ReactNode} from 'react';
 import {createRoot} from 'react-dom/client';
-import {ArrowDownLeft, ArrowRight, ArrowUpRight, Building2, ChartNoAxesCombined, ChevronRight, CirclePlus, Coins, Eye, EyeOff, Gauge, Gem, Landmark, Settings2, Wallet, X} from 'lucide-react';
+import {ArrowDownLeft, ArrowRight, ArrowUpRight, Building2, ChartNoAxesCombined, ChevronRight, CirclePlus, Coins, Eye, EyeOff, Layers3, Landmark, Search, Settings2, Wallet, X} from 'lucide-react';
 import {asOf, asDecimal, balance, convert, currencies, duplicate, fixtureFx, kinds, parseAmount, singaporeDate, transfer, valuation, type Account, type Currency, type Entry, type Kind} from './core.ts';
 import {accountNames, holdings} from './fixtures.ts';
 import {copy, type Key} from './labels.ts';
 import {initial, load, save, type State} from './store.ts';
 import {Trend, type Range} from './Trend.tsx';
+import {BrandIcon, HomeScreenStudy, isHomeScreenStudy} from './Brand.tsx';
 import './style.css';
 
-const destinations = {overview:Gauge, assets:Wallet, capture:CirclePlus, markets:ChartNoAxesCombined, settings:Settings2};
+const destinations = {overview:Layers3, assets:Wallet, capture:CirclePlus, markets:ChartNoAxesCombined, settings:Settings2};
 type Page = keyof typeof destinations;
 const kindIcons = {bank:Landmark, cash:Wallet, investment:ChartNoAxesCombined, receivable:ArrowDownLeft, liability:ArrowUpRight};
 const palette = ['var(--accent)', 'var(--good)', 'var(--blue)', 'var(--plum)', 'var(--bad)'];
@@ -88,6 +89,7 @@ function App() {
   };
   const dateLabel = (value: string) => new Intl.DateTimeFormat(locale,{dateStyle:'medium',timeZone:'UTC'}).format(new Date(value));
   const formatAccount = (account: Account) => money(balance(account,entries),account.currency,true);
+  const groupValue = (items: Account[]) => valuation(items.map(account => ({...account,opening:String(balance(account,entries))})),prefs.currency).total;
   const cash = active.filter(account => account.kind === 'bank' || account.kind === 'cash');
   const eligible = draftType === 'repayment' ? active.filter(account => account.kind === 'receivable' || account.kind === 'liability') : draftType === 'adjustment' ? active : cash;
   const today = singaporeDate();
@@ -222,8 +224,9 @@ function App() {
   const section = (title: Key, children: ReactNode) => <section className="panel"><h2 className="section-title">{title === 'monthly' ? (zh ? monthlyLabel+t(title) : monthlyLabel+' '+t(title)) : t(title)}</h2>{children}</section>;
   const optAccounts = (list: Account[]) => list.map(account => <option key={account.id} value={account.id}>{accountName(account)} · {account.currency}</option>);
 
+  if (isHomeScreenStudy) return <HomeScreenStudy zh={zh}/>;
   if (!logged) return <main className="login">
-    <div className="login-card"><span className="brand-icon large"><Gem size={35}/></span><div className="eyebrow">Aurum</div>
+    <div className="login-card"><BrandIcon large/><div className="wordmark">Aurum</div>
     <h1>{t('welcome')}</h1><p>{t('loginNote')}</p>
     <button className="primary" onClick={() => session(true)}>{t('enter')} <ArrowRight size={17}/></button>
     <span className="demo-badge"><span/>{t('demoOnly')}</span></div>
@@ -231,13 +234,13 @@ function App() {
 
   return <div className="shell">
     <aside className="sidebar">
-      <a className="brand" href="#overview"><span className="brand-icon"><Gem size={19}/></span>Aurum</a>
+      <a className="brand" href="#overview"><BrandIcon/><span className="wordmark">Aurum</span></a>
       <nav aria-label={t('demo')}>{Object.entries(destinations).map(([key,Icon]) =>
         <a href={'#'+key} key={key} aria-current={page === key ? 'page' : undefined}><Icon size={20}/><span>{t(key as Page)}</span></a>)}</nav>
       <div className="sidebar-foot"><span className="demo-badge"><span/>{t('demo')}</span><small>{t('version')}</small></div>
     </aside>
     <main className="workspace" id="workspace">
-      <header className="top"><div className="top-brand"><Gem size={19}/> Aurum</div><span className="demo-badge"><span/>{t('demoOnly')}</span>
+      <header className="top"><a href="#overview" className="top-brand"><BrandIcon/><span className="wordmark">Aurum</span></a><span className="demo-badge"><span/>{t('demoOnly')}</span>
         <button className="icon-btn" aria-label={t('privacy')} aria-pressed={prefs.privacy} onClick={() => preference('privacy',!prefs.privacy)}>{prefs.privacy ? <EyeOff size={19}/> : <Eye size={19}/>}</button>
       </header>
       <div className="content">
@@ -246,8 +249,13 @@ function App() {
         {!editor && !draft && !archive && errorBox}
         {notice && <p className="message" role="status">{t(notice)} {notice === 'posted' && lastPost.length > 0 && <button className="link-btn" onClick={undo}>{t('undo')}</button>}</p>}
         {page === 'overview' && <>
-          <section className="hero"><div><p className="eyebrow">{t('net')}</p><div className="net-number">{missing.length ? t('noRate') : money(total)}</div></div>
-            <div className="hero-side"><p>{t('available')}</p><strong>{money(valuation(cash.map(account => ({...account,opening:String(balance(account,entries))})),prefs.currency).total)}</strong></div>
+          <section className="hero" aria-label={t('net')}>
+            <div className="hero-amount"><p className="eyebrow">{t('net')}</p><div className="net-number">{missing.length ? t('noRate') : money(total)}</div></div>
+            <dl className="hero-metrics">
+              <div><dt>{t('grossAssets')}</dt><dd>{money(groupValue(active.filter(account => account.kind !== 'liability')))}</dd></div>
+              <div><dt>{t('liability')}</dt><dd>{money(-groupValue(active.filter(account => account.kind === 'liability')))}</dd></div>
+              <div className="hero-side"><dt>{t('available')}</dt><dd>{money(groupValue(cash))}</dd></div>
+            </dl>
           </section>
           <Trend {...trend} expand={() => setExpanded(true)}/>
           <div className="columns overview-columns">
@@ -264,11 +272,24 @@ function App() {
           <p className="muted footnote">{t('fixtureRates')} · {t('actualValue')}</p>
         </>}
         {page === 'assets' && <>
-          <div className="toolbar"><input aria-label={t('search')} placeholder={t('search')} value={search} onChange={event => setSearch(event.target.value)}/><select aria-label={t('kind')} value={filter} onChange={event => setFilter(event.target.value as Kind | '')}><option value="">{t('all')}</option>{kinds.map(kind => <option key={kind} value={kind}>{t(kind)}</option>)}</select></div>
-          {section('balance',active.filter(account => (!filter || account.kind === filter) && accountName(account).toLowerCase().includes(search.trim().toLowerCase())).map(account => {
-            const Icon = kindIcons[account.kind];
-            return <Row key={account.id} icon={<Icon size={19}/>} title={accountName(account)} subtitle={t(account.kind)} value={formatAccount(account)} action={() => setSelected(account)}/>;
-          }))}
+          <div className="assets-summary"><div><p className="eyebrow">{t('grossAssets')}</p><div className="assets-number">{money(groupValue(active.filter(account => account.kind !== 'liability')))}</div></div><div><p className="eyebrow">{t('base')}</p><strong>{prefs.currency}</strong></div></div>
+          <div className="toolbar"><div className="search-field"><Search size={18}/><input aria-label={t('search')} placeholder={t('search')} value={search} onChange={event => setSearch(event.target.value)}/></div><select aria-label={t('kind')} value={filter} onChange={event => setFilter(event.target.value as Kind | '')}><option value="">{t('all')}</option>{kinds.map(kind => <option key={kind} value={kind}>{t(kind)}</option>)}</select></div>
+          <div className="asset-groups">
+          {kinds.filter(kind => !filter || kind === filter).map(kind => {
+            const group = active.filter(account => account.kind === kind);
+            const matches = group.filter(account => accountName(account).toLowerCase().includes(search.trim().toLowerCase()));
+            const Icon = kindIcons[kind];
+            if (!matches.length) return null;
+            return <section key={kind} className="panel asset-group">
+              <header><h2>{t(kind)}</h2><strong>{money(groupValue(matches) * (kind === 'liability' ? -1n : 1n))}</strong></header>
+              {matches.map(account => {
+                const converted = convert(balance(account,entries),account.currency,prefs.currency);
+                return <Row key={account.id} icon={<Icon size={19}/>} title={accountName(account)} subtitle={account.due ? t('due')+' '+dateLabel(account.due) : account.currency}
+                  value={<>{formatAccount(account)}{account.currency !== prefs.currency && !prefs.privacy && converted !== null && <small>≈ {money(converted)}</small>}</>} action={() => setSelected(account)}/>;
+              })}
+            </section>;
+          })}
+          </div>
           {!active.some(account => (!filter || account.kind === filter) && accountName(account).toLowerCase().includes(search.trim().toLowerCase())) && <p className="message">{t('empty')}</p>}
           {state.history.some(item => item.action === 'save' || item.action === 'archive') && section('corrections',state.history.filter(item => item.action === 'save' || item.action === 'archive').slice().reverse().map((item,index) =>
             <Row key={item.at+index} title={nameOf(item.id)} subtitle={t(item.action === 'save' ? 'correctionSave' : 'correctionArchive')+' · '+dateLabel(item.at)}/>))}
