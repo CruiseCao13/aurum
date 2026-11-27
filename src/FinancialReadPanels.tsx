@@ -4,6 +4,7 @@ import {minor} from './finance/exchange.ts';
 import {useState,type FormEvent} from 'react';
 import {asDecimal,currencies,parseAmount,singaporeDate,type Currency} from './core.ts';
 import type {BrokerPerformance} from './finance/broker.ts';
+import type {brokerStatementReturns,investmentAllocation} from './finance/investment-returns.ts';
 import type {FinancialReport} from './finance/report.ts';
 import {momentInstant,type JournalAccount,type JournalEvent,type Moment} from './finance/journal.ts';
 import {describeLedgerError,requestV2,LedgerHttpError,unifiedWrite} from './incremental-client.ts';
@@ -135,7 +136,7 @@ export function TransactionPanel({chart,zh,format,revision,refresh}:{chart:Journ
   </section>;
 }
 
-type OverviewReport=FinancialReport&{revision:number;brokerage:BrokerPerformance[];brokerageSnapshots?:ExchangeSnapshot[];
+type OverviewReport=FinancialReport&{revision:number;allocation?:ReturnType<typeof investmentAllocation>;investmentReturns?:ReturnType<typeof brokerStatementReturns>;brokerage:BrokerPerformance[];brokerageSnapshots?:ExchangeSnapshot[];
   wealth:Array<{currency:Currency;opening:string;change:string|null;other:string|null}>};
 function offsetMonth(day:string,shift:number) {
   const value=new Date(day+'T00:00:00Z');
@@ -261,10 +262,25 @@ export function ReportPanel({zh,format,masked,currency}:{zh:boolean;format:Forma
             <p>{tr('Cost basis','持仓成本')} · {row.cost===null?'—':format(BigInt(row.cost),row.currency)}</p>
             <p>{tr('Realized','已实现损益')} · {row.realized===null?'—':format(BigInt(row.realized),row.currency)}</p>
             <p>{tr('Unrealized','未实现损益')} · {row.unrealized===null?'—':format(BigInt(row.unrealized),row.currency)}</p>
+            {row.average&&<p>{tr('Average-cost basis','移动平均成本')} · {format(BigInt(row.average.cost),row.currency)}
+              {row.average.realized!==null&&<> · {tr('Realized at average cost','按平均成本已实现')} {format(BigInt(row.average.realized),row.currency)}</>}</p>}
             {row.status!=='verified'&&<p className="muted">{tr('Some cost history or valuation is unavailable.','缺少部分成本历史或同日估值。')}</p>}
             <LedgerOriginal className="secondary compact" id={row.source}>{row.sourceKind==='exchange'?tr('Source package','来源数据包'):tr('Source statement','原始结单')}</LedgerOriginal>
           </div>
         </details>)}
+        {report.investmentReturns?.map(item=><details className="unified-evidence-row" key={item.broker+item.account}>
+          <summary>{item.broker} · {tr('Investment return from dated statements','结单期间的投资回报')}</summary>
+          <p>{tr('Change excluding deposits and withdrawals','扣除存提款后的变化')} · {format(BigInt(item.netInvestmentChange),item.currency)}</p>
+          <p>{tr('Time-weighted return','时间加权收益率')} · {item.twr===null?'—':
+            new Intl.NumberFormat(zh?'zh-SG':'en-SG',{style:'percent',maximumFractionDigits:2}).format(Number(item.twr))}</p>
+          <p>{tr('Annualized money-weighted return','年化资金加权收益率')} · {item.mwr===null?'—':
+            new Intl.NumberFormat(zh?'zh-SG':'en-SG',{style:'percent',maximumFractionDigits:2}).format(Number(item.mwr))}</p>
+        </details>)}
+        {!!report.allocation?.length&&<details className="unified-evidence-row">
+          <summary>{tr('Reported securities by currency','按原币查看已报告证券配置')}</summary>
+          {report.allocation.map(row=><div className="row" key={row.currency+row.symbol}><span>{row.symbol}<small>{row.currency}</small></span>
+            <strong>{new Intl.NumberFormat(zh?'zh-SG':'en-SG',{style:'percent',maximumFractionDigits:2}).format(Number(row.fraction))}</strong></div>)}
+        </details>}
         {report.categories.length>0&&<h4 className="section-title">{tr('Expenses by category','分类支出')}</h4>}
         {report.categories.map(row=><div className="row" key={row.currency+row.category}><span>{categoryLabel(row.category,zh)}</span>
           <strong className="row-value">{format(BigInt(row.units),row.currency)}</strong></div>)}

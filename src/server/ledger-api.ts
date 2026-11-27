@@ -1,5 +1,6 @@
 import {currencies,type Currency} from '../core.ts';
 import {combineExchangeHoldings,exchangeSnapshots} from '../finance/exchange-portfolio.ts';
+import {brokerStatementReturns,investmentAllocation} from '../finance/investment-returns.ts';
 import {brokeragePerformance} from '../finance/broker.ts';
 import {wealthRanges,type WealthRange} from '../finance/wealth-history.ts';
 import {day,decimalUnits,eventId} from '../finance/incremental.ts';
@@ -138,7 +139,11 @@ export async function ledgerApi(request:Request,path:string,storage:LedgerStorag
     const evidence=await new UnifiedEvidence(storage,ledger).evidence();
     if((await ledger.assertReadable()).revision!==result.revision) throw new HttpError(409,'revision_conflict');
     const snapshots=exchangeSnapshots(evidence,result.to);
-    return json({...result,brokerage:combineExchangeHoldings(brokeragePerformance(evidence,result.from,result.to),snapshots),
+    const brokerage=combineExchangeHoldings(brokeragePerformance(evidence,result.from,result.to),snapshots);
+    const allocation=investmentAllocation(brokerage.map(row=>({...row,
+      marketValue:row.status==='conflicting_statements'?null:row.marketValue})),result.to);
+    const returns=brokerStatementReturns(evidence,result.from,result.to);
+    return json({...result,brokerage,...(allocation.length?{allocation}:{}),...(returns.length?{investmentReturns:returns}:{}),
       ...(snapshots.length?{brokerageSnapshots:snapshots}:undefined)});
   }
   if(request.method==='GET'&&path==='/events') {

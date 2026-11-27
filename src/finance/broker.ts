@@ -57,6 +57,7 @@ function qty(value:string) {
 }
 export type BrokerPerformance={broker:'Tiger'|'Moomoo';account:string;symbol:string;currency:Currency;asOf:string;quantity?:string;
   cost:string|null;realized:string|null;unrealized:string|null;marketValue:string|null;source:string;sourceKind?:'exchange';
+  average?:{cost:string;realized:string|null;unrealized:string|null};
   status:'verified'|'missing_history'|'conflicting_statements'|'missing_valuation'};
 
 export function indicatedHoldingValue(position:BrokerPerformance,quote:{
@@ -89,7 +90,7 @@ export function brokeragePerformance(evidence:Evidence,from:string,to:string):Br
   const output:BrokerPerformance[]=[];
   for(const documents of groups.values()) {
     const ordered=documents.slice().sort((a,b)=>a.statement.from.localeCompare(b.statement.from)||a.statement.to.localeCompare(b.statement.to));
-    const tracker=new Map<string,{symbol:string;currency:Currency;lots:Lot[];gain:bigint;status:BrokerPerformance['status'];
+    const tracker=new Map<string,{symbol:string;currency:Currency;lots:Lot[];gain:bigint;pool:Lot;poolGain:bigint;status:BrokerPerformance['status'];
       asOf:string;quantity?:string;value:bigint|null;source:string}>();
     let required=from;
     for(const {statement} of ordered) {
@@ -107,7 +108,7 @@ export function brokeragePerformance(evidence:Evidence,from:string,to:string):Br
       const expected=terminal?dayAfter(terminal):'';
       for(const [id,position] of touched) {
         const raw=tracker.get(id);
-        const row=raw??{symbol:position.symbol,currency:position.currency,lots:[],gain:0n,status:'verified' as const,asOf:s.to,value:null,source:doc};
+        const row=raw??{symbol:position.symbol,currency:position.currency,lots:[],gain:0n,pool:{quantity:0n,cost:0n},poolGain:0n,status:'verified' as const,asOf:s.to,value:null,source:doc};
         tracker.set(id,row);
         if((terminal&&s.from<expected)||row.status==='conflicting_statements') {row.status='conflicting_statements';continue;}
         if((terminal&&s.from!==expected&&row.lots.length)||
@@ -135,8 +136,10 @@ export function brokeragePerformance(evidence:Evidence,from:string,to:string):Br
           const quantity=qty(item.quantity),price=exactDecimal(item.price);
           const gross=roundRatio(quantity*price.coefficient*100n,precision*price.scale);
           const fee=BigInt(item.fee);
-          if(item.side==='buy') row.lots.push({quantity,cost:gross+fee});
-          else {
+          if(item.side==='buy') {
+            row.lots.push({quantity,cost:gross+fee});
+            row.pool.quantity+=quantity;row.pool.cost+=gross+fee;
+          } else {
             let remaining=quantity,cost=0n;
             for(const lot of row.lots) {
               if(remaining===0n) break;
@@ -146,7 +149,11 @@ export function brokeragePerformance(evidence:Evidence,from:string,to:string):Br
             }
             row.lots=row.lots.filter(lot=>lot.quantity>0n);
             if(remaining>0n||fee>gross) row.status='missing_history';
-            else if(item.activity.date>=from) row.gain+=gross-fee-cost;
+            else {
+              const pooledCost=quantity===row.pool.quantity?row.pool.cost:roundRatio(row.pool.cost*quantity,row.pool.quantity);
+              row.pool.quantity-=quantity;row.pool.cost-=pooledCost;
+              if(item.activity.date>=from) {row.gain+=gross-fee-cost;row.poolGain+=gross-fee-pooledCost;}
+            }
           }
         }
         if(row.lots.reduce((total,lot)=>total+lot.quantity,0n)!==qty(position.closing)&&row.status==='verified') row.status='missing_history';
@@ -162,7 +169,9 @@ export function brokeragePerformance(evidence:Evidence,from:string,to:string):Br
         symbol:row.symbol,currency:row.currency,asOf:row.asOf,quantity:row.quantity,
         source:row.source,status:valid&&marked===null?'missing_valuation':row.status,
         cost:valid?String(cost):null,realized:valid&&covered?String(row.gain):null,
-        marketValue:marked===null?null:String(marked),unrealized:marked!==null&&valid?String(marked-cost):null});
+        marketValue:marked===null?null:String(marked),unrealized:marked!==null&&valid?String(marked-cost):null,
+        ...(valid?{average:{cost:String(row.pool.cost),realized:covered?String(row.poolGain):null,
+          unrealized:marked===null?null:String(marked-row.pool.cost)}}:{})});
     }
   }
   return output;

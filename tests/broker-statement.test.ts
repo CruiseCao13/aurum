@@ -110,3 +110,19 @@ test('broker cash and holdings sections retain activity by statement account and
   assert.deepEqual(checked.mismatch,['P1:R9']);
   assert.equal(wrong.rows,undefined);
 });
+
+test('moving average and FIFO preserve different fractional lot costs without counting proceeds as return',()=>{
+  const evidence=emptyEvidence(),id='a'.repeat(64),at='2026-12-01T01:00:00Z';
+  evidence.documents.push({id,name:'synthetic.pdf',format:'pdf',parser:'sample',status:'parsed',importedAt:at,
+    brokerage:{broker:'Tiger',account:'example',from:'2026-11-01',to:'2026-11-30',
+      positions:[{symbol:'SYNX',currency:'USD',opening:'0',closing:'1.5',marketValue:'6750',locator:'P1:R10'}],
+      fills:[
+        {reference:'1',side:'buy',symbol:'SYNX',activity:{date:'2026-11-01'},currency:'USD',quantity:'2',price:'10',fee:'0',locator:'P1:R3'},
+        {reference:'2',side:'buy',symbol:'SYNX',activity:{date:'2026-11-02'},currency:'USD',quantity:'1',price:'40',fee:'0',locator:'P1:R4'},
+        {reference:'3',side:'sell',symbol:'SYNX',activity:{date:'2026-11-04'},currency:'USD',quantity:'1.5',price:'50',fee:'25',locator:'P1:R5'}
+      ]}});
+  evidence.batches.push({id:'test',at,documents:[id],status:'confirmed',events:[]});
+  const [item]=brokeragePerformance(evidence,'2026-11-01','2026-11-30');
+  assert.deepEqual([item.cost,item.realized,item.unrealized],['4500','5975','2250']);
+  assert.deepEqual(item.average,{cost:'3000',realized:'4475',unrealized:'3750'});
+});
