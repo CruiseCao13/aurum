@@ -7,3 +7,9 @@ Wealth includes liabilities with the debit/credit sign and in-transit funds once
 Synthetic baseline chart points remain illustrative. After confirming new evidence the UI displays an insufficient-history state until a verified history series is available. A generated valuation timeline never fills missing months. Statement coverage comparison is separate from balances and reports missing whole months. A discrepancy is shown separately from opening or closing values and is never booked automatically. Existing dated local snapshots remain in backups and account history.
 
 Implementation: `journal.ts`, `operations.ts`, `reconciliation.ts`, `main.tsx`. Tested by history, broker, FX and reconciliation tests and the browser evidence flow.
+
+## V0.2.4 statement anchors and historical balances
+
+Explicitly accept an opening only on a confirmed DBS/POSB statement with intact running balances and a reconciled closing. The account may have no undated opening or earlier postings. Every statement row must be represented by an exact linked ledger posting, with no unrelated postings during the period. Acceptance appends an opening-equity event dated one day before the period and links it to the opening evidence. Batch reversal also reverses the anchor. The user cannot accept an anchor before the statement coverage end date.
+
+Historical account balances return a value only inside an independently verified statement period. A month is covered when contiguous validated intervals cover every day. Missing months or uncovered dates show unavailable. A conflicting, reversed or overlapping unsupported statement does not establish coverage. A verified portfolio-wide historical trend remains separate from this account history.

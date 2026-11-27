@@ -99,7 +99,8 @@ export function EvidenceCapture({book,evidence,t,money,accounts,accountName,comm
             return <details key={id} className="evidence-file">
               <summary><FileText size={15}/> {doc.name} <small>· {t(doc.status === 'parsed' ? 'fileParsed':'fileUnsupported')}{from && ' · '+from+(to && to !== from ? ' → '+to : '')}</small></summary>
               {doc.statementCheck && !cleanStatement(doc) && <p className="message error">{t('documentDifference')}</p>}
-              {doc.rows && <ul>{doc.rows.map((row,index) => <li key={index}>{rowLocator(row,index)} · {row.posted} · {accountName(row.account)} · {row.description} · {money(BigInt(row.amount),row.currency,true)}</li>)}</ul>}
+              {doc.rows && <ul>{doc.rows.map((row,index) => <li key={index}>{rowLocator(row,index)} · {row.posted} · {accountName(row.account)} · {row.reference} · {row.description} · {money(BigInt(row.amount),row.currency,true)}
+                {row.balance !== undefined && ' · '+t('balance')+' '+money(BigInt(row.balance),row.currency,true)}</li>)}</ul>}
               {doc.wealth && <ul>{doc.wealth.positions.map(item => <li key={item.locator}>{item.locator} · {item.product} · {money(BigInt(item.balance),item.currency,true)}</li>)}</ul>}
               {doc.payroll && (() => {
                 const {workMonths,net,paidMonth} = payrollTotals(doc.payroll.slip);

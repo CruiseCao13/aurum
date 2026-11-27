@@ -37,3 +37,7 @@ The packaged static PWA includes the sample normalized bank, payroll and balance
 4. In Capture, choose the synthetic CSV, payroll JSON and balance JSON together. Review and confirm the batch, classify the exception, and open Savings reserve in Assets to inspect the statement and linked entries.
 
 The reported Cloud port has no external HTTPS URL. This handoff is a deployment recipe and bundle. No external account or service has been created.
+
+## V0.2.4 static upload
+
+Use the tested V0.2.4 ZIP as the artifact. Its top level contains `index.html`, the manifest, the service worker and the built asset directory including the PDF worker. Upload this ZIP in Workers Static Assets or extract it and select its root if the dashboard uses directory upload. Maintain your account-level Access policy before enabling the endpoint, including alternate preview hosts. Verify sign-out denies the whole route. In Safari, verify the page, manifest and same-origin PDF worker load behind Access. This ZIP needs no build command, secrets, GitHub connection or server-side database. Use only the synthetic fixtures from the repository to try uploads. The commit does not create or publish a Worker.

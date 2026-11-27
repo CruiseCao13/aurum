@@ -14,3 +14,19 @@ Level 1 captures bytes locally, hashes with SHA-256 before decoding, validates n
 Synthetic fixtures live under `tests/fixtures/round3/`. Downloadable examples in `public/samples/` use synthetic institution codes. `finance/evidence.ts` is the adapter boundary. Separate staged and confirmed status allows the user to preview without affecting balances. Mixed outcomes preserve valid staged documents and show failed files for selection and retry. Same bytes under a different name create no new document. Overlapping statements reuse the same provider-key event or show a conflict if the records differ. Earlier CSV remains an explicit compatibility workflow with the original heuristics.
 
 File processing runs sequentially in the browser with per-file progress. A general background task runner, encrypted blobs, provider-native PDF/Excel, screenshot extraction, cross-format extraction equivalence and durable retry queues remain future work. `tests/evidence.test.ts` and the browser evidence flow verify the implemented path.
+
+## V0.2.4 text PDFs and image observations
+
+PDF.js reads born-digital PDF text with page and XY coordinates. The parsers check issuer/title and supported column labels. They recover ordered columns from each page header and associate cells by coordinates. The independently generated PDF fixtures exercise compressed content and a repeated second-page table header.
+
+| Layout | Retained fields and behavior |
+| --- | --- |
+| DBS/POSB Statement of Account | Distinct transaction, posting and optional value dates, original reference, signed debit/credit, reported running balance, and page/row/Y. Explicit statement range, opening and closing. Check every equation and report closing discrepancy without rounding it away. If any equation fails, hold the file's bank rows while preserving the report. |
+| OCBC Wealth Report | Dated per-account/product balance, original currency and page/row. Evidence only, without generated cash flow or net-worth addition. |
+| SMRT Payslip | Work periods, overtime fields, arrears, deduction, gross, net and bank reference. Gross and net must reconcile. Only a matching bank event posts wages, once. |
+| Image observation | Optional local Tesseract CLI for the labelled synthetic receipt shape. Import the PNG and generated JSON together or separately. JSON identifies the exact raw image SHA-256. An observation attaches to a uniquely sourced bank event only when account, institution, original reference, date, currency and signed amount agree. OCR alone cannot post. |
+| Tiger, Moomoo, Excel, scanned statements, alternate native layouts | Unavailable in this release. No provider-native sample or coverage claim. |
+
+The PDF worker is bundled and same-origin. Extraction stays local, disables eval and external resource packs, and bounds file size, pages, text items and time. Unknown layouts are retained as unsupported and known malformed layouts fail validation. Browser uploads retain structured fields and hashes, without retaining source bytes. Round 3 backups retain their original format and are accepted. New optional source-location fields coexist with legacy Rn CSV locators.
+
+Reproduce the labelled screenshot extraction with `python scripts/ocr-evidence.py tests/fixtures/round4/receipt.png`. Reproduce the PDF fixtures with `python scripts/round4-fixtures.py` using ReportLab. All samples are synthetic. Proprietary template changes and production documents need independent verification.

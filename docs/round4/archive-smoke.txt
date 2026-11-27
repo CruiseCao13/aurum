@@ -1,0 +1,1 @@
+Extracted ZIP served by a plain static HTTP server: V0.2.4 loaded, PDF worker HTTP 200, P2:R1 parsed.

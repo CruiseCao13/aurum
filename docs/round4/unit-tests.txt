@@ -1,0 +1,51 @@
+
+> aurum@0.2.4 test
+> node --test tests/*.test.ts
+
+✔ money parses exactly and rejects ambiguous or invalid decimal strings (0.996616ms)
+✔ FX triangulates using fixture rates and rounds ties away from zero (0.154199ms)
+✔ net worth subtracts liabilities, includes receivables, and counts broker equity once (0.788585ms)
+✔ same-currency transfers preserve aggregate equity and reject unsupported pairs (0.240748ms)
+✔ duplicate candidates match canonical date, amount, account, type, and trimmed note (0.276522ms)
+✔ historical valuations use snapshot FX instead of today’s quote (0.987883ms)
+✔ default transaction date rolls over in Singapore (10.881116ms)
+✔ born-digital POSB PDF keeps exact rows, original references, banking dates, balances and page locators (430.09611ms)
+✔ DBS preserves an unexplained statement difference and running balance anomaly (8.701408ms)
+✔ OCBC reports original balances independently and SMRT preserves arrears and work months (10.636051ms)
+✔ a normalized overlap and actual OCR observation attach PDF, CSV and image to one event (51.516597ms)
+✔ OCR alone, wrong amount and wrong image SHA never create a posting or false link (19.497947ms)
+✔ stage batch with partial parse failures, retry and renamed PDF deduplication (390.933546ms)
+✔ a confirmed balanced PDF can explicitly set a new account opening and reconstruct only covered history (537.882086ms)
+✔ statement differences and an existing opening cannot create another opening (29.041611ms)
+✔ missing months detect gaps and combine consecutive verified intervals (1.138717ms)
+✔ salary to savings to broker, partial and failed broker funding, stays out of income (8.917901ms)
+✔ multiple sends can fund one credit and magnitude invariants survive arbitrary splits (10.638204ms)
+✔ cross-month SGD to CNY transfer records rates, fee and variance separately (2.888625ms)
+✔ independent references preserve equal purchases, enforce replay, and retain the correction (2.155693ms)
+✔ unknown classifications and ownership uncertainty block the total; broker components cannot double count (0.622749ms)
+✔ payroll retains historical work periods, OT precision and net bank income (2.121131ms)
+✔ buy and sell use exact fractional quantities; only realized difference changes equity (0.951228ms)
+✔ SQLite batch rollback, replay, reopen and legacy backup preserve durable balances (20.378229ms)
+✔ lending and borrowing principal can be partially repaid and fully closed without profit (0.668907ms)
+✔ linked loans and repayments preserve net worth while changing available cash (1.754965ms)
+✔ balance update calculates a dated adjustment and can be reversed exactly (0.36233ms)
+✔ categorized cash flows exclude investment income from cash savings (0.782747ms)
+✔ CSV accepts quoted notes and validates duplicates, structure and foreign accounts before posting (2.020231ms)
+✔ original V0.1 data migrates and malformed records or incomplete transfers never restore (8.939372ms)
+✔ confirmed bank and payroll share income, transfers settle next month and interest stays separate (56.042362ms)
+✔ separate imports later link exact transfer counterparties and payroll receipts without duplication (10.395563ms)
+✔ ambiguous overlap or unknown account never blocks independently verified interest (2.821805ms)
+✔ bulk decisions publish all or none and verified rules only suggest exact-scope future classifications (40.157334ms)
+✔ bulk defer records individual decisions without affecting balances (4.191706ms)
+✔ storage round-trips a preference, edited account, and activity without mutating fixtures (5.951048ms)
+✔ malformed state fails without writing over the original (0.896436ms)
+✔ benchmark matches simple, split, merged and explicit FX and rejects six ambiguous/mismatched groups (7.301461ms)
+✔ confirmed batches post exact split, merged and cross-currency movements with no suspense (35.160298ms)
+ℹ tests 39
+ℹ suites 0
+ℹ pass 39
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 3213.245549

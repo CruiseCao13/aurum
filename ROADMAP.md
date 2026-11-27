@@ -18,3 +18,7 @@ Next decisions after the interactive demo opens: compare the three identity vari
 - V0.2.2 structured slice: normalized CSV, payroll and statement metadata, SHA-256 inventory, progress and Level 1 batches. Native provider adapters, PDF/Excel/OCR and encrypted originals remain open.
 - V0.2.3 alpha slice: strong two-sided transfer/payroll evidence, suspense choices, retry and reversals, statement differences and traceable account history. Ambiguous complex matching, verified historical wealth reconstruction and approved reusable rules remain open.
 - Next: prioritized synthetic fixtures for one native DBS/POSB PDF parser, overlap with normalized CSV plus a separately reviewed image extraction, statement opening anchors and signed documentary coverage. Then add automated multi-leg suggestions with audit and user-approved rules before considering private durable hosted storage.
+
+## Round 4
+
+V0.2.4 adds text-PDF adapters for the independently tested DBS/POSB, OCBC and SMRT layouts, local screenshot observations, trusted account opening and coverage, grouped transfer matching and Level 1 review rules. Next, expand the synthetic layout corpus, add Tiger/Moomoo when adequate samples exist, and measure provider coverage before security acceptance and real data import.

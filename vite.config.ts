@@ -3,6 +3,7 @@ import {defineConfig} from 'vite';
 import metadata from './package.json' with {type:'json'};
 
 export default defineConfig({
+  build:{sourcemap:false},
   define:{__APP_VERSION__: JSON.stringify(metadata.version)},
   plugins: [{
     name: 'aurum-offline-shell',

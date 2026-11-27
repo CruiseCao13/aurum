@@ -40,3 +40,7 @@ See [preview deployment and install](docs/PREVIEW.md), [brand comparisons](docs/
 ## Round 3 financial demo
 
 Use the three bundled samples in Capture to exercise evidence upload, explicit confirmation, review and balance verification. The V0.2.1 journal is covered by domain and local SQLite tests. See [the audit and ledger](LEDGER_SPEC.md), [data model](DATA_MODEL.md), [import](IMPORT_SPEC.md), and [reconciliation](RECONCILIATION_SPEC.md).
+
+## V0.2.4 static ZIP
+
+After `npm ci`, run `npm run build` and `python scripts/package-static.py /path/to/aurum-v0.2.4.zip`. See [the Cloudflare upload guide](docs/PREVIEW.md) and [document evidence and acceptance](docs/ROUND4-VERIFICATION.md).

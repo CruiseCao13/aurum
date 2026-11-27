@@ -16,10 +16,13 @@ test('born-digital POSB PDF keeps exact rows, original references, banking dates
     ['SYN-PUR-1','-1243','118757','P1:R1'],['SYN-PUR-2','-1243','117514','P1:R2'],
     ['SYN-SMRT-7','37421','154935','P1:R3'],['SYN-INT-01','219','155154','P2:R1']
   ]);
-  assert.deepEqual(doc.rows?.[0].activity,{date:'2026-10-30'});
-  assert.equal(doc.rows?.[0].posted,'2026-11-02');
-  assert.equal(doc.rows?.[0].value,'2026-11-02');
-  assert.equal(doc.rows?.[2].value,undefined);
+  assert.deepEqual(doc.rows?.map(row => [row.activity.date,row.posted,row.value ?? null,row.currency,row.description]),[
+    ['2026-10-30','2026-11-02','2026-11-02','SGD','CARD PURCHASE Depot'],
+    ['2026-10-30','2026-11-02','2026-11-02','SGD','CARD PURCHASE Depot'],
+    ['2026-11-03','2026-11-03',null,'SGD','SALARY Synthetic'],
+    ['2026-11-27','2026-11-27',null,'SGD','INTEREST']
+  ]);
+  assert.ok(doc.rows?.every(row => row.location && row.location.y > 0));
   assert.deepEqual(doc.statementCheck,{discrepancy:'0',mismatch:[]});
 });
 
