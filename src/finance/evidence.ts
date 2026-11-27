@@ -162,7 +162,9 @@ export function validateEvidence(raw:unknown,book:Book): Evidence {
       document.format === 'payroll' ? Boolean(document.payroll) :
       document.format === 'balance' ? Boolean(document.report) :
       document.format === 'image' && Boolean(document.observations?.length);
-    if ((document.status === 'parsed') !== matched) throw new Error('invalidEvidence');
+    if ((document.statementCheck && (document.parser !== 'dbs-posb-text-v1' || !document.report || !document.rows)) ||
+      (document.parser === 'dbs-posb-text-v1' && (!document.statementCheck || !document.rows)) ||
+      (document.status === 'parsed') !== matched) throw new Error('invalidEvidence');
   }
   for (const link of data.links) {
     const doc = documents.get(link.document);

@@ -7,10 +7,11 @@ export const accounts: Account[] = [
   {id: 'moomoo', name: 'Moomoo', kind: 'investment', currency: 'USD', opening: '2842000'},
   {id: 'tiger', name: 'Tiger', kind: 'investment', currency: 'USD', opening: '1668000'},
   {id: 'receivable', name: 'Shared trip reimbursement', kind: 'receivable', currency: 'SGD', opening: '182000', due:'2026-12-15'},
-  {id: 'card', name: 'Card balance', kind: 'liability', currency: 'SGD', opening: '226400'}
+  {id: 'card', name: 'Card balance', kind: 'liability', currency: 'SGD', opening: '226400'},
+  {id:'overseas',name:'Statement sandbox',kind:'bank',currency:'SGD',opening:'0'}
 ];
 export const accountNames: Record<string, string> = {
-  everyday: '日常账户', reserve: '储蓄账户', wallet: '现金钱包', receivable: '旅行费用待收款', card: '信用卡待还'
+  overseas:'账单演示账户', everyday: '日常账户', reserve: '储蓄账户', wallet: '现金钱包', receivable: '旅行费用待收款', card: '信用卡待还'
 };
 export const entries: Entry[] = [
   {id:'salary', account:'everyday', amount:'540000', note:'Salary', date:'2026-11-24', kind:'income', source:'fixture', category:'salary'},

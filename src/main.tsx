@@ -8,6 +8,7 @@ import {accountKey, balancesOn} from './finance/journal.ts';
 import {extraDeltas, importLegacy, journalMonthlyFlows, migrateLegacy} from './finance/migration.ts';
 import {valueOn} from './finance/operations.ts';
 import {emptyEvidence, configurePdf, type Evidence} from './finance/evidence.ts';
+import {acceptAnchor,cleanStatement} from './finance/history.ts';
 import {reconcileBalance} from './finance/reconciliation.ts';
 import {EvidenceCapture,AccountEvidence} from './FinancePanel.tsx';
 import {initial, maxBackupSize, parseBackup, save, storageKey, type State} from './store.ts';
@@ -103,7 +104,7 @@ function App() {
   const t = (key: Key) => copy[key][zh ? 1 : 0];
   const active = accounts.filter(account => !account.archived);
   const accountName = (account: Account) => {
-    const fixtureNames: Record<string,string> = {everyday:'Everyday account',reserve:'Savings reserve',wallet:'Cash wallet',receivable:'Shared trip reimbursement',card:'Card balance'};
+    const fixtureNames: Record<string,string> = {overseas:'Statement sandbox',everyday:'Everyday account',reserve:'Savings reserve',wallet:'Cash wallet',receivable:'Shared trip reimbursement',card:'Card balance'};
     return zh && fixtureNames[account.id] === account.name ? accountNames[account.id] : account.name;
   };
   const nameOf = (id: string) => {
@@ -135,7 +136,7 @@ function App() {
   const confirmedEvidence = new Set(evidence.batches.filter(batch => batch.status === 'confirmed').flatMap(batch => batch.documents));
   const importedHistory = evidence.documents.some(doc => confirmedEvidence.has(doc.id) && doc.status === 'parsed');
   const reportGap = evidence.documents.some(doc => confirmedEvidence.has(doc.id) && doc.report &&
-    reconcileBalance(journal,doc.report)?.status !== 'verified');
+    (reconcileBalance(journal,doc.report)?.status !== 'verified' || Boolean(doc.statementCheck && !cleanStatement(doc))));
   const excluded = new Set(accounts.filter(account => account.archived).map(account => accountKey(account.id)));
   const wealthBook = {...journal,accounts:journal.accounts.map(account => account.ownership && excluded.has(account.id)
     ? {...account,ownership:{...account.ownership,scope:'excluded' as const}} : account)};
@@ -216,7 +217,9 @@ function App() {
       const name = String(data.get('name')).trim();
       const opening = previous ? BigInt(previous.opening) : parseAmount(String(data.get('opening')));
       if (!name || (['liability','receivable'].includes(editorKind) && opening < 0n)) throw new Error('invalidAccount');
-      const account: Account = {id:previous?.id ?? crypto.randomUUID(),name,kind:editorKind,
+      const alias = String(data.get('statementId') ?? '').trim();
+      if (!previous && alias && (!/^[a-zA-Z0-9_.:-]{1,80}$/.test(alias) || accounts.some(item => item.id === alias))) throw new Error('invalidAccount');
+      const account: Account = {id:previous?.id ?? (alias || crypto.randomUUID()),name,kind:editorKind,
         currency:previous?.currency ?? String(data.get('currency')) as Currency,opening:String(opening),due:String(data.get('due') ?? '') || undefined};
       if (['liability','receivable'].includes(account.kind) && balance(account,entries) < 0n) throw new Error('invalidAccount');
       if (commit({...state,accounts:previous ? accounts.map(item => item.id === account.id ? account : item) : [...accounts,account],
@@ -472,7 +475,13 @@ function App() {
     {selected && !editor && <Modal title={accountName(selected)} close={() => {setSelected(null);setArchive(false);}}>
       {archive ? <div className="form"><p>{t('archiveQuestion')}</p>{errorBox}<button className="danger" onClick={() => archiveAccount(selected)}>{t('archive')}</button><button className="secondary" onClick={() => setArchive(false)}>{t('cancel')}</button></div> :
       <><Row title={t('balance')} value={formatAccount(selected)}/>{selected.due && <Row title={t('due')} value={dateLabel(selected.due)}/>}
-      <AccountEvidence book={journal} evidence={evidence} t={t} money={money} account={selected} accountName={nameOf}/>
+      <AccountEvidence book={journal} evidence={evidence} t={t} money={money} account={selected} accountName={nameOf}
+        onAnchor={documentId => {
+          try {
+            const result=acceptAnchor(journal,evidence,documentId,new Date().toISOString());
+            return commit({...state,journal:result.book,evidence:result.evidence});
+          } catch {return false;}
+        }}/>
       <h3 className="section-title">{t('activity')}</h3>
       {entries.filter(entry => entry.account === selected.id).slice().reverse().map(entry => <Row key={entry.id} title={entryLabel(entry)} subtitle={entryDetail(entry)} value={money(BigInt(entry.amount),selected.currency,true)}/>)}
       {!entries.some(entry => entry.account === selected.id) && <p className="muted section-title">{t('noEntries')}</p>}
@@ -486,6 +495,7 @@ function App() {
     {editor && <Modal title={t(editor === 'new' ? 'add' : 'edit')} close={() => {setEditor(null);setError(null);}}>
       <form className="form" onSubmit={saveAccount}>
         {errorBox}<label>{t('name')}<input name="name" required maxLength={48} defaultValue={editor === 'new' ? '' : editor.name}/></label>
+        {editor === 'new' && <label>{t('statementAlias')}<input name="statementId" maxLength={80}/></label>}
         <label>{t('kind')}<select aria-label={t('kind')} value={editorKind} disabled={editor !== 'new'} onChange={event => setEditorKind(event.target.value as Kind)}>{kinds.map(kind => <option key={kind} value={kind}>{t(kind)}</option>)}</select></label>
         <div className="form-grid"><label>{t('currency')}<select aria-label={t('currency')} name="currency" disabled={editor !== 'new'} defaultValue={editor === 'new' ? prefs.currency : editor.currency}>{currencies.map(currency => <option key={currency}>{currency}</option>)}</select></label>
         {editor === 'new' && !prefs.privacy && <label>{t('opening')}<input name="opening" inputMode="decimal" required maxLength={14} defaultValue="0"/></label>}

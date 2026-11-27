@@ -1,6 +1,7 @@
-import {bankSource,type BankRow,type Evidence,type EvidenceDocument,validateEvidence} from './evidence.ts';
+import {bankSource,rowLocator,type BankRow,type Evidence,type EvidenceDocument,validateEvidence} from './evidence.ts';
 import {accountKey,append,balancesOn,reversal,systemAccount,type Book,type JournalAccount,type JournalEvent} from './journal.ts';
 import {movement,pair,type Batch,type Header} from './operations.ts';
+import {cleanStatement,dayBefore} from './history.ts';
 import {singaporeDate} from '../core.ts';
 
 type Located = {row:BankRow;document:string;locator:string};
@@ -12,7 +13,8 @@ const activeEvents = (book:Book) => {
   return book.events.filter(event => !event.reverses && !reversed.has(event.id));
 };
 const locatedRows = (docs: EvidenceDocument[]): Located[] =>
-  docs.flatMap(doc => doc.rows?.map((row,i) => ({row,document:doc.id,locator:'R'+(i+1)})) ?? []);
+  docs.flatMap(doc => (!doc.statementCheck || cleanStatement(doc))
+    ? doc.rows?.map((row,i) => ({row,document:doc.id,locator:rowLocator(row,i)})) ?? [] : []);
 const confirmedDocs = (evidence:Evidence,id?:string) => {
   const accepted = new Set(evidence.batches.filter(item => item.status === 'confirmed' || item.id === id).flatMap(item => item.documents));
   return evidence.documents.filter(doc => accepted.has(doc.id));
@@ -225,7 +227,7 @@ export type BalanceReport = NonNullable<EvidenceDocument['report']>;
 export function reconcileBalance(book:Book,report:BalanceReport) {
   const account = book.accounts.find(item => item.id === accountKey(report.account) && item.currency === report.currency);
   if (!account) return null;
-  const previousDay = new Date(Date.parse(report.from)-86400000).toISOString().slice(0,10);
+  const previousDay = dayBefore(report.from);
   const ledgerOpening = balancesOn(book,previousDay).get(account.id)!;
   const ledgerClosing = balancesOn(book,report.to).get(account.id)!;
   const movement = ledgerClosing-ledgerOpening;

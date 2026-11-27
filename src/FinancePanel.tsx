@@ -1,10 +1,11 @@
 import {useState} from 'react';
 import {FileText,Upload} from 'lucide-react';
-import {type Account,type Currency} from './core.ts';
+import {singaporeDate,type Account,type Currency} from './core.ts';
 import {accountKey,type Book} from './finance/journal.ts';
-import {evidenceRange,maxBatchFiles,stageBatch,type Evidence,type FileResult} from './finance/evidence.ts';
+import {rowLocator,evidenceRange,maxBatchFiles,stageBatch,type Evidence,type FileResult} from './finance/evidence.ts';
 import {payrollTotals} from './finance/payroll.ts';
 import {confirmBatch,decide,exceptions,reconcileBalance,undoBatch,undoDecision,type Exception} from './finance/reconciliation.ts';
+import {canAnchor, cleanStatement, missingMonths, statementHistory} from './finance/history.ts';
 import type {Key,Translate} from './labels.ts';
 
 type Format = (value:bigint,currency:Currency,original?:boolean) => string;
@@ -85,7 +86,9 @@ export function EvidenceCapture({book,evidence,t,money,accounts,accountName,comm
             const {from,to} = evidenceRange(doc);
             return <details key={id} className="evidence-file">
               <summary><FileText size={15}/> {doc.name} <small>· {t(doc.status === 'parsed' ? 'fileParsed':'fileUnsupported')}{from && ' · '+from+(to && to !== from ? ' → '+to : '')}</small></summary>
-              {doc.rows && <ul>{doc.rows.map((row,index) => <li key={index}>R{index+1} · {row.posted} · {accountName(row.account)} · {row.description} · {money(BigInt(row.amount),row.currency,true)}</li>)}</ul>}
+              {doc.statementCheck && !cleanStatement(doc) && <p className="message error">{t('documentDifference')}</p>}
+              {doc.rows && <ul>{doc.rows.map((row,index) => <li key={index}>{rowLocator(row,index)} · {row.posted} · {accountName(row.account)} · {row.description} · {money(BigInt(row.amount),row.currency,true)}</li>)}</ul>}
+              {doc.wealth && <ul>{doc.wealth.positions.map(item => <li key={item.locator}>{item.locator} · {item.product} · {money(BigInt(item.balance),item.currency,true)}</li>)}</ul>}
               {doc.payroll && (() => {
                 const {workMonths,net,paidMonth} = payrollTotals(doc.payroll.slip);
                 return <ul>
@@ -147,11 +150,21 @@ export function EvidenceCapture({book,evidence,t,money,accounts,accountName,comm
   </div>;
 }
 
-export function AccountEvidence({book,evidence,t,money,account,accountName}:Model & {account:Account;accountName:(id:string) => string}) {
+export function AccountEvidence({book,evidence,t,money,account,accountName,onAnchor}:Model & {
+  account:Account;accountName:(id:string) => string;onAnchor:(documentId:string) => boolean
+}) {
+  const [date,setDate]=useState('');
+  const [anchorError,setAnchorError]=useState(false);
   const key = accountKey(account.id);
   const docs = new Map(evidence.documents.map(doc => [doc.id,doc]));
   const confirmed = new Set(evidence.batches.filter(batch => batch.status === 'confirmed').flatMap(batch => batch.documents));
   const reports = evidence.documents.filter(doc => confirmed.has(doc.id) && doc.report?.account === account.id);
+  const history=statementHistory(book,evidence,account.id);
+  const spans=reports.filter(item => item.statementCheck).map(item => item.report!);
+  const first=spans.map(item => item.from.slice(0,7)).sort()[0];
+  const last=spans.map(item => item.to.slice(0,7)).sort().at(-1);
+  const missing=first && last ? missingMonths(history.references,first,last) : [];
+  const historical=date ? history.balance(date) : null;
   const movements = book.events.filter(event => !event.id.startsWith('legacy/') && event.postings.some(line => line.account === key));
   if (!reports.length && !movements.length) return null;
   return <>
@@ -159,8 +172,9 @@ export function AccountEvidence({book,evidence,t,money,account,accountName}:Mode
     {reports.map(doc => {
       const report = doc.report!;
       const check = reconcileBalance(book,report);
+      const sound = !doc.statementCheck || cleanStatement(doc);
       return <details className="evidence-block" key={doc.id}>
-        <summary>{t(check?.status === 'verified' ? 'statementVerified':'statementDifference')} · {report.to}</summary>
+        <summary>{t(check?.status === 'verified' && sound ? 'statementVerified':'statementDifference')} · {report.to}</summary>
         <p className="muted">{doc.name} · {report.from} → {report.to}</p>
         <dl className="evidence-values">
           <div><dt>{t('reportedClosing')}</dt><dd>{money(BigInt(report.closing),report.currency,true)}</dd></div>
@@ -170,8 +184,17 @@ export function AccountEvidence({book,evidence,t,money,account,accountName}:Mode
             <div><dt>{t('openingDifference')}</dt><dd>{money(check.openingDifference,report.currency,true)}</dd></div>
           </>}
         </dl>
+        {!sound && <p className="message error">{t('documentDifference')} · {doc.statementCheck!.mismatch.join(', ')}</p>}
+        {canAnchor(book,evidence,doc,singaporeDate()) && <button className="secondary compact" onClick={() => setAnchorError(!onAnchor(doc.id))}>{t('acceptOpening')}</button>}
+        {anchorError && <p role="alert">{t('invalidEvidence')}</p>}
       </details>;
     })}
+    {spans.length > 0 && <div className="evidence-block">
+      <h3>{t('historyTitle')}</h3>
+      {missing.length > 0 && <p>{t('uncoveredMonths')} {missing.join(' · ')}</p>}
+      <label>{t('historyDate')} <input type="date" aria-label={t('historyDate')} value={date} onChange={event => setDate(event.target.value)}/></label>
+      {date && <p>{historical === null ? t('historyGap') : money(historical,account.currency,true)}</p>}
+    </div>}
     {movements.length > 0 && <h3 className="section-title">{t('evidenceActivity')}</h3>}
     {movements.slice().reverse().map(event => {
       const posting = event.postings.find(line => line.account === key)!;
