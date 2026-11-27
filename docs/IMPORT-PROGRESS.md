@@ -89,3 +89,7 @@ Tiger 与 Moomoo 坐标解析器可保留同份结单的多个账户、多个币
 
 
 最终静态包在安检白名单内含 39 个文件，5,860,735 字节，根目录为 index.html。SHA-256 为 `d55a3d38607cc9554cb23f21d1deabfb0b811b0a304908661c199e782d459867`。解压后再次运行 Chromium 390 px 与 Linux WebKit 390 px 的本机账本测试，四项通过。另验证跨年 SGD/CNY 转账重配拒绝汇率不符的金额，保持历史分账户余额。模拟在事务提交前锁定浏览器账本，确认账本修订和原件都回滚，重新打开可重试。
+
+重跑性能与容量记录可用 `node scripts/measure-local-ledger.ts 10000`（另运行 `50000` 和 `100000`）以及 `node scripts/measure-large-backup.ts`。脚本每次使用独立的合成账本。
+
+隔离 Workerd、D1、R2 的全流程回归通过。Chromium 158 的合成工作区保留 8 条账本事件，收入 SGD 626.40、支出 SGD 74.86、净资产 SGD 1,761.54。9 个加密分段恢复 5 份原件。合成 Access、网络异常和密钥用例均在隔离环境执行。
