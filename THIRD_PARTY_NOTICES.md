@@ -16,3 +16,6 @@ Source reviewed for architecture only. No upstream application code or assets we
 - Securo · [AGPL-3.0](https://github.com/securo-finance/securo/blob/main/LICENSE)
 
 Market and FX fixtures are synthetic. Open-source software licenses do not grant access to provider data or rights to redistribute it.
+
+- Zod 4.6.7 · MIT · [notice](licenses/zod.txt)
+- Papa Parse 5.7.1 · MIT · [notice](licenses/papaparse.txt)

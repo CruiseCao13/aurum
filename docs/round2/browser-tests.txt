@@ -1,0 +1,45 @@
+
+> aurum@0.2.0-alpha.1 test:e2e
+> playwright test --output=/tmp/aurum-release-test-results
+
+
+Running 36 tests using 2 workers
+
+  ✓   2 [desktop] › tests/app.spec.ts:35:1 › persisted locale, currency and system theme work across reload (3.7s)
+  ✓   1 [desktop] › tests/app.spec.ts:10:1 › navigation, chart drill-down, keyboard and privacy (4.1s)
+  ✓   4 [desktop] › tests/app.spec.ts:75:1 › capture preview, accounting, duplicate guard and undo (3.6s)
+  ✓   3 [desktop] › tests/app.spec.ts:53:1 › account create, edit, search and archive persist (5.3s)
+  ✓   5 [desktop] › tests/app.spec.ts:97:1 › PWA caches the production shell for offline reload (2.6s)
+  ✓   6 [desktop] › tests/app.spec.ts:108:1 › corrupt data is reported and preserved (1.7s)
+  ✓   7 [desktop] › tests/app.spec.ts:116:1 › partial receivable repayment moves value to cash and keeps net worth steady (3.4s)
+  ✓   8 [desktop] › tests/app.spec.ts:133:1 › narrow and tablet layouts reflow at increased font size (4.5s)
+  ✓   9 [desktop] › tests/app.spec.ts:146:1 › category, CSV review and duplicate detection are local and reversible across reload (3.9s)
+  ✓  10 [desktop] › tests/app.spec.ts:169:1 › dated balance entry and snapshot survive backup export and confirmed recovery (4.0s)
+  ✓  11 [desktop] › tests/app.spec.ts:199:1 › brand icon and standalone manifest load, and long records stay accessible (2.5s)
+  ✓  12 [desktop] › tests/app.spec.ts:227:1 › chart pointer scrubbing moves between real points and changes the date (1.1s)
+  ✓  13 [iphone] › tests/app.spec.ts:10:1 › navigation, chart drill-down, keyboard and privacy (3.0s)
+  ✓  14 [iphone] › tests/app.spec.ts:35:1 › persisted locale, currency and system theme work across reload (2.3s)
+  ✓  16 [iphone] › tests/app.spec.ts:75:1 › capture preview, accounting, duplicate guard and undo (2.1s)
+  ✓  15 [iphone] › tests/app.spec.ts:53:1 › account create, edit, search and archive persist (3.7s)
+  ✓  17 [iphone] › tests/app.spec.ts:97:1 › PWA caches the production shell for offline reload (1.8s)
+  ✓  18 [iphone] › tests/app.spec.ts:108:1 › corrupt data is reported and preserved (1.2s)
+  ✓  19 [iphone] › tests/app.spec.ts:116:1 › partial receivable repayment moves value to cash and keeps net worth steady (2.2s)
+  ✓  20 [iphone] › tests/app.spec.ts:133:1 › narrow and tablet layouts reflow at increased font size (3.6s)
+  ✓  21 [iphone] › tests/app.spec.ts:146:1 › category, CSV review and duplicate detection are local and reversible across reload (4.7s)
+  ✓  23 [iphone] › tests/app.spec.ts:199:1 › brand icon and standalone manifest load, and long records stay accessible (4.6s)
+  ✓  22 [iphone] › tests/app.spec.ts:169:1 › dated balance entry and snapshot survive backup export and confirmed recovery (7.7s)
+  ✓  24 [iphone] › tests/app.spec.ts:227:1 › chart pointer scrubbing moves between real points and changes the date (2.8s)
+  ✓  25 [webkit-iphone] › tests/app.spec.ts:10:1 › navigation, chart drill-down, keyboard and privacy (5.1s)
+  ✓  26 [webkit-iphone] › tests/app.spec.ts:35:1 › persisted locale, currency and system theme work across reload (4.6s)
+  ✓  28 [webkit-iphone] › tests/app.spec.ts:75:1 › capture preview, accounting, duplicate guard and undo (3.1s)
+  ✓  27 [webkit-iphone] › tests/app.spec.ts:53:1 › account create, edit, search and archive persist (4.4s)
+  ✓  29 [webkit-iphone] › tests/app.spec.ts:97:1 › PWA caches the production shell for offline reload (1.1s)
+  ✓  30 [webkit-iphone] › tests/app.spec.ts:108:1 › corrupt data is reported and preserved (1.1s)
+  ✓  31 [webkit-iphone] › tests/app.spec.ts:116:1 › partial receivable repayment moves value to cash and keeps net worth steady (1.9s)
+  ✓  32 [webkit-iphone] › tests/app.spec.ts:133:1 › narrow and tablet layouts reflow at increased font size (2.5s)
+  ✓  33 [webkit-iphone] › tests/app.spec.ts:146:1 › category, CSV review and duplicate detection are local and reversible across reload (2.4s)
+  ✓  34 [webkit-iphone] › tests/app.spec.ts:169:1 › dated balance entry and snapshot survive backup export and confirmed recovery (3.8s)
+  ✓  35 [webkit-iphone] › tests/app.spec.ts:199:1 › brand icon and standalone manifest load, and long records stay accessible (2.4s)
+  ✓  36 [webkit-iphone] › tests/app.spec.ts:227:1 › chart pointer scrubbing moves between real points and changes the date (742ms)
+
+  36 passed (1.0m)

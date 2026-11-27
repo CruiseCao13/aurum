@@ -1,0 +1,15 @@
+
+> aurum@0.2.0-alpha.1 test:e2e
+> playwright test --grep backup export|corrupt data --output=/tmp/aurum-final-storage-results
+
+
+Running 6 tests using 2 workers
+
+  ✓  1 [desktop] › tests/app.spec.ts:108:1 › corrupt data is reported and preserved (3.0s)
+  ✓  3 [iphone] › tests/app.spec.ts:108:1 › corrupt data is reported and preserved (2.8s)
+  ✓  2 [desktop] › tests/app.spec.ts:169:1 › dated balance entry and snapshot survive backup export and confirmed recovery (7.7s)
+  ✓  5 [webkit-iphone] › tests/app.spec.ts:108:1 › corrupt data is reported and preserved (2.2s)
+  ✓  4 [iphone] › tests/app.spec.ts:169:1 › dated balance entry and snapshot survive backup export and confirmed recovery (6.1s)
+  ✓  6 [webkit-iphone] › tests/app.spec.ts:169:1 › dated balance entry and snapshot survive backup export and confirmed recovery (5.6s)
+
+  6 passed (20.9s)

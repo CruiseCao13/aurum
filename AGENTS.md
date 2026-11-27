@@ -23,3 +23,7 @@ US$500 is maximum proposed incremental development AI spend, not a spending auth
 
 ## Definition of done
 Actual code runs, relevant tests pass, visual evidence reviewed, docs updated, no secrets in changes; report exact failures and unverified assumptions. Release only after applicable acceptance gates. Owner needs only to evaluate product experience and approve major cost/security/production decisions.
+
+## V0.1.1 / V0.2 delivery
+
+Preserve PR #1. Commit preview feasibility, brand/Overview/Assets, remaining UI, and financial core as reversible review points. Verify actual production builds in Chromium and WebKit when available. Provide owner-accessible HTTPS only through a verified private route. An external service authorization or paid deployment needs explicit owner approval. Continue independent synthetic work while awaiting that decision. Record any preview or real-device limitation with the actual cause in the verification report.

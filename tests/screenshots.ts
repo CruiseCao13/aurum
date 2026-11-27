@@ -1,9 +1,11 @@
 import {mkdir} from 'node:fs/promises';
-import {chromium} from '@playwright/test';
+import {chromium,webkit} from '@playwright/test';
 import {join} from 'node:path';
 
 const root = process.env.EVIDENCE_DIR ?? 'test-results/screenshots';
-const browser = await chromium.launch({executablePath:process.env.CHROMIUM_PATH});
+const browser = process.env.AURUM_WEBKIT ?
+  await webkit.launch({executablePath:process.env.WEBKIT_PATH}) :
+  await chromium.launch({executablePath:process.env.CHROMIUM_PATH});
 const base = 'http://localhost:3000';
 const names = ['overview','assets','capture','markets','settings'] as const;
 const timings: Record<string,number> = {};
@@ -18,7 +20,7 @@ try {
     });
     const screenshot = async (name: string) => {
       await page.evaluate(() => document.fonts.ready);
-      const width = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
+      const width = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
       if (width > 1) throw new Error(name+' overflows by '+width+'px');
       await page.screenshot({path:join(folder,name+'.png'),fullPage:true});
     };
@@ -38,6 +40,10 @@ try {
     await page.locator('nav a[href="#overview"]').click();
     await page.locator('.net-number').waitFor();
     await screenshot('07-overview-dark-en');
+    const navStart = Date.now();
+    await page.locator('nav a[href="#assets"]').click();
+    await page.getByRole('heading',{name:'Assets',exact:true}).waitFor();
+    timings[mode+'LocalNavigationMs'] = Date.now()-navStart;
     await page.locator('nav a[href="#settings"]').click();
     await page.getByLabel('Theme',{exact:true}).selectOption('aurum');
     await page.getByLabel('Base currency').selectOption('CNY');
@@ -69,7 +75,23 @@ try {
     await screenshot('14-offline-aurum-zh');
     await page.close();
   }
-  console.log(JSON.stringify(timings));
+  for (const variant of ['meridian','hallmark','bearing']) {
+    const folder = join(root,'brands',variant);
+    await mkdir(folder,{recursive:true});
+    const page = await browser.newPage({viewport:{width:390,height:844},isMobile:true,hasTouch:true,locale:'en-SG',reducedMotion:'reduce'});
+    await page.goto(base+'/?brand='+variant+'&surface=home');
+    await page.locator('.study-tile img').waitFor();
+    await page.screenshot({path:join(folder,'home.png')});
+    await page.goto(base+'/?brand='+variant);
+    await page.getByRole('button',{name:'Enter demo'}).waitFor();
+    await page.locator('.login-card img').evaluate(image => (image as HTMLImageElement).decode());
+    await page.screenshot({path:join(folder,'login.png')});
+    await page.getByRole('button',{name:'Enter demo'}).click();
+    await page.locator('.top-brand img').evaluate(image => (image as HTMLImageElement).decode());
+    await page.screenshot({path:join(folder,'navigation.png')});
+    await page.close();
+  }
+  console.log(JSON.stringify({browser:browser.version(),...timings}));
 } finally {
   await browser.close();
 }

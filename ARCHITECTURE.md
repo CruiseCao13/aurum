@@ -29,3 +29,11 @@ Native dialog, select and range controls provide focus behavior, keyboard access
 ## Market data boundary
 
 Current rates, broker balances and holdings are synthetic fixtures. The prototype has no live providers. Before V0.3, verify Moomoo and Tiger Singapore eligibility, read-only permissions, API access and costs. Assess quote and FX display, caching and redistribution rights independently of software licenses. Retain manual import as a fallback.
+
+## V0.2 alpha.1
+
+`src/ledger.ts` validates capture intent and builds canonical posting groups. Loan, repayment, cash transfer and investment-funding legs share an ID and preserve equity in the original currency. Compare linked transfers as complete pairs. Reversals reference their original IDs so a fully reversed record can be re-entered. Dated balance updates calculate a compensating delta against the balance through the selected day. Investment dividends and fees affect investment equity and are reported separately from household cash savings. Categories preserve the input classification. Imported rows record CSV provenance. Archived accounts retain entries and snapshots.
+
+Local snapshots store date, UTC recording timestamp, each account’s minor units and fixture FX ratios at capture. The chart can display past local snapshots with adequate currency rates, with the latest saved reading on a given day replacing that day's historical point. Today's point is the current read. Sample attribution stops at the last covered fixture point; it excludes changes after the final fixture. Brokerage cost and unrealized performance are standalone synthetic market data. They are not balances to add to net worth.
+
+Version 1 local exports from V0.1 remain readable. Validation now checks record shape and relationships with Zod. New fields are additive. CSV uses Papa Parse and converts rows in memory before a one-write confirmation. See [security architecture](SECURITY.md) for the future identity boundary, private persistence and encrypted backup gates.

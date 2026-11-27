@@ -1,11 +1,13 @@
 import {createHash} from 'node:crypto';
 import {defineConfig} from 'vite';
+import metadata from './package.json' with {type:'json'};
 
 export default defineConfig({
+  define:{__APP_VERSION__: JSON.stringify(metadata.version)},
   plugins: [{
     name: 'aurum-offline-shell',
     generateBundle(_options, bundle) {
-      const files = ['/', '/manifest.webmanifest', '/icon-192.png', '/icon-512.png', ...Object.keys(bundle).map(file => '/' + file)];
+      const files = ['/', '/manifest.webmanifest', '/icon-180.png', '/icon-192.png', '/icon-512.png', '/brand/meridian.png', '/brand/hallmark.png', '/brand/bearing.png', '/statement-template.csv', ...Object.keys(bundle).map(file => '/' + file)];
       const version = createHash('sha256').update(files.join('|')).digest('hex').slice(0,12);
       this.emitFile({type:'asset', fileName:'sw.js', source:`
 const cacheName = 'aurum-shell-${version}';

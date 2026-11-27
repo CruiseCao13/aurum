@@ -1,0 +1,13 @@
+# Aurum roadmap
+
+| Stage | Scope | Status |
+| --- | --- | --- |
+| A · V0.1 preview | Reproduce original build, provide private deployment paths and a portable artifact | Cloud service verified internally. External HTTPS is pending portal URL or owner-approved hosting and identity |
+| B · Brand and primary screens | Three candidates, neutral palettes, stronger Overview and grouped Assets | Implemented, Meridian is provisional pending owner review |
+| C · V0.1.1 | Quick capture, investment market view, settings and component polish | Implemented as an independent rollback point |
+| D · V0.2 alpha.1 | Canonical local ledger operations, dated adjustments, snapshots, CSV review, backup and restore | Implemented for synthetic data |
+| V0.2 next | Durable private API/database, transactional and idempotent posting, passkey/MFA-backed sessions, encrypted restore drill, wider reconciliation/import | Separate milestone after demo acceptance and service authorization |
+| V0.3 | Verified read-only broker interfaces, licensed quotes/FX, optional assisted extraction | Independent eligibility, permission, privacy and cost review |
+| V1.0 | Private release and cross-device use | Requires owner experience acceptance, real iPhone/Safari, access controls and disaster recovery verification |
+
+Next decisions after the interactive demo opens: compare the three identity variants on the owner’s device, time a common income/expense entry, validate balance workflows against synthetic scenarios, and choose a long-lived private deployment only when its access and cost are acceptable.
