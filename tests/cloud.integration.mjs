@@ -743,6 +743,8 @@ test('D1 Worker authentication, migration, guarded batches, replay, recovery and
         await page.getByText('Saved classification rules',{exact:true}).click();
         const rule=(await ok(await get7(live,'evidence'))).evidence.rules.find(item=>item.description===merchant.toLowerCase());
         assert.equal(rule.action,'expense');
+        await page.getByText(rule.description+' · Expense',{exact:true}).click();
+        await page.getByText('0 unclassified entries in scope',{exact:true}).waitFor();
         await page.getByRole('button',{name:'Stop using this rule'}).click();
         await page.getByText('Saved classification rules',{exact:true}).waitFor({state:'hidden'});
         const inactive=(await ok(await get7(live,'evidence'))).evidence.rules.find(item=>item.id===rule.id);

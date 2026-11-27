@@ -312,9 +312,17 @@ test('an IndexedDB quota failure retains the prior ledger and original inventory
     assert.equal(rejected.status,413,await rejected.text());
     assert.equal((await db.vault.get('ledger'))!.generation,prior);
     assert.equal(await db.originals.get(digest),undefined);
-    const retry=await send(vault,'/evidence/stage',request,1);
+    const lock=()=>vault.lock();
+    db.vault.hook('updating',lock);
+    const interrupted=await send(vault,'/evidence/stage',request,1);
+    db.vault.hook('updating').unsubscribe(lock);
+    assert.equal(interrupted.status,423);
+    assert.equal((await db.vault.get('ledger'))!.generation,prior);
+    assert.equal(await db.originals.get(digest),undefined);
+    const reopened=await LocalVault.open(db,sql,migrations,phrase);
+    const retry=await send(reopened,'/evidence/stage',request,1);
     assert.equal(retry.status,200,await retry.text());
-    assert.equal(await (await send(vault,'/evidence/originals/'+digest)).text(),csv);
+    assert.equal(await (await send(reopened,'/evidence/originals/'+digest)).text(),csv);
   } finally {await db.delete();}
 });
 
