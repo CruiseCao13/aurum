@@ -1,3 +1,4 @@
+import type {QuoteCoverage} from '../finance/quote-coverage.ts';
 import {currencies,type Currency} from '../core.ts';
 import {ledgerApi} from './ledger-api.ts';
 import {bounded,requireType,operation,queryNumber} from './request-body.ts';
@@ -102,20 +103,26 @@ async function incremental(request:Request,env:Env,path:string,identity:{subject
     }
     const quotes:Array<Awaited<ReturnType<MarketVault['quotes']>>[number]&{broker:Broker}>=[];
     let connected=false;
+    const coverage:QuoteCoverage={tiger:'not_configured',moomoo:'not_configured'};
     for(const broker of ['tiger','moomoo'] as const) {
-      const marketConfig=market(env,broker);
       const missing=symbols.filter(symbol=>!quotes.some(quote=>quote.symbol===symbol&&quote.freshness!=='stale'));
       if(!missing.length) break;
-      if(!marketConfig||!await marketConfig.vault.connected()) continue;
-      connected=true;
-      const found=await marketConfig.vault.quotes(missing).catch(()=>[]);
+      let found;
+      try {
+        const marketConfig=market(env,broker);
+        if(!marketConfig) continue;
+        if(!await marketConfig.vault.connected()) {coverage[broker]='authorization_required';continue;}
+        connected=true;
+        found=await marketConfig.vault.quotes(missing);
+        coverage[broker]=found.length?'working':'unavailable';
+      } catch {coverage[broker]='unavailable';continue;}
       for(const quote of found) {
         const at=quotes.findIndex(current=>current.symbol===quote.symbol);
         if(at<0) quotes.push({...quote,broker});
         else if(quote.freshness!=='stale'||quote.time>quotes[at].time) quotes[at]={...quote,broker};
       }
     }
-    return json({quotes,connected});
+    return json({quotes,connected,coverage});
   }
   const marketRoute=/^\/markets\/(tiger|moomoo|tiger-account|moomoo-account)\/(status|connect|disconnect|callback|quotes|snapshot)$/.exec(path);
   if(marketRoute) {

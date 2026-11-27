@@ -1,3 +1,5 @@
+import {BankFieldReview,canCorrectBank} from './BankFieldReview.tsx';
+import type {BankEdits} from './finance/bank-corrections.ts';
 import {BrokerStatementReview,brokerSelection,brokerTargets,emptyBrokerChoice,type BrokerChoice} from './BrokerStatementReview.tsx';
 import {LedgerOriginal} from './LedgerOriginal.tsx';
 import {CheckCircle2,FileText,Upload} from 'lucide-react';
@@ -33,6 +35,7 @@ export function UnifiedImportPanel({revision,refresh,zh,format,chart,newAccount,
   const [ruleSelection,setRuleSelection]=useState<Record<string,string[]>>({});
   const [transferKeys,setTransferKeys]=useState<string[]>([]);
   const [exchange,setExchange]=useState<SelectedExchange>();
+  const [bankEdits,setBankEdits]=useState<Record<string,BankEdits>>({});
   const [brokers,setBrokers]=useState<Record<string,BrokerChoice>>({});
   const [drafts,setDrafts]=useState<Draft[]>([]);
   const [scanChecks,setScanChecks]=useState<Record<string,{count:string;opening:string;closing:string}>>({});
@@ -235,6 +238,9 @@ export function UnifiedImportPanel({revision,refresh,zh,format,chart,newAccount,
   };
   const brokerReady=(id:string,doc:EvidenceDocument)=>!Object.values(brokerChoice(id).invalid).some(Boolean)&&
     brokerSelection(doc,brokerChoice(id)).every(item=>item.wallet);
+  const bankReview=(id:string,doc:EvidenceDocument)=>canCorrectBank(doc)&&<BankFieldReview doc={doc} tr={tr}
+    edits={bankEdits[id]??[]} save={edits=>setBankEdits(previous=>({...previous,[id]:edits}))}/>;
+  const confirmAction=(id:string)=>bankEdits[id]?.length?{action:'confirm-bank',id,edits:bankEdits[id]}:{action:'confirm',id};
   function confirmDrafts() {
     void perform(async()=>{
       let nextRevision=revision,posted=0,stored=0,skipped=0;
@@ -263,7 +269,7 @@ export function UnifiedImportPanel({revision,refresh,zh,format,chart,newAccount,
           }
           if(!prior||prior.status==='pending') {
             setMessage(tr('Confirming in the ledger…','正在确认入账…')+' '+draft.doc.name);
-            const result=await unifiedWrite('evidence/action',nextRevision,isBroker?brokerAction(draft.id,draft.doc):{action:'confirm',id:draft.id});
+            const result=await unifiedWrite('evidence/action',nextRevision,isBroker?brokerAction(draft.id,draft.doc):confirmAction(draft.id));
             nextRevision=result.revision;
           }
           if(prior?.status==='reversed') skipped++;
@@ -359,6 +365,7 @@ export function UnifiedImportPanel({revision,refresh,zh,format,chart,newAccount,
             {...item,doc:{id:draft.doc.id,name:draft.doc.name,importedAt:draft.doc.importedAt,format:draft.doc.format,
               status:'unsupported',parser:'none'}}:item))}>{tr('Keep original only','仅保留原件')}</button>
         </>}
+        {bankReview(draft.id,draft.doc)}
         {rows(draft.doc,3)}
         {(draft.doc.rows?.length??0)>3&&<details className="unified-evidence-row">
           <summary>{tr('Show more transactions','查看更多流水')}</summary>
@@ -410,6 +417,12 @@ export function UnifiedImportPanel({revision,refresh,zh,format,chart,newAccount,
               {batch.status==='confirmed'&&report?.result?.status==='verified'&&!sourceMismatch&&<p className="verified-note"><CheckCircle2 size={16}/>{tr('Balance reconciled','余额已对账')}</p>}
               {report?.canAnchor&&<button className="secondary compact" disabled={busy} onClick={()=>action({action:'anchor',id:doc.id})}>
                 {tr('Use verified opening balance','采用已核对期初余额')}</button>}
+              {batch.status==='pending'&&!drafts.some(draft=>draft.id===batch.id)&&bankReview(batch.id,doc)}
+              {!!doc.bankCorrections?.length&&<details className="unified-evidence-row">
+                <summary>{tr('Confirmed row corrections','已确认的流水纠正')} · {doc.bankCorrections.length}</summary>
+                {doc.bankCorrections.map(item=><p key={item.row}>{item.row} · {item.previous.date} → {item.date} ·
+                  {' '}{format(BigInt(item.previous.amount),doc.report!.currency)} → {format(BigInt(item.amount),doc.report!.currency)}</p>)}
+              </details>}
               {!!doc.brokerCorrections?.length&&<details className="unified-evidence-row">
                 <summary>{tr('Reviewed fields','已人工核对字段')} · {doc.brokerCorrections.length}</summary>
                 {doc.brokerCorrections.map(row=><p key={row.locator}>{row.locator} · {row.posted} · {row.reference??'—'}
@@ -424,7 +437,7 @@ export function UnifiedImportPanel({revision,refresh,zh,format,chart,newAccount,
           {batch.status==='pending'&&broker&&!drafts.some(draft=>draft.id===batch.id)&&<BrokerStatementReview doc={broker} chart={chart} tr={tr}
             value={brokerChoice(batch.id)} onChange={choice=>setBrokerChoice(batch.id,choice)} rules={context.evidence.brokerRules}/>}
           {batch.status==='pending'&&!drafts.some(draft=>draft.id===batch.id)&&(originalsOnly||documents.some(doc=>doc.status==='parsed'))&&<button className="primary" disabled={busy||!!broker&&!brokerReady(batch.id,broker)}
-            onClick={()=>action(broker?brokerAction(batch.id,broker):{action:'confirm',id:batch.id})}>{originalsOnly?tr('Keep original','保留原件'):tr('Confirm statement','确认入账')}</button>}
+            onClick={()=>action(broker?brokerAction(batch.id,broker):confirmAction(batch.id))}>{originalsOnly?tr('Keep original','保留原件'):tr('Confirm statement','确认入账')}</button>}
         </div>
       </details>;
     })}

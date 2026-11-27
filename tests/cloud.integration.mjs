@@ -302,7 +302,8 @@ test('D1 Worker authentication, migration, guarded batches, replay, recovery and
         await page.getByText('USD 208.80',{exact:true}).waitFor();
         await page.getByText('Estimated value at latest quote',{exact:true}).waitFor();
         await page.getByText('USD 1,500.00',{exact:true}).waitFor();
-        await page.getByLabel('Watch symbol').fill('US.AAPL');await button('Add').click();
+        await page.getByLabel('Search securities').fill('AAPL');
+        await page.getByRole('list',{name:'Matching securities'}).getByRole('button',{name:/US\.AAPL.*Apple/}).click();
         await button('US.AAPL').waitFor();
         await page.screenshot({path:join(output,'05-markets.png'),fullPage:true});
         await page.getByRole('button',{name:/Tiger/}).click();

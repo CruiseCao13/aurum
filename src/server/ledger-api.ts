@@ -1,3 +1,4 @@
+import {watchlistSchema} from '../finance/security-search.ts';
 import {mergeMarketHistory,parseMarketHistory} from '../finance/market-history.ts';
 import {currencies,singaporeDate,type Currency} from '../core.ts';
 import {combineExchangeHoldings,exchangeSnapshots} from '../finance/exchange-portfolio.ts';
@@ -63,6 +64,25 @@ export async function ledgerApi(request:Request,path:string,storage:LedgerStorag
     if(path==='/exchange/preview') return json(await exchange.preview(raw,name));
     const op=operation(request,path);
     return json(await exchange.commit({id:op.key,revision:op.base,hash:await sha256(raw)},raw,name,originals()));
+  }
+  if(path==='/watchlist'&&['GET','POST'].includes(request.method)) {
+    const before=await ledger.assertReadable();
+    const evidence=new UnifiedEvidence(storage,ledger);
+    if(request.method==='GET') {
+      const current=await evidence.evidence();
+      if((await ledger.assertReadable()).revision!==before.revision) throw new HttpError(409,'revision_conflict');
+      return json({revision:before.revision,configured:current.watchlist!==undefined,symbols:current.watchlist??[]});
+    }
+    requireType(request,'application/json');
+    const op=operation(request,path),raw=await bounded(request,4096);
+    const move={id:op.key,revision:op.base,hash:await sha256(raw)};
+    const previous=await ledger.replay(move);
+    if(previous) return json(previous);
+    let symbols;
+    try {symbols=z.strictObject({symbols:watchlistSchema}).parse(JSON.parse(decoder.decode(raw))).symbols;}
+    catch {throw new HttpError(422,'invalid_watchlist');}
+    const current=await evidence.evidence();
+    return json(await ledger.commit(move,{},undefined,{writes:[await evidence.metadataWrite({...current,watchlist:symbols})]}));
   }
   if(path==='/market-history'&&request.method==='POST') {
     requireType(request,'application/json');

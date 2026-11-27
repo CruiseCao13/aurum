@@ -175,3 +175,24 @@ test('the 2026 statement imports dated history locally and renders a savings rat
   await expect(sheet.getByRole('heading',{name:'Monthly savings rate'})).toBeVisible();
   expect(requests).toEqual([]);
 });
+
+test('markets are searchable and saving and removing a listing survives reload',async({page})=>{
+  await page.goto('/?ledger=local');
+  await page.getByLabel('Ledger password',{exact:true}).fill(password);
+  await page.getByLabel('Repeat ledger password').fill(password);
+  await page.getByRole('button',{name:'Create private ledger'}).click();
+  await nav(page,'Markets');
+  await page.getByLabel('Search securities').fill('microsft');
+  await page.getByRole('list',{name:'Matching securities'}).getByRole('button',{name:/US\.MSFT.*MICROSOFT/i}).click();
+  await expect(page.getByRole('button',{name:'Remove US.MSFT'})).toBeVisible();
+  await page.reload();
+  await page.getByLabel('Ledger password',{exact:true}).fill(password);
+  await page.getByRole('button',{name:'Unlock ledger'}).click();
+  await page.getByRole('button',{name:'Remove US.MSFT'}).click();
+  await expect(page.getByRole('button',{name:'Remove US.MSFT'})).toHaveCount(0);
+  await page.reload();
+  await page.getByLabel('Ledger password',{exact:true}).fill(password);
+  await page.getByRole('button',{name:'Unlock ledger'}).click();
+  await expect(page.getByText('Save a symbol for quick access to quotes.')).toBeVisible();
+  await expect(page.getByRole('button',{name:'Remove US.MSFT'})).toHaveCount(0);
+});

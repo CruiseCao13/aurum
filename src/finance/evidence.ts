@@ -1,3 +1,5 @@
+import {bankAudit} from './bank-corrections.ts';
+import {watchlistSchema} from './security-search.ts';
 import {marketHistorySchema} from './market-history.ts';
 import Papa from 'papaparse';
 import {z} from 'zod';
@@ -44,6 +46,7 @@ export const documentSchema = z.strictObject({
   scanReview:scanReviewSchema.extend({at:timestamp}).optional(),
   wealth:z.strictObject({asOf:date,positions:z.array(z.strictObject({
     account:identifier,product:identifier,currency:accountCurrency,balance:minor,locator:identifier})).min(1).max(250)}).optional(),
+  bankCorrections:bankAudit.optional(),
   statementCheck:z.strictObject({discrepancy:minor,mismatch:z.array(identifier)}).optional(),
   reportLocator:identifier.optional(),
   imageExtract:imageExtract.optional(),
@@ -58,6 +61,7 @@ export type VerifiedRule = z.infer<typeof rule>;
 export const evidenceSchema = z.strictObject({
   version:z.literal(1),
   marketHistory:marketHistorySchema.optional(),
+  watchlist:watchlistSchema.optional(),
   documents:z.array(documentSchema),
   batches:z.array(z.strictObject({
     id:identifier, at:timestamp, documents:z.array(hash).min(1),
@@ -255,6 +259,13 @@ export function validateEvidence(raw:unknown,book:Book): Evidence {
     const packet=document.exchange?.packageId;
     if(packet&&(!documents.get(packet)?.exchange?.packageVersion||batchByDocument.get(packet)!==batchByDocument.get(document.id))) {
       throw new Error('invalidEvidence');
+    }
+    if(document.bankCorrections?.length) {
+      const audit=document.bankCorrections;
+      const index=new Map(document.rows?.map((row,i)=>[rowLocator(row,i),row]));
+      if(!document.report||!document.statementCheck||document.extraction||new Set(audit.map(item=>item.row)).size!==audit.length||
+        audit.some(item=>{const row=index.get(item.row);return !row||row.posted!==item.date||row.amount!==item.amount||
+          row.observedBalance!==item.balance;})) throw new Error('invalidEvidence');
     }
     const brokers=brokerStatements(document);
     if(document.brokerCorrections?.some(edit=>!brokers.some(item=>item.cash?.some(section=>section.rows.some(row=>row.locator===edit.locator)))||

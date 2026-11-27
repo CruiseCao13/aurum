@@ -510,3 +510,55 @@ test('2026 report and historical market CSV use the same encrypted workspace rev
     assert.equal((await vault.exportPacket()).evidence.marketHistory?.[0].value,'1.3000');
   } finally {await db.delete();}
 });
+
+test('watchlist persists in the encrypted workspace and an empty list also survives recovery',async()=>{
+  const db=new LocalDatabase('encrypted-watchlist-'+crypto.randomUUID());
+  try {
+    const vault=await LocalVault.open(db,sql,migrations,phrase,true);
+    const read=(owner:LocalVault)=>send(owner,'/watchlist').then(response=>response.json());
+    assert.deepEqual(await read(vault),{revision:0,symbols:[],configured:false});
+    const saved=await send(vault,'/watchlist',{symbols:['US.AAPL','HK.00700']},0);
+    assert.equal(saved.status,200,await saved.text());
+    assert.equal((await send(vault,'/watchlist',{symbols:['US.AAPL','US.AAPL']},1)).status,422);
+    vault.lock();
+    const reopened=await LocalVault.open(db,sql,migrations,phrase);
+    assert.deepEqual((await read(reopened)).symbols,['US.AAPL','HK.00700']);
+    const removed=await send(reopened,'/watchlist',{symbols:[]},1);
+    assert.equal(removed.status,200,await removed.text());
+    const archive=await reopened.exportBackup(phrase);
+    await (await reopened.prepareBackup(archive,phrase)).apply(phrase);
+    assert.deepEqual(await read(reopened),{revision:3,symbols:[],configured:true});
+  } finally {await db.delete();}
+});
+
+test('correcting a retained PDF row requires reconciliation and keeps its original values and bytes',async()=>{
+  const db=new LocalDatabase('corrected-bank-pdf-'+crypto.randomUUID());
+  try {
+    const vault=await LocalVault.open(db,sql,migrations,phrase,true);
+    const wallet=await send(vault,'/commands',{accounts:[account],events:[]},0);
+    assert.equal(wallet.status,200);
+    const pdf=readFileSync('tests/fixtures/bank-layout/ocbc-2026-09.pdf');
+    const {document,bytes,digest}=await prepareEvidenceFile(new File([pdf],'bank-correction.pdf'),at);
+    assert.ok(document?.rows?.length&&document.statementCheck);
+    const row=document.rows[0],printed=row.observedBalance!;
+    row.observedBalance=String(BigInt(printed)+1n);
+    const {rowLocator}=await import('../src/finance/evidence.ts');
+    const location=rowLocator(row,0);
+    document.statementCheck.mismatch=[location];
+    const staged=await send(vault,'/evidence/stage',{document,batch:'bank-correction',mime:'application/pdf',
+      account:account.id,bytes:base64(new Uint8Array(bytes))},1);
+    assert.equal(staged.status,200,await staged.text());
+    const edit={row:location,date:row.posted,amount:row.amount,balance:printed};
+    const denied=await send(vault,'/evidence/action',{action:'confirm-bank',id:'bank-correction',edits:[
+      {...edit,amount:String(BigInt(edit.amount)+1n)}]},2);
+    assert.equal(denied.status,422);
+    assert.equal((await vault.exportPacket()).book.events.length,0);
+    const confirmed=await send(vault,'/evidence/action',{action:'confirm-bank',id:'bank-correction',edits:[edit]},2);
+    assert.equal(confirmed.status,200,await confirmed.text());
+    const posted=await vault.exportPacket();
+    assert.equal(posted.book.events.length,document.rows.length);
+    assert.equal(posted.evidence.documents[0].bankCorrections?.[0].previous.balance,String(BigInt(printed)+1n));
+    assert.equal(posted.evidence.documents[0].rows?.[0].observedBalance,printed);
+    assert.deepEqual(Buffer.from(await (await send(vault,'/evidence/originals/'+digest)).arrayBuffer()),pdf);
+  } finally {await db.delete();}
+});

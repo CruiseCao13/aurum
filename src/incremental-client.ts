@@ -85,6 +85,8 @@ export function describeLedgerError(error:unknown,zh:boolean) {
   const detail=error.detail?' · '+error.detail:'';
   if(['storage_unavailable','encryption_unavailable','r2_get_failed','r2_put_failed'].includes(error.code??'')) return text(
     'Private document storage is unavailable. Your file has not been posted.','私有文件存储暂不可用，文件未入账。')+(detail||' · '+error.code);
+  if(error.code==='bank_correction_invalid') return text('Check the corrected date and original row reference.','请核对纠正后的日期和原件行号。');
+  if(error.code==='bank_correction_unreconciled') return text('The corrected statement does not reconcile. Compare its rows and printed closing balance.','纠正后仍未对平，请核对各笔流水和原件期末余额。');
   if(error.code==='broker_cash_unreconciled') return text('The opening balance, individual cash entries or closing balance does not reconcile. The report remains pending.','期初、逐笔流水或期末余额未对平，账单仍待确认。');
   if(error.code==='broker_cash_account') return text('Match each currency section to a separate brokerage cash account.','请为每个币种分配单独的券商现金账户。');
   if(error.code==='broker_trade_unlinked') return text('Check that each trade is linked to one settlement and its documented fees.','请核对每笔成交是否对应唯一结算及原件手续费。');

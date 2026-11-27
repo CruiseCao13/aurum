@@ -1,3 +1,4 @@
+import {bankEdits,correctBankRows} from '../finance/bank-corrections.ts';
 import {changeTransfer,reviewableTransfers} from '../finance/transfer-review.ts';
 import {packMetadata,unpackMetadata} from './evidence-metadata.ts';
 import {z} from 'zod';
@@ -31,6 +32,7 @@ export const stageSchema=z.strictObject({document:documentSchema,batch:z.string(
   mime,account:z.string().min(1).max(100).optional(),scanReview:scanReviewSchema.optional(),bytes:z.string().max(Math.ceil(maxUnifiedFileBytes/3)*4)});
 const actionSchema=z.discriminatedUnion('action',[
   z.strictObject({action:z.literal('disable-broker-rule'),document:fileId,locator:id}),
+  z.strictObject({action:z.literal('confirm-bank'),id,edits:bankEdits}),
   z.strictObject({action:z.literal('confirm-broker'),id,mappings:brokerMappings,edits:brokerCorrections.optional()}),
   z.strictObject({action:z.literal('apply-rule'),id,items:z.array(id).min(1).max(ruleBatchLimit)}),
   z.strictObject({action:z.literal('undo-rule-run'),id}),
@@ -122,7 +124,7 @@ export class UnifiedEvidence {
     if(!input.success) throw new HttpError(422,'invalid_evidence');
     const {batch,mime,account,scanReview}=input.data;
     const draft=input.data.document;
-    if(draft.exchange||draft.brokerMappings||draft.brokerCorrections||draft.parser==='broker-booked-v1'||draft.scanReview||draft.rows?.some(row=>row.review||row.category||
+    if(draft.exchange||draft.bankCorrections||draft.brokerMappings||draft.brokerCorrections||draft.parser==='broker-booked-v1'||draft.scanReview||draft.rows?.some(row=>row.review||row.category||
       ![geometryBankParser,brokerCashParser].includes(draft.parser)&&(row.observedBalance!==undefined||row.referenceKind))) throw new HttpError(422,'invalid_evidence');
     if(draft.extraction==='ocr'&&(!scanReview||!['application/pdf','image/png','image/jpeg'].includes(mime)||
       scanReview.count!==draft.rows?.length||scanReview.opening!==draft.report?.opening||scanReview.closing!==draft.report?.closing||
@@ -205,7 +207,7 @@ export class UnifiedEvidence {
     if(!input.success) throw new HttpError(422,'invalid_evidence_action');
     const evidence=await this.evidence();
     const at=new Date().toISOString(),item=input.data;
-    const book=await this.ledger.matchingBook(evidence,item.action==='anchor'?evidence.documents.find(doc=>doc.id===item.id):undefined);
+    let book=await this.ledger.matchingBook(evidence,item.action==='anchor'?evidence.documents.find(doc=>doc.id===item.id):undefined);
     const batch=item.action==='delete'||item.action==='reverse'?evidence.batches.find(entry=>entry.id===item.id):undefined;
     if(batch) {
       const brokered=evidence.documents.find(doc=>batch.documents.includes(doc.id)&&doc.brokerMappings);
@@ -260,6 +262,15 @@ export class UnifiedEvidence {
           from:scope.statement.from,to:scope.statement.to})));
         result=await postBrokerBatch(book,evidence,item.id,doc,scopes,at,balances,item.edits);
       }
+      else if(item.action==='confirm-bank') {
+        const pending=evidence.batches.find(batch=>batch.id===item.id&&batch.status==='pending'&&batch.documents.length===1);
+        const doc=evidence.documents.find(entry=>entry.id===pending?.documents[0]);
+        if(!doc) throw new Error('bank_correction_invalid');
+        const corrected=correctBankRows(doc,item.edits);
+        const amended={...evidence,documents:evidence.documents.map(entry=>entry.id===doc.id?corrected:entry)};
+        book=await this.ledger.matchingBook(amended);
+        result=confirmBatch(book,amended,item.id,at,false);
+      }
       else if(item.action==='confirm') result=confirmBatch(book,evidence,item.id,at,false);
       else if(item.action==='anchor') result=acceptAnchor(book,evidence,item.id,at);
       else if(item.action==='disable-rule') result=disableRule(book,evidence,item.id,at);
@@ -270,7 +281,7 @@ export class UnifiedEvidence {
       else if(item.action==='reverse'||item.action==='delete') result=undoBatch(book,evidence,item.id,at,false);
       else result=undoDecision(book,evidence,item.id,'undo-review/'+crypto.randomUUID(),at,false);
     } catch(error) {
-      if(error instanceof Error&&(['invalid_transfer_review','invalid_rule_preview'].includes(error.message)||error.message.startsWith('broker_'))) throw new HttpError(422,error.message);
+      if(error instanceof Error&&(['invalid_transfer_review','invalid_rule_preview'].includes(error.message)||error.message.startsWith('broker_')||error.message.startsWith('bank_correction_'))) throw new HttpError(422,error.message);
       if(item.action==='delete'&&error instanceof Error&&error.message==='undoClassificationFirst') {
         throw new HttpError(409,'statement_has_classification');
       }

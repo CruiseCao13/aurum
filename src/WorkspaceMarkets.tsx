@@ -1,26 +1,34 @@
 import {LedgerOriginal} from './LedgerOriginal.tsx';
-import {ArrowUpRight,ChartNoAxesCombined,ChevronRight,Plus,Star,Trash2} from 'lucide-react';
-import {useEffect,useState,type FormEvent} from 'react';
+import {ArrowUpRight,ChartNoAxesCombined,ChevronRight,Star,Trash2} from 'lucide-react';
+import {useEffect,useRef,useState} from 'react';
 import type {Currency} from './core.ts';
 import type {ExchangeSnapshot} from './finance/exchange-portfolio.ts';
 import {minor} from './finance/exchange.ts';
 import {indicatedHoldingValue,type BrokerPerformance} from './finance/broker.ts';
-import {requestV2,describeLedgerError} from './incremental-client.ts';
+import {requestV2,describeLedgerError,unifiedWrite} from './incremental-client.ts';
+import type {QuoteCoverage} from './finance/quote-coverage.ts';
 import type {Quote} from './server/moomoo.ts';
 import {BrokerageAccountPanel} from './BrokerageAccountPanel.tsx';
 import {QuotePanel,quoteFreshness} from './QuotePanel.tsx';
+import {MarketSecuritySearch} from './MarketSecuritySearch.tsx';
 import {WorkspaceSheet,type Translate} from './WorkspaceForms.tsx';
 
-export function WorkspaceMarkets({tr,masked,format,watchlist,setWatchlist,importFiles,newAccount,ledgerBalance,revision}:{tr:Translate;masked:boolean;format:(amount:bigint,currency:Currency)=>string;
-  watchlist:string[];setWatchlist:(list:string[])=>void;importFiles:()=>void;newAccount:()=>void;ledgerBalance:string;revision:number}) {
+export function WorkspaceMarkets({tr,masked,format,legacyWatchlist,clearLegacyWatchlist,refresh,importFiles,newAccount,ledgerBalance,revision}:{tr:Translate;masked:boolean;format:(amount:bigint,currency:Currency)=>string;
+  legacyWatchlist:string[];clearLegacyWatchlist:()=>void;refresh:()=>Promise<void>;importFiles:()=>void;newAccount:()=>void;ledgerBalance:string;revision:number}) {
   const [holdings,setHoldings]=useState<BrokerPerformance[]|null>(null);
   const [snapshots,setSnapshots]=useState<ExchangeSnapshot[]>([]);
   const [error,setError]=useState('');
   const [broker,setBroker]=useState<'Tiger'|'Moomoo'|null>(null);
   const [live,setLive]=useState<Array<Quote&{broker:'tiger'|'moomoo'}>>([]);
   const [connection,setConnection]=useState<boolean>();
+  const [coverage,setCoverage]=useState<QuoteCoverage>();
   const [quoteNotice,setQuoteNotice]=useState(false);
   const [lastUpdated,setLastUpdated]=useState(false);
+  const [watch,setWatch]=useState<{symbols:string[];revision:number;configured:boolean}>();
+  const [watchError,setWatchError]=useState('');
+  const [watchBusy,setWatchBusy]=useState(false);
+  const watching=useRef(false);
+  const watchlist=watch?.configured?watch.symbols:legacyWatchlist;
   const [symbol,setSymbol]=useState('');
   const [request,setRequest]=useState(0);
   const zh=tr('en','zh')==='zh';
@@ -30,9 +38,33 @@ export function WorkspaceMarkets({tr,masked,format,watchlist,setWatchlist,import
       error=>{if(active)setError(describeLedgerError(error,zh));});
     return ()=>{active=false;};
   },[zh,revision]);
+  useEffect(()=>{
+    let active=true;
+    void readWatch().then(data=>{if(active) adoptWatch(data);},error=>{if(active)setWatchError(describeLedgerError(error,zh));});
+    return ()=>{active=false;};
+  },[revision,zh]);
+  const readWatch=()=>requestV2<{symbols:string[];revision:number;configured:boolean}>('watchlist');
+  function adoptWatch(data:Awaited<ReturnType<typeof readWatch>>) {
+    setWatch(previous=>!previous||previous.revision<=data.revision?data:previous);
+  }
+  async function toggleWatch(symbol:string) {
+    if(!watch||watching.current) return;
+    const symbols=watchlist.includes(symbol)?watchlist.filter(item=>item!==symbol):[...watchlist,symbol];
+    if(symbols.length>20) return;
+    watching.current=true;setWatchBusy(true);setWatchError('');
+    try {
+      const result=await unifiedWrite('watchlist',watch.revision,{symbols});
+      adoptWatch({symbols,revision:result.revision,configured:true});
+      if(legacyWatchlist.length) clearLegacyWatchlist();
+      await refresh();
+    } catch(error) {
+      setWatchError(describeLedgerError(error,zh));
+      try {adoptWatch(await readWatch());} catch { /* Existing values remain visible after a connection failure. */ }
+    } finally {watching.current=false;setWatchBusy(false);}
+  }
   const rows=holdings??[];
   const symbols=[...new Set([...watchlist,...rows.map(row=>row.symbol)])].filter(code=>/^(US|HK)\.[A-Z0-9.-]{1,20}$/.test(code));
-  const key=symbols.slice(0,12).join(',');
+  const key=symbols.slice(0,24).join(',');
   const stamp=new Intl.DateTimeFormat(zh?'zh-SG':'en-SG',{dateStyle:'short',timeStyle:'short',timeZone:'Asia/Singapore'});
   useEffect(()=>{
     if(!key) return;
@@ -40,14 +72,20 @@ export function WorkspaceMarkets({tr,masked,format,watchlist,setWatchlist,import
     async function read() {
       if(document.hidden||inFlight) return;
       inFlight=true;
-      const params=new URLSearchParams(key.split(',').map(symbol=>['symbol',symbol]));
+      const requested=key.split(',');
       try {
-        const response=await requestV2<{quotes:Array<Quote&{broker:'tiger'|'moomoo'}>;connected:boolean}>('markets/quotes?'+params);
+        const pages=[];
+        for(let offset=0;offset<requested.length;offset+=12) {
+          const params=new URLSearchParams(requested.slice(offset,offset+12).map(symbol=>['symbol',symbol]));
+          pages.push(await requestV2<{quotes:Array<Quote&{broker:'tiger'|'moomoo'}>;connected:boolean;coverage?:QuoteCoverage}>('markets/quotes?'+params));
+        }
         if(!active) return;
-        setConnection(response.connected);setQuoteNotice(response.connected&&!response.quotes.length);
+        const connected=pages.some(page=>page.connected),quotes=pages.flatMap(page=>page.quotes);
+        setCoverage(pages.find(page=>page.coverage)?.coverage);
+        setConnection(connected);setQuoteNotice(connected&&quotes.length<requested.length);
         setLastUpdated(true);
-        setLive(previous=>response.connected?
-          [...response.quotes,...previous.filter(row=>key.split(',').includes(row.symbol)&&!response.quotes.some(quote=>quote.symbol===row.symbol))]:[]);
+        setLive(previous=>connected?
+          [...quotes,...previous.filter(row=>requested.includes(row.symbol)&&!quotes.some(quote=>quote.symbol===row.symbol))]:[]);
       } catch {if(active) {setQuoteNotice(true);setLastUpdated(true);}}
       finally {inFlight=false;}
     }
@@ -68,12 +106,6 @@ export function WorkspaceMarkets({tr,masked,format,watchlist,setWatchlist,import
     const key=row.asOf+'/'+row.currency;
     const prior=summaries.get(key)?.value??0n;
     summaries.set(key,{date:row.asOf,currency:row.currency,value:prior+BigInt(row.marketValue)});
-  }
-  function addSymbol(event:FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const value=String(new FormData(event.currentTarget).get('symbol')??'').trim().toUpperCase();
-    if(!/^[A-Z]{2}\.[A-Z0-9][A-Z0-9.\-]{0,18}$/.test(value)||watchlist.includes(value)||watchlist.length>=20) return;
-    setWatchlist([...watchlist,value]);event.currentTarget.reset();
   }
   const optional=(units:string|null,code:Currency)=>units===null?'—':format(BigInt(units),code);
   return <>
@@ -122,15 +154,22 @@ export function WorkspaceMarkets({tr,masked,format,watchlist,setWatchlist,import
     <section className="finance-section"><div className="section-heading"><h2>{tr('Watchlist','自选证券')}</h2>
       <button className="text-action" disabled={!key} onClick={()=>setRequest(value=>value+1)}>{tr('Refresh quotes','刷新行情')}</button></div>
       <div className="panel">
-        {symbols.length>12&&<p className="section-title muted">{tr('The first 12 eligible symbols are refreshed together.','前 12 个符合条件的证券代码会一起刷新。')}</p>}
+        {symbols.length>24&&<p className="section-title muted">{tr('The first 24 eligible symbols are refreshed.','优先刷新前 24 个支持行情的证券。')}</p>}
         {key&&lastUpdated&&(quoteNotice||connection===false)&&<p className="section-title muted">{connection===false?
-          tr('Authorize Tiger or Moomoo to see quotes.','授权 Tiger 或 Moomoo 后可查看报价。'):
-          tr('Quotes are temporarily unavailable. Last available quotes remain visible.','行情暂不可用，已取得的报价仍会显示。')}</p>}
+          (coverage&&Object.values(coverage).every(status=>status==='not_configured')?
+            tr('Quote access has not been configured in this workspace.','此工作区尚未配置证券行情权限。'):
+            tr('Authorize Tiger or Moomoo to see quotes.','授权 Tiger 或 Moomoo 后可查看报价。')):
+          tr('Quotes are temporarily unavailable. Previously fetched prices show their source and time.','行情暂不可用，已取得的报价会保留来源和时间。')}</p>}
+        {watchError&&<p role="alert" className="section-title message error">{watchError}</p>}
+        {!watch&&watchError&&<button className="secondary compact" onClick={()=>void readWatch().then(data=>{
+          adoptWatch(data);setWatchError('');
+        },error=>setWatchError(describeLedgerError(error,zh)))}>{tr('Retry watchlist','重试读取自选')}</button>}
         {watchlist.length===0&&<p className="section-title muted">{tr('Save a symbol for quick access to quotes.','保存证券代码，方便查看行情。')}</p>}
-        {watchlist.map(item=><div className="row" key={item}><Star size={16}/><button className="row-label text-action" onClick={()=>{setSymbol(item);setBroker(live.find(quote=>quote.symbol===item)?.broker==='moomoo'?'Moomoo':'Tiger');}}>{item}{quoteRow(item)}</button>
-          <button className="icon-btn" aria-label={tr('Remove ','移除 ')+item} onClick={()=>setWatchlist(watchlist.filter(value=>value!==item))}><Trash2 size={16}/></button></div>)}
-        <form className="watch-input" onSubmit={addSymbol}><input name="symbol" aria-label={tr('Watch symbol','自选代码')} placeholder="US.AAPL" maxLength={23} pattern="[A-Za-z]{2}\.[A-Za-z0-9][A-Za-z0-9.\-]{0,18}" required/>
-          <button type="submit" className="secondary compact"><Plus size={16}/>{tr('Add','添加')}</button></form>
+        {watchlist.map(item=><div className="row" key={item}><Star size={16}/><button className="row-label text-action" onClick={()=>{setSymbol(item);setBroker(live.find(quote=>quote.symbol===item)?.broker==='moomoo'?'Moomoo':'Tiger');}}>{item}
+          {quoteRow(item)??(!/^(US|HK)\./.test(item)?<small>{tr('Quote coverage unavailable','该市场暂无行情')}</small>:null)}</button>
+          <button className="icon-btn" disabled={!watch||watchBusy} aria-label={tr('Remove ','移除 ')+item} onClick={()=>void toggleWatch(item)}><Trash2 size={16}/></button></div>)}
+        <MarketSecuritySearch tr={tr} watchlist={watchlist} held={rows.map(row=>row.symbol)} busy={!watch||watchBusy}
+          toggle={symbol=>void toggleWatch(symbol)}/>
       </div>
     </section>
     {broker&&<WorkspaceSheet title={broker} close={()=>{setBroker(null);setSymbol('');}} tr={tr}>

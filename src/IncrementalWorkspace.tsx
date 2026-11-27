@@ -378,7 +378,7 @@ export function IncrementalWorkspace({demo,local}:{demo:(exit:()=>void)=>ReactNo
           <UnifiedImportPanel revision={view.revision} refresh={refresh} zh={zh} format={format} chart={chart}
             newAccount={()=>open('account')} openStatus={()=>{setOpenReadiness(true);navigate('settings');}}/>
         </>}
-        {tab==='markets'&&<WorkspaceMarkets tr={tr} masked={prefs.masked} format={format} watchlist={prefs.watchlist} setWatchlist={watchlist=>changePrefs({watchlist})}
+        {tab==='markets'&&<WorkspaceMarkets tr={tr} masked={prefs.masked} format={format} legacyWatchlist={prefs.watchlist} clearLegacyWatchlist={()=>changePrefs({watchlist:[]})} refresh={refresh}
           importFiles={statementImport} newAccount={()=>navigate('assets')} revision={view.revision} ledgerBalance={groups(eligible.filter(row=>kindOf(row)==='investment'&&view.balances.some(amount=>amount.account===row.id)))}/>}
         {tab==='settings'&&<WorkspaceSettings prefs={prefs} setPrefs={changePrefs} tr={tr} openDemo={enterDemo}
           connections={()=>navigate('markets')} showReadiness={openReadiness} localData={local?.data} signOut={local?local.lock:()=>open('logout')} onReset={next=>{setView(next);setRecent(null);setReturns([]);setBrokerSnapshots([]);setStatement(null);setConflict(false);}}/>}

@@ -10,7 +10,7 @@ STATIC = {
     "samples/round3-bank.csv", "samples/round3-payroll.json", "samples/round3-balance.json",
     "licenses/pdfjs.txt", "licenses/fflate.txt", "licenses/bank-statement-parser.txt", "licenses/actual-budget.txt",
     "licenses/tesseract-js.txt", "licenses/tesseract-core.txt", "licenses/tesseract-model.txt",
-    "licenses/tesseract-worker.txt", "licenses/tesseract-dependencies.txt", "licenses/dexie.txt", "licenses/sql-js.txt", "licenses/zip-js.txt", "licenses/decimal-js.txt",
+    "licenses/tesseract-worker.txt", "licenses/tesseract-dependencies.txt", "licenses/dexie.txt", "licenses/sql-js.txt", "licenses/zip-js.txt", "licenses/decimal-js.txt", "licenses/fuse-js.txt", "us-securities.json",
 }
 ASSET = re.compile(r"assets/[A-Za-z0-9_.-]+-[A-Za-z0-9_-]{8,}\.(?:js|mjs|css)|assets/sql-wasm-browser-[A-Za-z0-9_-]{8,}\.wasm|assets/ocr-eng-v1/eng\.traineddata\.gz")
 
