@@ -1,0 +1,125 @@
+import {z} from 'zod';
+import {currencies,isDate,type Currency} from '../core.ts';
+import {decimal,exactDecimal,moment,roundRatio} from './journal.ts';
+import type {Evidence} from './evidence.ts';
+
+const day=z.string().refine(isDate);
+const minor=z.string().regex(/^\d{1,24}$/);
+const positive=decimal.refine(value=>exactDecimal(value).coefficient>0n);
+const token=z.string().regex(/^[A-Za-z0-9_.:-]{1,80}$/);
+const currency=z.enum(currencies);
+const fill=z.strictObject({
+  reference:token,symbol:token,currency,side:z.enum(['buy','sell']),quantity:positive,price:positive,fee:minor,
+  activity:moment,locator:z.string().regex(/^P\d+:R\d+$/)
+});
+const holding=z.strictObject({symbol:token,currency,opening:decimal,closing:decimal,marketValue:minor,locator:z.string().regex(/^P\d+:R\d+$/)});
+export const brokerageSchema=z.strictObject({
+  broker:z.enum(['Tiger','Moomoo']),account:token,from:day,to:day,
+  fills:z.array(fill).max(250),positions:z.array(holding).max(250)
+}).refine(item=>item.from<=item.to&&
+  new Set(item.fills.map(row=>row.reference)).size===item.fills.length&&
+  new Set(item.positions.map(row=>row.symbol+'/'+row.currency)).size===item.positions.length&&
+  item.fills.every(row=>row.activity.date>=item.from&&row.activity.date<=item.to));
+export type BrokerageStatement=z.infer<typeof brokerageSchema>;
+type Lot={quantity:bigint;cost:bigint};
+const precision=10n**16n;
+function qty(value:string) {
+  const ratio=exactDecimal(value);
+  return ratio.coefficient*(precision/ratio.scale);
+}
+export type BrokerPerformance={broker:'Tiger'|'Moomoo';account:string;symbol:string;currency:Currency;asOf:string;
+  cost:string|null;realized:string|null;unrealized:string|null;marketValue:string|null;source:string;
+  status:'verified'|'missing_history'|'conflicting_statements'|'missing_valuation'};
+
+const dayAfter=(date:string)=>new Date(Date.parse(date)+86400000).toISOString().slice(0,10);
+
+export function brokeragePerformance(evidence:Evidence,from:string,to:string):BrokerPerformance[] {
+  const confirmed=new Set(evidence.batches.filter(batch=>batch.status==='confirmed').flatMap(batch=>batch.documents));
+  const groups=new Map<string,Array<{doc:string;statement:BrokerageStatement}>>();
+  for(const item of evidence.documents) {
+    const s=item.brokerage;
+    if(!confirmed.has(item.id)||!s||s.to>to) continue;
+    const id=s.broker+'/'+s.account;
+    groups.set(id,[...groups.get(id)??[],{doc:item.id,statement:s}]);
+  }
+  const output:BrokerPerformance[]=[];
+  for(const documents of groups.values()) {
+    const ordered=documents.slice().sort((a,b)=>a.statement.from.localeCompare(b.statement.from)||a.statement.to.localeCompare(b.statement.to));
+    const tracker=new Map<string,{symbol:string;currency:Currency;lots:Lot[];gain:bigint;status:BrokerPerformance['status'];
+      asOf:string;value:bigint|null;source:string}>();
+    let required=from;
+    for(const {statement} of ordered) {
+      if(statement.from<=required&&statement.to>=required) required=dayAfter(statement.to);
+    }
+    const covered=required>to;
+    let terminal='';
+    const refs=new Map<string,string>();
+    for(const {doc,statement:s} of ordered) {
+      const {positions,fills}=s;
+      const touched=new Map(positions.map(row=>[row.symbol+'/'+row.currency,row]));
+      for(const item of fills) if(!touched.has(item.symbol+'/'+item.currency)) {
+        touched.set(item.symbol+'/'+item.currency,{symbol:item.symbol,currency:item.currency,opening:'0',closing:'0',marketValue:'0',locator:''});
+      }
+      const expected=terminal?dayAfter(terminal):'';
+      for(const [id,position] of touched) {
+        const raw=tracker.get(id);
+        const row=raw??{symbol:position.symbol,currency:position.currency,lots:[],gain:0n,status:'verified' as const,asOf:s.to,value:null,source:doc};
+        tracker.set(id,row);
+        if((terminal&&s.from<expected)||row.status==='conflicting_statements') {row.status='conflicting_statements';continue;}
+        if((terminal&&s.from!==expected&&row.lots.length)||
+           row.lots.reduce((total,lot)=>total+lot.quantity,0n)!==qty(position.opening)) row.status='missing_history';
+        if(!position.locator) row.status='missing_history';
+        if(row.status==='missing_valuation') row.status='verified';
+        row.asOf=s.to;row.source=doc;
+        const trades=fills.filter(item=>item.symbol===position.symbol&&item.currency===position.currency);
+        // Equal date-only executions cannot establish order when the sides differ.
+        if(trades.some((fill,index)=>trades.slice(index+1).some(other=>other.side!==fill.side&&
+          other.activity.date===fill.activity.date&&(!('instant' in fill.activity)||!('instant' in other.activity)||
+            Date.parse(fill.activity.instant)===Date.parse(other.activity.instant))))) row.status='missing_history';
+        for(const item of trades.slice().sort((a,b)=>{
+          if(a.activity.date!==b.activity.date) return a.activity.date.localeCompare(b.activity.date);
+          return 'instant' in a.activity&&'instant' in b.activity?Date.parse(a.activity.instant)-Date.parse(b.activity.instant):0;
+        })) {
+          const content=JSON.stringify({...item,locator:undefined});
+          const previous=refs.get(item.reference);
+          if(previous!==undefined) {
+            if(previous!==content) row.status='conflicting_statements';
+            continue;
+          }
+          refs.set(item.reference,content);
+          if(row.status==='missing_history') continue;
+          const quantity=qty(item.quantity),price=exactDecimal(item.price);
+          const gross=roundRatio(quantity*price.coefficient*100n,precision*price.scale);
+          const fee=BigInt(item.fee);
+          if(item.side==='buy') row.lots.push({quantity,cost:gross+fee});
+          else {
+            let remaining=quantity,cost=0n;
+            for(const lot of row.lots) {
+              if(remaining===0n) break;
+              const consumed=remaining<lot.quantity?remaining:lot.quantity;
+              const part=consumed===lot.quantity?lot.cost:roundRatio(lot.cost*consumed,lot.quantity);
+              cost+=part;remaining-=consumed;lot.quantity-=consumed;lot.cost-=part;
+            }
+            row.lots=row.lots.filter(lot=>lot.quantity>0n);
+            if(remaining>0n||fee>gross) row.status='missing_history';
+            else if(item.activity.date>=from) row.gain+=gross-fee-cost;
+          }
+        }
+        if(row.lots.reduce((total,lot)=>total+lot.quantity,0n)!==qty(position.closing)&&row.status==='verified') row.status='missing_history';
+        row.value=position.locator?BigInt(position.marketValue):null;
+      }
+      terminal=s.to;
+    }
+    for(const row of tracker.values()) {
+      const valid=row.status==='verified';
+      const cost=row.lots.reduce((total,lot)=>total+lot.cost,0n);
+      const marked=row.asOf===to?row.value:null;
+      output.push({broker:ordered[0].statement.broker,account:ordered[0].statement.account,
+        symbol:row.symbol,currency:row.currency,asOf:row.asOf,
+        source:row.source,status:valid&&marked===null?'missing_valuation':row.status,
+        cost:valid?String(cost):null,realized:valid&&covered?String(row.gain):null,
+        marketValue:marked===null?null:String(marked),unrealized:marked!==null&&valid?String(marked-cost):null});
+    }
+  }
+  return output;
+}

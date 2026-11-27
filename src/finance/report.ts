@@ -1,18 +1,46 @@
 import {roundRatio,type JournalAccount,type JournalEvent} from './journal.ts';
 import type {Currency} from '../core.ts';
 
-type Amounts={assets:bigint;liabilities:bigint;income:bigint;expenses:bigint;investmentCash:bigint;salary:bigint};
-export function ledgerReport(chart:JournalAccount[],balances:Map<string,bigint>,events:JournalEvent[],
-  originals:JournalEvent[],from:string,to:string) {
+type Amounts={assets:bigint;liabilities:bigint;income:bigint;expenses:bigint;investmentCash:bigint;salary:bigint;realized:bigint};
+export type FlowKind='income'|'salary'|'expenses'|'investmentCash'|'realized';
+export type ReportFlow={day:string;currency:Currency;kind:FlowKind;category:string;units:string};
+
+export function flowValues(chart:JournalAccount[],events:JournalEvent[],originals:JournalEvent[]) {
   const index=new Map(chart.map(account=>[account.id,account]));
-  const originalById=new Map(originals.map(event=>[event.id,event]));
+  const sourceIndex=new Map(originals.map(event=>[event.id,event]));
+  const flows=new Map<string,bigint>();
+  for(const event of events) {
+    if(!event.posted) continue;
+    const source=event.reverses?sourceIndex.get(event.reverses):event;
+    if(source?.kind==='exchange') continue;
+    const investment=event.postings.some(line=>index.get(line.account)?.ownership?.purpose==='investment');
+    for(const line of event.postings) {
+      const account=index.get(line.account);
+      if(!account||(account.role!=='income'&&account.role!=='expense')) continue;
+      const units=-BigInt(line.units);
+      const kind:FlowKind=source?.kind==='trade'?'realized':
+        investment||account.id.endsWith('/income/dividend')?'investmentCash':
+          account.role==='expense'?'expenses':account.id.endsWith('/salary')?'salary':'income';
+      const category=kind==='expenses'?account.label??account.id.split('/').at(-1)!:'';
+      const key=JSON.stringify([event.posted,account.currency,kind,category]);
+      flows.set(key,(flows.get(key)??0n)+(kind==='expenses'?-units:units));
+    }
+  }
+  return [...flows].map(([key,units])=>{
+    const [day,currency,kind,category]=JSON.parse(key) as [string,Currency,FlowKind,string];
+    return {day,currency,kind,category,units:String(units)};
+  });
+}
+
+export function summarizedReport(chart:JournalAccount[],balances:Map<string,bigint>,flows:ReportFlow[],from:string,to:string,openingCurrencies:Currency[] = []) {
   const currencies=new Map<Currency,Amounts>();
   const breakdown=new Map<string,bigint>();
   const figures=(currency:Currency)=>{
-    const row=currencies.get(currency)??{assets:0n,liabilities:0n,income:0n,expenses:0n,investmentCash:0n,salary:0n};
+    const row=currencies.get(currency)??{assets:0n,liabilities:0n,income:0n,expenses:0n,investmentCash:0n,salary:0n,realized:0n};
     currencies.set(currency,row);
     return row;
   };
+  for(const currency of openingCurrencies) figures(currency);
   let unclassified=0;
   for(const account of chart) {
     if(account.componentOf||account.ownership?.scope==='excluded') continue;
@@ -26,24 +54,14 @@ export function ledgerReport(chart:JournalAccount[],balances:Map<string,bigint>,
     if(account.role==='liability') figures(account.currency).liabilities-=selected;
     else figures(account.currency).assets+=selected;
   }
-  for(const event of events) {
-    const source=event.reverses?originalById.get(event.reverses):event;
-    if(source?.kind==='trade'||source?.kind==='exchange') continue;
-    const investment=event.postings.some(line=>index.get(line.account)?.ownership?.purpose==='investment');
-    for(const line of event.postings) {
-      const account=index.get(line.account);
-      if(!account||(account.role!=='income'&&account.role!=='expense')) continue;
-      const figure=figures(account.currency),units=-BigInt(line.units);
-      if(investment||account.id.endsWith('/income/dividend')) figure.investmentCash+=units;
-      else if(account.role==='income') {
-        figure.income+=units;
-        if(account.id.endsWith('/salary')) figure.salary+=units;
-      }
-      else {
-        figure.expenses-=units;
-        const key=JSON.stringify([account.currency,account.label??account.id.split('/').at(-1)!]);
-        breakdown.set(key,(breakdown.get(key)??0n)-units);
-      }
+  for(const flow of flows) {
+    const amount=BigInt(flow.units);
+    const row=figures(flow.currency);
+    row[flow.kind]+=amount;
+    if(flow.kind==='salary') row.income+=amount;
+    if(flow.kind==='expenses') {
+      const key=JSON.stringify([flow.currency,flow.category]);
+      breakdown.set(key,(breakdown.get(key)??0n)+amount);
     }
   }
   return {from,to,unclassified,currencies:[...currencies].sort(([a],[b])=>a.localeCompare(b)).map(([currency,row])=>{
@@ -56,4 +74,4 @@ export function ledgerReport(chart:JournalAccount[],balances:Map<string,bigint>,
     return {currency,category,units:String(units)};
   })};
 }
-export type FinancialReport=ReturnType<typeof ledgerReport>;
+export type FinancialReport=ReturnType<typeof summarizedReport>;

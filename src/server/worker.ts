@@ -2,6 +2,7 @@ import type {D1Database,R2Bucket,Fetcher,ExecutionContext,ScheduledController} f
 import type {JWTVerifyGetKey} from 'jose';
 import {currencies,type Currency} from '../core.ts';
 import {authenticate,type IdentityConfig} from './auth.ts';
+import {brokeragePerformance} from '../finance/broker.ts';
 import {LedgerReads} from './ledger-reads.ts';
 import {fileId,UnifiedEvidence} from './unified-evidence.ts';
 import {day,decimalUnits,eventId} from '../finance/incremental.ts';
@@ -180,7 +181,10 @@ async function incremental(request:Request,env:Env,path:string) {
     return json(await new LedgerReads(env.LEDGER,ledger).snapshots(currency));
   }
   if(request.method==='GET'&&path==='/reports') {
-    return json(await new LedgerReads(env.LEDGER,ledger).report(query.get('from')??'',query.get('to')??''));
+    const result=await new LedgerReads(env.LEDGER,ledger).report(query.get('from')??'',query.get('to')??'');
+    const evidence=await new UnifiedEvidence(env.LEDGER,ledger).evidence();
+    if((await ledger.assertReadable()).revision!==result.revision) throw new HttpError(409,'revision_conflict');
+    return json({...result,brokerage:brokeragePerformance(evidence,result.from,result.to)});
   }
   if(request.method==='GET'&&path==='/events') {
     const raw=query.get('account');

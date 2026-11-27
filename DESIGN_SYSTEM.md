@@ -43,3 +43,7 @@ The private V2 stage reuses Meridian, the five-tab layout, the three established
 ## Round 7 private finance views
 
 Keep the five-tab shell, accepted themes, native dates and tabular amounts. Capture reveals import separately from manual entry. Listings reveal rows, audit context and originals on demand. A statement with unexplained differences shows an explicit review cue. The overview leaves a single net-worth figure and opens reports on request. Report print styling displays the report without private navigation or capture controls. Mobile uses the existing safe-area navigation and explicit waiting and failure states. [Apple typography](https://developer.apple.com/design/human-interface-guidelines/typography) · [Layout](https://developer.apple.com/design/human-interface-guidelines/layout) · [Accessibility](https://developer.apple.com/design/human-interface-guidelines/accessibility)
+
+## V0.6-alpha.1 界面微调
+
+保留 Aurum 品牌、主题和五个导航入口。报表以原币展示并把对照值放在同一行，微型条形提供相对幅度，具体数字和负值含义有文字。展示已记录的投资凭证，并将原件入口放在展开明细内。表单和展开行的触控高度至少 44 CSS 像素，延续 iPhone 安全区域和 reduced-motion 处理。参考 [Apple 排版](https://developer.apple.com/design/human-interface-guidelines/typography)、[无障碍](https://developer.apple.com/design/human-interface-guidelines/accessibility) 与 [图表](https://developer.apple.com/design/human-interface-guidelines/charts)。

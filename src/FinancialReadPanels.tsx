@@ -1,5 +1,6 @@
 import {useState,type FormEvent} from 'react';
 import {currencies,singaporeDate,type Currency} from './core.ts';
+import type {BrokerPerformance} from './finance/broker.ts';
 import type {FinancialReport} from './finance/report.ts';
 import {momentInstant,type JournalAccount,type JournalEvent,type Moment} from './finance/journal.ts';
 import {requestV2} from './incremental-client.ts';
@@ -83,22 +84,48 @@ export function TransactionPanel({chart,zh,format}:{chart:JournalAccount[];zh:bo
   </section>;
 }
 
+type OverviewReport=FinancialReport&{revision:number;brokerage:BrokerPerformance[];
+  wealth:Array<{currency:Currency;opening:string;change:string|null;other:string|null}>};
+function offsetMonth(day:string,shift:number) {
+  const value=new Date(day+'T00:00:00Z');
+  const first=new Date(Date.UTC(value.getUTCFullYear(),value.getUTCMonth()+shift,1));
+  const end=new Date(Date.UTC(first.getUTCFullYear(),first.getUTCMonth()+1,0)).getUTCDate();
+  first.setUTCDate(Math.min(value.getUTCDate(),end));
+  return first.toISOString().slice(0,10);
+}
+function categoryLabel(value:string,zh:boolean) {
+  const map:Record<string,[string,string]>={education:['Education','教育'],health:['Health','健康'],
+    'self-development':['Personal development','自我提升'],expense:['Other expenses','其他支出']};
+  return map[value]?.[zh?1:0]??value;
+}
 export function ReportPanel({zh,format,masked,currency}:{zh:boolean;format:Format;masked:boolean;currency:Currency}) {
   const [snapshots,setSnapshots]=useState<Array<{id:string;date:string;currency:Currency;net:string|null}>>([]);
-  const [report,setReport]=useState<FinancialReport|null>(null);
+  const [report,setReport]=useState<OverviewReport|null>(null)
+  const [comparison,setComparison]=useState<OverviewReport|null>(null);
+  const [compare,setCompare]=useState('none');
+  const [compareUnavailable,setCompareUnavailable]=useState(false);
   const [error,setError]=useState(false);
   const [waiting,setWaiting]=useState(false);
   const [period,setPeriod]=useState('month');
   const today=singaporeDate();
   const tr=(en:string,han:string)=>zh?han:en;
   async function submit(event:FormEvent<HTMLFormElement>) {
-    event.preventDefault();setWaiting(true);setError(false);
+    event.preventDefault();setWaiting(true);setError(false);setCompareUnavailable(false);
     const form=new FormData(event.currentTarget);
     const from=period==='year'?today.slice(0,4)+'-01-01':period==='month'?today.slice(0,7)+'-01':String(form.get('from'));
     const to=period==='custom'?String(form.get('to')):today;
     try {
-      const statement=await requestV2<FinancialReport>('reports?'+new URLSearchParams({from,to}));
-      setReport(statement);setSnapshots([]);
+      const statement=await requestV2<OverviewReport>('reports?'+new URLSearchParams({from,to}));
+      setReport(statement);setSnapshots([]);setComparison(null);
+      if(compare!=='none') {
+        const shift=compare==='year'?-12:-1;
+        try {
+          const previous=await requestV2<OverviewReport>('reports?'+new URLSearchParams({from:offsetMonth(from,shift),to:offsetMonth(to,shift)}));
+          if(previous.revision===statement.revision&&statement.currencies.some(row=>previous.currencies.some(prior=>prior.currency===row.currency)))
+            setComparison(previous);
+          else setCompareUnavailable(true);
+        } catch {setCompareUnavailable(true);}
+      }
       try {
         const values=await requestV2<typeof snapshots>('snapshots?'+new URLSearchParams({currency}));
         setSnapshots(values.filter(item=>item.date>=from&&item.date<=to));
@@ -120,6 +147,10 @@ export function ReportPanel({zh,format,masked,currency}:{zh:boolean;format:Forma
       </select></label>
       {period==='custom'&&<div className="form-grid"><label>{tr('From','开始')}<input type="date" name="from" required/></label>
         <label>{tr('To','结束')}<input type="date" name="to" required/></label></div>}
+      <label>{tr('Compare','比较')}<select value={compare} onChange={event=>setCompare(event.target.value)}>
+        <option value="none">{tr('None','不比较')}</option><option value="month">{tr('Previous month','上月同期')}</option>
+        <option value="year">{tr('Previous year','上年同期')}</option>
+      </select></label>
       <button className="primary" disabled={waiting}>{tr('Generate statement','生成财报')}</button>
     </form>
     {error&&<p className="message error" role="alert">{tr('Report unavailable. Try a shorter period.','暂时无法生成，或请缩短日期范围。')}</p>}
@@ -133,12 +164,49 @@ export function ReportPanel({zh,format,masked,currency}:{zh:boolean;format:Forma
           {([
             [tr('Assets','资产'),row.assets],[tr('Liabilities','负债'),row.liabilities],[tr('Net assets','净资产'),row.net],
             [tr('Income','收入'),row.income],[tr('Of which salary','其中工资'),row.salary],[tr('Expenses','支出'),row.expenses],[tr('Net savings','净储蓄'),row.savings],
-            [tr('Investment cash flow','投资现金流'),row.investmentCash]
+            [tr('Investment cash flow','投资现金流'),row.investmentCash],[tr('Ledger realized investment result','账本已实现投资损益'),row.realized]
           ] as const).map(([label,units])=><div className="row" key={label}><span>{label}</span><strong className="row-value">{format(BigInt(units),row.currency)}</strong></div>)}
           <div className="row"><span>{tr('Savings rate','储蓄率')}</span><strong className="row-value">{masked?'••••':row.savingsBasisPoints===null?'—':formatRate(row.savingsBasisPoints)}</strong></div>
         </div>)}
+        {compareUnavailable&&<p className="section-title muted">{tr('Comparison unavailable for this period','此期间暂无可比较的数据')}</p>}
+        {comparison&&<div>
+          <h4 className="section-title">{tr('Net savings comparison','净储蓄比较')}</h4>
+          <p className="section-title muted">{comparison.from} — {comparison.to}</p>
+          {report.currencies.map(row=>{
+            const prior=comparison.currencies.find(item=>item.currency===row.currency);
+            if(!prior) return null;
+            const amounts=[BigInt(row.savings),BigInt(prior.savings)];
+            const scale=amounts.reduce((largest,value)=>{const abs=value<0n?-value:value;return abs>largest?abs:largest;},1n);
+            return <div className="report-compare" key={row.currency}>{amounts.map((units,index)=>{
+              const abs=units<0n?-units:units;
+              return <div key={index}><span>{index?tr('Prior','对照期'):tr('Current','本期')}</span>
+                <strong className="row-value">{format(units,row.currency)}</strong>
+                {!masked&&<i aria-hidden="true" data-negative={units<0n} style={{inlineSize:(Number(abs*1000n/scale)/10)+'%'}}/>}</div>;
+            })}</div>;
+          })}
+        </div>}
+        {report.wealth.some(row=>row.change!==null)&&<details className="unified-evidence-row">
+          <summary>{tr('Wealth movement','财富变动')}</summary>
+          {report.wealth.map(row=>row.change===null?null:<div key={row.currency}>
+            <div className="row"><span>{tr('Net change','净变动')} · {row.currency}</span>
+              <strong className="row-value">{format(BigInt(row.change),row.currency)}</strong></div>
+            {row.other!==null&&<div className="row"><span>{tr('Other movement','其他变动')}<small>{tr('Includes transfers and valuation changes','含转账及估值差异')}</small></span>
+              <strong className="row-value">{format(BigInt(row.other),row.currency)}</strong></div>}
+          </div>)}
+        </details>}
+        {report.brokerage.length>0&&<h4 className="section-title">{tr('Broker statement analysis','券商结单分析')}</h4>}
+        {report.brokerage.map(row=><details key={row.broker+row.account+row.symbol+row.currency} className="unified-evidence-row">
+          <summary>{row.broker} · {row.symbol} · {row.currency}<small>{row.asOf}</small></summary>
+          <div className="form">
+            <p>{tr('Cost basis','持仓成本')} · {row.cost===null?'—':format(BigInt(row.cost),row.currency)}</p>
+            <p>{tr('Realized','已实现损益')} · {row.realized===null?'—':format(BigInt(row.realized),row.currency)}</p>
+            <p>{tr('Unrealized','未实现损益')} · {row.unrealized===null?'—':format(BigInt(row.unrealized),row.currency)}</p>
+            {row.status!=='verified'&&<p className="muted">{tr('Some cost history or valuation is unavailable.','缺少部分成本历史或同日估值。')}</p>}
+            <a className="secondary compact" href={'/api/v2/evidence/originals/'+row.source} download>{tr('Source statement','原始结单')}</a>
+          </div>
+        </details>)}
         {report.categories.length>0&&<h4 className="section-title">{tr('Expenses by category','分类支出')}</h4>}
-        {report.categories.map(row=><div className="row" key={row.currency+row.category}><span>{row.category}</span>
+        {report.categories.map(row=><div className="row" key={row.currency+row.category}><span>{categoryLabel(row.category,zh)}</span>
           <strong className="row-value">{format(BigInt(row.units),row.currency)}</strong></div>)}
         {snapshots.length>0&&<h4 className="section-title">{tr('Recorded historical values','已记录的历史估值')}</h4>}
         {snapshots.map(item=><div className="row" key={item.id}><time dateTime={item.date}>{item.date}</time>

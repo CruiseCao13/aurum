@@ -29,3 +29,9 @@ Keep keyring permissions at 0600 and target files on encrypted storage. The tool
 ## Round 7 evidence envelope
 
 The original segmented format also supports optional evidence, legacy snapshot metadata and an original-file manifest. Each original occupies its own authenticated encrypted segment. The final seal verifies the complete chain and all referenced journal events. A restore remains unreadable during quarantine and verifies original hashes. The independent SQLite restore command creates an adjacent restricted `<output>.originals` directory when the archive contains originals. V1 source data is recoverable through the original sealed format as well as explicit migration to V2. Retain both backup key generations across rotation. [Approval and restore drill](docs/ROUND7-STAGING.md)
+
+## V0.6-alpha.1 长期策略
+
+定时分段备份在新日期开始时比较当前账本修订与前一完成版本，确认对应归档的末段存在后复用同一修订的归档。手动完整导出仍会生成新快照。带写入的账本继续生成完整、认证加密且具有链式校验的分段格式。修订戳为可选字段，旧归档继续可恢复；独立 SQLite 恢复应用 0005 报表投影。独立恢复时仍逐段验证全部密文和哈希。
+
+增量方案应引用已认证完整基准的 ID、末段哈希和账本序列，再按最近提交的事件、修订后的证据元数据和新增原件形成有序归档。恢复先加载基准，依序验证并应用增量，链条缺段、篡改、重复或缺旧密钥时停止；保留周期应按依赖链删除。建议先验证每周完整与按日变更量的双层保留策略，确认保留周期、可用容量和实际预算后再开启。增量链本轮仅评估，备份生成与恢复仍使用完整归档。

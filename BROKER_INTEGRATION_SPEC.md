@@ -21,3 +21,16 @@ Official documentation rechecked on 2026-11-27 confirms separate IP and endpoint
 Official documents rechecked on 2026-11-27 distinguish the market data `quote:read` scope from account assets, positions and historical fills under `trade:read`. Aurum retains the tested quote-only connector, disabled until approved account-specific acceptance. Cash, positions, fills, dividend and fee connectors still require a separately validated read-only grant and source mapping. Even in the authorized future flow they must be optional import sources and cannot mutate historical ledger records in place.
 
 The published matrix marks Singapore and Malaysia listed securities as unavailable via the quote API. This refers to those markets and does not establish whether a Singapore- or Malaysia-registered account can authorize the API for US equities and ETFs. The published US promotion includes eligible NYSE, NYSE American and Nasdaq equities and ETFs. Promotion terms, instrument permissions, exact fees and rights for retention or distribution must be verified with the owner's official account before activation. No real consent, live quote, account synchronization or billable action was performed. [Scopes](https://open.moomoo.com/api/overview/getting-started) · [Permissions and US promotion](https://open.moomoo.com/api/overview/api-authority) · [Fees](https://open.moomoo.com/api/overview/api-fee)
+
+## V0.6-alpha.1 证券结单优先
+
+Tiger 为首选结单，Moomoo 为辅助。两种定位文字提取规则已有各自的合成月结单样本，提取交易参考号、代码、方向、数量、原币金额、费用、逐笔日期及明确给出的时区时间，以及证券期初和期末数量与期末估值。结单分析适用于同币种 FIFO 和有完整凭证链的持仓。缺少期初成本、报告冲突或期末日期不匹配时展示不足。该版式需用经批准、脱敏的机构结单做适配验收，带密码、扫描图片、期权、公司行动、账户权益和外汇换算仍待验证。结单交易用于凭证报告，未自动过为证券或现金分录；银行及券商现金的既有对账路径继续工作。
+
+| 提供方 | 官方依据与结论 | 上线验收 |
+| --- | --- | --- |
+| Tiger 新加坡 | OpenAPI 行情与 App 权益独立，可能需另外订阅。官方价格和可用商品以开发者页面或 Tiger App 中的 API Market Data Store 为准。资料列有账户及交易接口，尚未验证唯一所有者账户取得可核验的只读授权。Tiger 未在该公示页给出适用于所有地区和账户的固定报价。 | 优先以结单导入持仓和成交。账户同步等待官方确认可撤销、最小权限及美股数据许可。 |
+| Moomoo | 新加坡 App 可取月结单。官方 REST OAuth 2.1 + PKCE 文档列出互相独立的 `quote:read` 和 `trade:read`，后者可查询资产、持仓和历史成交。美股 NYSE、NYSE American、Nasdaq 的部分行情当前为促销权益，NYSE Arcabook 深度需完成非专业投资者问卷，OTC 报价未提供。现有 Worker 仍只接受实际返回的 `quote:read`。 | 新加坡/马来西亚个人资格、实时美股报价与费用需实户官方资格确认。 |
+
+同一行情接口可以按市场与证券代码为两家券商的持仓提供报价，行情记录应附市场时间及权限状态。持仓、成交和现金的同步仍以各券商独立授权及凭证为依据。账户同步及收费订阅均未启用。
+
+来源 [Tiger 新加坡月结单](https://www.itiger.com/sg/help/detail/statement?lang=en_US)、[Tiger OpenAPI 行情价格及权限](https://quant.itigerup.com/openapi/en/java/permission/feePermission.html)、[Moomoo 新加坡月结单](https://www.moomoo.com/sg/manual/topic-14-377)、[Moomoo OAuth 权限](https://open.moomoo.com/api/overview/getting-started)、[Moomoo 行情权限](https://open.moomoo.com/api/overview/api-authority) 和 [Moomoo 费用](https://open.moomoo.com/api/overview/api-fee)。

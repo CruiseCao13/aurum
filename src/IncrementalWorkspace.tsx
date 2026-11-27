@@ -152,7 +152,10 @@ export function IncrementalWorkspace() {
       if(!wallet||amount<=0n) throw new Error();
       const to=cash.find(item=>item.id===note(data,'to'));
       if(captureType==='transfer'&&(!to||wallet.id===to.id||wallet.currency!==to.currency)) throw new Error();
-      const other=captureType==='transfer'?to!:systemAccount(captureType,wallet.currency);
+      const category=note(data,'expenseCategory');
+      const eligible=['education','health','self-development'];
+      const other=captureType==='transfer'?to!:systemAccount(captureType,wallet.currency,
+        captureType==='expense'&&eligible.includes(category)?'expense/'+category:captureType);
       const id=crypto.randomUUID(),units=captureType==='income'?amount:-amount;
       const entry:JournalEvent={id,kind:captureType,posted:date,recordedAt:new Date().toISOString(),sourceKeys:['manual/'+id],
         memo:note(data,'memo'),postings:[{account:wallet.id,units:String(units)},{account:other.id,units:String(-units)}]};
@@ -233,6 +236,10 @@ export function IncrementalWorkspace() {
             <div className="segments" role="group" aria-label={t('capture')}>{(['income','expense','transfer'] as const).map(item=>
               <button key={item} type="button" aria-pressed={captureType===item} onClick={()=>setCaptureType(item)}>{t(item)}</button>)}</div>
             <label>{t('account')}<select name="account" aria-label={t('account')} required>{opts}</select></label>
+            {captureType==='expense'&&<label>{tr('Category','支出分类')}<select name="expenseCategory">
+              <option value="">{tr('Other','其他')}</option><option value="education">{tr('Education','教育')}</option>
+              <option value="health">{tr('Health','健康')}</option><option value="self-development">{tr('Personal development','自我提升')}</option>
+            </select></label>}
             {captureType==='transfer'&&<label>{tr('Destination account','转入账户')}<select name="to" aria-label={t('destination')} required>{opts}</select></label>}
             <label>{t('amount')}<input name="amount" inputMode="decimal" required maxLength={13}/></label>
             <label>{t('note')}<input name="memo" maxLength={120}/></label>

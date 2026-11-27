@@ -67,3 +67,7 @@ The V2 staging workstream begins with bounded appends, indexed activity, exact b
 ## V0.5-alpha.1 integration
 
 Use the incremental journal for new entries, evidence-derived postings, migrated V1 history and reports in the private build. Statements remain in review until confirmed, and uncertain transactions keep visible exceptions. Attach the original and its source reference without mutating historical entries to fit a later file. Retain an isolated migration and encrypted restore path. Expose native-currency reports and a printable PDF view with evidence limitations. Live bank formats, brokerage account access and the production cutover need separate approval and validation. [Round 7 staging](docs/ROUND7-STAGING.md)
+
+## V0.6-alpha.1 上线与数据准备
+
+以 Tiger 为首要证券数据来源，以 Moomoo 为辅助。先验证可定位的原始结单与明确的分类，只有经证据完整验证的成本和估值才进入分析。比较财报保留原币，跨币种净额需要同一估值时点的有效历史汇率。隔离部署准备与正式发布分别验收。真实资料导入以 Access、加密原件及独立恢复全部通过为前提。
