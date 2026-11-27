@@ -417,6 +417,7 @@ html[lang=zh-Hans] .finance-heading h1,html[lang=zh-Hans] .section-heading h2 {l
 .broker-mark.moomoo {background:#e7b693}
 .holding-row summary {display:flex;align-items:center;justify-content:space-between;gap:.5rem}
 .holding-row details {margin-top:.5rem}
+.holding-row > .muted {display:block;margin-bottom:.3rem}
 .compact-metrics {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.65rem;font-variant-numeric:tabular-nums}
 .compact-metrics dt {font-size:.76rem;color:var(--muted)}
 .compact-metrics dd {margin:.3rem 0 0;font-weight:650;overflow-wrap:anywhere}
