@@ -12,7 +12,7 @@ const hash = z.string().regex(/^[a-f0-9]{64}$/);
 const minor = z.string().regex(/^-?(0|[1-9]\d{0,23})$/);
 const accountCurrency = z.enum(currencies);
 const row = z.strictObject({
-  institution:identifier, account:identifier, reference:identifier, activity:moment,
+  institution:identifier, account:identifier, sourceAccount:identifier.optional(), reference:identifier, activity:moment,
   posted:date, booking:moment.optional(), settled:moment.optional(), value:date.optional(), currency:accountCurrency, amount:minor.refine(value => BigInt(value) !== 0n),
   type:z.enum(['salary','interest','income','expense','transfer','unknown','refund','dividend','fee','tax']),
   balance:minor.optional(),
@@ -73,7 +73,7 @@ export const emptyEvidence = (): Evidence => ({version:1,documents:[],batches:[]
 export const maxEvidenceFile = 4*1024*1024;
 export const maxBatchFiles = 10;
 export const bankHeader = 'institution,account_id,reference,activity_date,posted_date,value_date,currency,amount,type,description,counterparty,transfer_ref';
-export const bankSource = (item:Pick<BankRow,'institution'|'account'|'reference'>) => 'bank/'+JSON.stringify([item.institution,item.account,item.reference]);
+export const bankSource = (item:Pick<BankRow,'institution'|'account'|'sourceAccount'|'reference'>) => 'bank/'+JSON.stringify([item.institution,item.sourceAccount??item.account,item.reference]);
 
 export function bankRows(csv:string): BankRow[] {
   const {data,errors} = Papa.parse<string[]>(csv,{delimiter:',',skipEmptyLines:'greedy'});
@@ -177,6 +177,7 @@ export function validateEvidence(raw:unknown,book:Book): Evidence {
   const data = evidenceSchema.parse(raw);
   const documents = new Map(data.documents.map(item => [item.id,item]));
   const events = new Map(book.events.map(event => [event.id,event]));
+  const sourceAccounts=new Map(data.documents.flatMap(doc=>doc.rows?.map(row=>[bankSource(row),row.account] as const)??[]));
   const decisionIds = new Set<string>();
   const batchDocuments = data.batches.flatMap(batch => batch.documents);
   if (documents.size !== data.documents.length || new Set(data.batches.map(batch => batch.id)).size !== data.batches.length ||
@@ -203,7 +204,7 @@ export function validateEvidence(raw:unknown,book:Book): Evidence {
         note.imageExtract.observations.some(item => item.locator === link.locator &&
           events.get(link.event)?.sourceKeys.includes(bankSource(item)) &&
           events.get(link.event)?.posted === item.posted &&
-          events.get(link.event)?.postings.some(line => line.account === 'account/'+item.account && line.units === item.amount)))));
+          events.get(link.event)?.postings.some(line => line.account === 'account/'+(sourceAccounts.get(bankSource(item))??item.account) && line.units === item.amount)))));
     if (!valid || !events.has(link.event)) throw new Error('invalidEvidence');
   }
   for (const decision of data.decisions) {

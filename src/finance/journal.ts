@@ -10,13 +10,18 @@ export const moment = z.union([
   z.strictObject({date:day}),
   z.strictObject({date:day, instant:stamp, zone:key})
 ]);
+export const accountKinds=['bank','cash','investment','savings','receivable','liability','other'] as const;
+export const accountProfile=z.strictObject({
+  kind:z.enum(accountKinds),institution:z.string().trim().min(1).max(80).optional(),archived:z.boolean().optional()
+});
+export type AccountKind=typeof accountKinds[number];
 export const chartAccount = z.strictObject({
   id:key, label:z.string().trim().min(1).max(80).optional(), currency, role:z.enum(['asset','liability','income','expense','equity','transit','exchange','suspense']),
   ownership:z.strictObject({
     registration:z.array(key), beneficial:z.enum(['personal','joint','custodial','unknown']),
     ppm:z.number().int().min(0).max(1000000).nullable(), scope:z.enum(['included','excluded']), purpose:key
   }).optional(),
-  componentOf:key.optional()
+  componentOf:key.optional(),profile:accountProfile.optional()
 });
 const posting = z.strictObject({account:key, units});
 const kinds = ['opening','income','expense','transfer','send','receive','refund','loan','trade','exchange','adjustment','unknown','classify','reversal'] as const;

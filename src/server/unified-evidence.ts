@@ -23,7 +23,7 @@ export const originalRecord=z.strictObject({
 });
 export const legacySchema=stateSchema.omit({journal:true,evidence:true});
 export const stageSchema=z.strictObject({document:documentSchema,batch:z.string().min(1).max(100),
-  mime,bytes:z.string().max(Math.ceil(maxUnifiedFileBytes/3)*4)});
+  mime,account:z.string().min(1).max(100).optional(),bytes:z.string().max(Math.ceil(maxUnifiedFileBytes/3)*4)});
 const actionSchema=z.discriminatedUnion('action',[
   z.strictObject({action:z.enum(['confirm','reverse','anchor','undo']),id}),
   z.strictObject({action:z.literal('resolve'),id,choice:z.enum(['expense','income','transfer','loan','defer']),counter:id.optional()})
@@ -59,6 +59,20 @@ export class UnifiedEvidence {
     });
     return {evidence,exceptions:exceptions(book,evidence),reports,originals:await this.originalIds()};
   }
+  async statements(account:string) {
+    await this.ledger.assertReadable();
+    const evidence=await this.evidence();
+    const documents=evidence.documents.filter(doc=>doc.report&&'account/'+doc.report.account===account).slice(-12).reverse();
+    const [balances,originals]=await Promise.all([this.ledger.evidenceBalances(documents),this.originalIds()]);
+    const confirmed=new Set(evidence.batches.filter(batch=>batch.status==='confirmed').flatMap(batch=>batch.documents));
+    return documents.map(doc=>{
+      const report=doc.report!,book=balances.get(doc.id);
+      const balanced=book?.available&&book.opening===BigInt(report.opening)&&book.movement===BigInt(report.closing)-BigInt(report.opening);
+      return {id:doc.id,name:doc.name,from:report.from,to:report.to,closing:report.closing,original:originals.includes(doc.id),
+        status:!confirmed.has(doc.id)?null:balanced&&!doc.statementCheck?.mismatch.length?'verified':'unresolved'};
+    });
+  }
+
   async links(id:string) {
     await this.ledger.assertReadable();
     const evidence=await this.evidence();
@@ -93,7 +107,7 @@ export class UnifiedEvidence {
     if(prior) return prior;
     const input=stageSchema.safeParse(raw);
     if(!input.success) throw new HttpError(422,'invalid_evidence');
-    const {batch,mime}=input.data;
+    const {batch,mime,account}=input.data;
     const draft=input.data.document;
     let bytes:Uint8Array<ArrayBuffer>;
     try {bytes=decode(input.data.bytes);} catch {throw new HttpError(422,'invalid_original');}
@@ -116,6 +130,17 @@ export class UnifiedEvidence {
         document={id:draft.id,name:draft.name,importedAt:at,format:'image',status:'unsupported',parser:'none'};
       }
     } catch {throw new HttpError(422,'invalid_evidence');}
+    if(account) {
+      const wallet=await this.ledger.account(account);
+      const sourceAliases=new Set(document.rows?.map(row=>row.account));
+      if(!wallet||wallet.role!=='asset'||wallet.componentOf||wallet.profile?.archived||!account.startsWith('account/')||
+         !document.rows?.length||sourceAliases.size!==1||
+         document.rows.some(row=>row.currency!==wallet.currency)||
+         (document.report&&document.report.account!==document.rows[0].account)) throw new HttpError(422,'statement_account_mismatch');
+      const target=account.slice('account/'.length);
+      document={...document,rows:document.rows.map(row=>({...row,sourceAccount:row.account===target?undefined:row.account,account:target})),
+        report:document.report?{...document.report,account:target}:undefined};
+    }
     const evidence=await this.evidence();
     const existing=evidence.documents.find(doc=>doc.id===document.id);
     if(await this.original(document.id)) throw new HttpError(409,'duplicate_original');
