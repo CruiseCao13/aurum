@@ -12,6 +12,7 @@ import {MarketVault} from './market-vault.ts';
 import {D1Repository} from './repository.ts';
 import {HttpError,maxStateBytes,validateState} from './state.ts';
 import {Encryption,sha256} from './crypto.ts';
+import {privateStorageReadiness} from './readiness.ts';
 import {exportArchive,Files,maxArchiveBytes,maxFileBytes,maxUnifiedFileBytes,openArchive,supportedFile} from './archive.ts';
 
 export interface Env extends IdentityConfig {
@@ -85,13 +86,11 @@ function fileStore(env:Env,limit=maxFileBytes) {
   if(!env.PRIVATE_FILES)throw new HttpError(503,'storage_unavailable');
   return new Files(env.PRIVATE_FILES,new Encryption('file',env.FILE_KEY_ID,env.FILE_KEYS),limit);
 }
-export function backupKey(env:Env) {
-  if(!env.BACKUP_KEY_ID || env.BACKUP_KEY_ID===env.FILE_KEY_ID) throw new HttpError(503,'backup_unavailable');
-  // Reject reuse even if the same key material is assigned another identifier.
+export function backupKey(env:Pick<Env,'FILE_KEYS'|'FILE_KEY_ID'|'BACKUP_KEYS'|'BACKUP_KEY_ID'>) {
   try {
-    const old=Object.values(JSON.parse(env.FILE_KEYS??'{}'));
-    if(Object.values(JSON.parse(env.BACKUP_KEYS??'{}')).some(value=>old.includes(value))) throw new Error();
-    return new Encryption('backup',env.BACKUP_KEY_ID,env.BACKUP_KEYS);
+    const backup=new Encryption('backup',env.BACKUP_KEY_ID,env.BACKUP_KEYS);
+    backup.assertSeparate(env.FILE_KEYS,env.FILE_KEY_ID);
+    return backup;
   } catch {throw new HttpError(503,'backup_unavailable');}
 }
 
@@ -107,26 +106,21 @@ function segmented(env:Env,ledger:IncrementalLedger) {
 }
 function market(env:Env) {
   if(env.MOOMOO_CONNECTION!=='enabled'||!env.LEDGER||!env.MOOMOO_CLIENT_ID||!env.APP_ORIGIN?.startsWith('https://')) return null;
-  const old=[...Object.values(JSON.parse(env.FILE_KEYS??'{}')),...Object.values(JSON.parse(env.BACKUP_KEYS??'{}'))];
-  if(Object.values(JSON.parse(env.MARKET_KEYS??'{}')).some(value=>old.includes(value))) throw new HttpError(503,'market_unavailable');
-  return new MarketVault(env.LEDGER,new Encryption('market',env.MARKET_KEY_ID,env.MARKET_KEYS));
+  try {
+    const encryption=new Encryption('market',env.MARKET_KEY_ID,env.MARKET_KEYS);
+    encryption.assertSeparate(env.FILE_KEYS);
+    encryption.assertSeparate(env.BACKUP_KEYS);
+    return new MarketVault(env.LEDGER,encryption);
+  } catch {throw new HttpError(503,'market_unavailable');}
 }
+
 async function incremental(request:Request,env:Env,path:string) {
   if(!env.LEDGER) throw new HttpError(503,'storage_unavailable');
   const ledger=new IncrementalLedger(env.LEDGER);
   const query=new URL(request.url).searchParams;
-  if(path==='/readiness'&&request.method==='GET') {
+  if(path==='/readiness'&&(request.method==='GET'||request.method==='POST')) {
     await ledger.assertReadable();
-    let originals=false,backup=false;
-    if(env.PRIVATE_FILES) {
-      try {
-        fileStore(env,maxUnifiedFileBytes);
-        await env.PRIVATE_FILES.head('aurum-readiness');
-        originals=true;
-      } catch { /* Keep configuration and binding details private. */ }
-      try {backupKey(env);backup=originals;} catch { /* No key values are returned. */ }
-    }
-    return json({ledger:true,originals,backup});
+    return json(await privateStorageReadiness(env,request.method==='POST'));
   }
   if(path==='/accounts'&&request.method==='POST') {
     const op=operation(request,path);
@@ -306,7 +300,8 @@ export function createWorker(localKeys?:JWTVerifyGetKey) {
         const repo=repository(env);
         const read=request.method==='GET';
         if (!read) requireMutation(request,env);
-        await repo.throttle(path==='/api/v1/backup'?'backup':read?'read':'write',path==='/api/v1/backup'?4:read?90:30);
+        if(path==='/api/v2/readiness') await repo.throttle('readiness',6);
+        else await repo.throttle(path==='/api/v1/backup'?'backup':read?'read':'write',path==='/api/v1/backup'?4:read?90:30);
         if(path==='/api/v2/markets/moomoo/quotes') await repo.throttle('quotes',12);
         if(path.startsWith('/api/v2/')) return await incremental(request,env,path.slice(7));
         if(env.LEDGER&&(await new IncrementalLedger(env.LEDGER).head()).mode!=='empty') throw new HttpError(409,'use_incremental_api');

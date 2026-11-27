@@ -8,7 +8,7 @@ import {PrivateRestorePanel} from './PrivateRestorePanel.tsx';
 import {requestV2,describeLedgerError} from './incremental-client.ts';
 
 export type Preferences={language:Language;theme:Theme;currency:Currency;masked:boolean;watchlist:string[]};
-export type Readiness={ledger:boolean;originals:boolean;backup:boolean};
+type Readiness=Awaited<ReturnType<typeof import('./server/readiness.ts').privateStorageReadiness>>;
 
 export function SettingsGroup({title,children}:{title:string;children:ReactNode}) {
   return <section className="settings-group"><h2>{title}</h2><div className="panel">{children}</div></section>;
@@ -25,7 +25,7 @@ export function WorkspaceSettings({prefs,setPrefs,tr,openDemo,connections,signOu
   const zh=tr('en','zh')==='zh';
   async function check() {
     setWorking(true);setStatus('');setReadiness(null);
-    try {setReadiness(await requestV2<Readiness>('readiness'));}
+    try {setReadiness(await requestV2<Readiness>('readiness',{method:'POST',headers:{'X-Aurum-Intent':'write'}}));}
     catch(error) {setStatus(describeLedgerError(error,zh));}
     finally {setWorking(false);}
   }
@@ -47,9 +47,26 @@ export function WorkspaceSettings({prefs,setPrefs,tr,openDemo,connections,signOu
       <details className="settings-detail"><summary><Cloud size={17}/>{tr('Workspace status','工作区状态')}</summary>
         <div className="form"><button className="secondary compact" disabled={working} onClick={()=>void check()}>{working?tr('Checking…','检查中…'):tr('Check connection','检查连接')}</button>
           {status&&<p role="alert">{status}</p>}
-          {readiness&&<ul className="readiness-list" role="status">
-            {([[tr('Ledger','账本'),readiness.ledger],[tr('Statement upload','账单上传'),readiness.originals],[tr('Encrypted backup','加密备份'),readiness.backup]] as const).map(([label,ok])=><li key={label}><span>{label}</span><strong>{ok?tr('Available','可用'):tr('Unavailable','暂不可用')}</strong></li>)}
-          </ul>}
+          {readiness&&<>
+            <ul className="readiness-list" role="status">
+              {([[tr('Ledger','账本'),readiness.ledger],[tr('Statement upload','账单上传'),readiness.originals],[tr('Encrypted backup','加密备份'),readiness.backup]] as const).map(([label,ok])=><li key={label}><span>{label}</span><strong>{ok?tr('Available','可用'):tr('Unavailable','暂不可用')}</strong></li>)}
+            </ul>
+            {readiness.checks&&<dl className="readiness-checks">
+              {([
+                [tr('R2 private storage','R2 私有存储'),readiness.checks.r2],
+                [tr('File encryption','文件加密'),[readiness.checks.file]],
+                [tr('Backup encryption','备份加密'),[readiness.checks.backup]],
+                [tr('Key separation','密钥隔离'),[readiness.checks.separation]]
+              ] as const).map(([label,values])=>{
+                const problems=values.filter(code=>code!=='ok');
+                return <div key={label}>
+                  <dt>{label}</dt>
+                  <dd>{problems.length?problems.map(code=><code key={code}>{code}</code>):tr('Passed','通过')}</dd>
+                </div>;
+              })}
+            </dl>}
+            {(!readiness.originals||!readiness.backup)&&<p className="muted">{tr('Share only the fault codes shown here.','如需排查，只需提供此处的故障代码。')}</p>}
+          </>}
         </div>
       </details>
     </SettingsGroup>

@@ -22,24 +22,75 @@ export function decode(value:string) {
   if(btoa(binary)!==value) throw new Error('invalid_base64');
   return Uint8Array.from(binary,byte=>byte.charCodeAt(0));
 }
+const keyId=/^[a-zA-Z0-9_-]{1,40}$/;
 const envelopeSchema=z.strictObject({
-  version:z.literal(1), kid:z.string().regex(/^[a-zA-Z0-9_-]{1,40}$/),
-  nonce:z.string().length(16), ciphertext:z.string()
+  version:z.literal(1), kid:z.string().regex(keyId), nonce:z.string().length(16), ciphertext:z.string()
 });
+type KeyFault='key_id_missing'|'key_id_invalid'|'key_id_binding_type_invalid'|'key_id_not_found'|
+  'keyring_missing'|'keyring_binding_type_invalid'|'keyring_json_invalid'|
+  'keyring_shape_invalid'|'keyring_entry_invalid'|'key_material_encoding_invalid'|'key_material_size_invalid'|
+  'key_id_reused'|'key_material_reused';
+
+export class KeyConfigurationError extends HttpError {
+  readonly reason:KeyFault;
+  constructor(reason:KeyFault) {super(503,'encryption_unavailable');this.reason=reason;}
+}
+export class CryptoKeyImportError extends Error {
+  constructor() {super('crypto_key_import_failed');}
+}
+
+function keyring(raw:string|undefined) {
+  if(raw===undefined) throw new KeyConfigurationError('keyring_missing');
+  if(typeof raw!=='string') throw new KeyConfigurationError('keyring_binding_type_invalid');
+  if(raw.trim()==='') throw new KeyConfigurationError('keyring_missing');
+  let parsed:unknown;
+  try {parsed=JSON.parse(raw.trim());}
+  catch {throw new KeyConfigurationError('keyring_json_invalid');}
+  if(!parsed||typeof parsed!=='object'||Array.isArray(parsed)) throw new KeyConfigurationError('keyring_shape_invalid');
+  const keys=new Map<string,string>();
+  for(const [id,value] of Object.entries(parsed)) {
+    if(!keyId.test(id)||typeof value!=='string') throw new KeyConfigurationError('keyring_entry_invalid');
+    let bytes:Uint8Array<ArrayBuffer>;
+    try {
+      // Accept standard or URL-safe encoding of the same bytes and permitted omitted padding.
+      const trimmed=value.trim();
+      if(!/^[a-zA-Z0-9+/_-]+={0,2}$/.test(trimmed)||
+         (/[+\/]/.test(trimmed)&&/[-_]/.test(trimmed))) throw new Error();
+      const standard=trimmed.replace(/-/g,'+').replace(/_/g,'/');
+      const padded=standard.includes('=')?standard:standard.padEnd(Math.ceil(standard.length/4)*4,'=');
+      bytes=decode(padded);
+    } catch {throw new KeyConfigurationError('key_material_encoding_invalid');}
+    if(bytes.length!==32) throw new KeyConfigurationError('key_material_size_invalid');
+    keys.set(id,base64(bytes));
+  }
+  return keys;
+}
+
 export class Encryption {
-  private keys:Record<string,string>;
+  private readonly keys:Map<string,string>;
   private readonly purpose:'file'|'backup'|'market';
   private readonly active:string;
   constructor(purpose:'file'|'backup'|'market',active:string|undefined,raw:string|undefined) {
-    try {
-      const keymap=z.record(z.string().regex(/^[a-zA-Z0-9_-]{1,40}$/),z.string()).parse(JSON.parse(raw??'{}'));
-      if(!active || !Object.hasOwn(keymap,active) || Object.values(keymap).some(value=>decode(value).length!==32)) throw new Error();
-      this.keys=keymap;this.purpose=purpose;this.active=active;
-    } catch {throw new HttpError(503,'encryption_unavailable');}
+    if(active!==undefined&&typeof active!=='string') throw new KeyConfigurationError('key_id_binding_type_invalid');
+    const id=active?.trim();
+    if(!id) throw new KeyConfigurationError('key_id_missing');
+    if(!keyId.test(id)) throw new KeyConfigurationError('key_id_invalid');
+    const keys=keyring(raw);
+    if(!keys.has(id)) throw new KeyConfigurationError('key_id_not_found');
+    this.keys=keys;this.purpose=purpose;this.active=id;
   }
-  private key(kid:string,usage:'encrypt'|'decrypt') {
-    if(!Object.hasOwn(this.keys,kid)) throw new Error('key_missing');
-    return crypto.subtle.importKey('raw',decode(this.keys[kid]),{name:'AES-GCM'},false,[usage]);
+  assertSeparate(raw?:string,otherId?:string) {
+    if(otherId!==undefined&&typeof otherId!=='string') throw new KeyConfigurationError('key_id_binding_type_invalid');
+    if(otherId?.trim()===this.active) throw new KeyConfigurationError('key_id_reused');
+    if(raw===undefined) return;
+    const own=new Set(this.keys.values());
+    if([...keyring(raw).values()].some(value=>own.has(value))) throw new KeyConfigurationError('key_material_reused');
+  }
+  private async key(kid:string,usage:'encrypt'|'decrypt') {
+    const material=this.keys.get(kid);
+    if(!material) throw new Error('key_missing');
+    try {return await crypto.subtle.importKey('raw',decode(material),{name:'AES-GCM'},false,[usage]);}
+    catch {throw new CryptoKeyImportError();}
   }
   private binding(kid:string,id:string) {return utf8.encode(JSON.stringify(['aurum',1,this.purpose,kid,id]));}
   async seal(plain:Uint8Array<ArrayBuffer>,id:string) {

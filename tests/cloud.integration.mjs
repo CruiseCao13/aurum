@@ -121,7 +121,10 @@ test('D1 Worker authentication, migration, guarded batches, replay, recovery and
       const live=boot('unified-browser',fileKey,'f1',true);
       await live.ready;
       assert.equal((await get7(live,'overview?month=2026-11')).status,200);
-      assert.deepEqual(await ok(await get7(live,'readiness')),{ledger:true,originals:true,backup:true});
+      const ready=await ok(await write7(live,'readiness',0,{}));
+      assert.deepEqual(ready,{ledger:true,originals:true,backup:true,
+        checks:{r2:[],mode:'read_write',file:'ok',backup:'ok',separation:'ok'}});
+      assert.equal((await (await live.getR2Bucket('PRIVATE_FILES')).list({prefix:'aurum-readiness/'})).objects.length,0);
       const {chromium,webkit}=await import('@playwright/test');
       const browser=process.env.AURUM_WEBKIT?await webkit.launch({executablePath:process.env.WEBKIT_PATH}):
         await chromium.launch({executablePath:process.env.CHROMIUM_PATH});
@@ -577,7 +580,12 @@ test('D1 Worker authentication, migration, guarded batches, replay, recovery and
     migrate('no-keys');
     const noKeys=boot('no-keys',undefined,undefined,false,true);
     assert.equal((await get7(noKeys,'overview?month=2026-11')).status,200);
-    assert.deepEqual(await ok(await get7(noKeys,'readiness')),{ledger:true,originals:false,backup:false});
+    assert.equal((await r7(noKeys,'readiness',{method:'POST'})).status,401);
+    assert.equal((await r7(noKeys,'readiness',{method:'POST',headers:headers()})).status,403);
+    assert.deepEqual(await ok(await get7(noKeys,'readiness')),{ledger:true,originals:false,backup:false,
+      checks:{r2:[],mode:'head_only',file:'key_id_missing',backup:'key_id_missing',separation:'key_separation_not_tested'}});
+    const checkedNoKeys=await ok(await write7(noKeys,'readiness',0,{}));
+    assert.deepEqual(checkedNoKeys.checks,{r2:[],mode:'read_write',file:'key_id_missing',backup:'key_id_missing',separation:'key_separation_not_tested'});
     await ok(await write7(noKeys,'evidence/stage',0,{}),503).then(body=>assert.equal(body.error,'encryption_unavailable'));
     await ok(await write7(noKeys,'archives',0,{}),503).then(body=>assert.equal(body.error,'backup_unavailable'));
     assert.equal((await (await noKeys.getR2Bucket('PRIVATE_FILES')).list()).objects.length,0);
