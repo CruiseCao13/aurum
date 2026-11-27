@@ -219,6 +219,7 @@ dialog > .message {margin:.65rem}
 
 .file-actions {display:flex;flex-wrap:wrap;gap:.5rem}
 .file-trigger {position:relative;cursor:pointer;isolation:isolate}
+.form label.file-trigger {display:inline-flex;gap:.45rem}
 .file-trigger input[type=file] {position:absolute;inset:0;width:100%;height:100%;padding:0;opacity:0;cursor:pointer}
 .file-trigger:focus-within {outline:2px solid var(--accent);outline-offset:2px}
 .file-trigger.row:hover {background:var(--lift)}

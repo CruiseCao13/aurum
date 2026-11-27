@@ -34,3 +34,5 @@ The demo covers navigation, net worth and chart detail, account CRUD with soft a
 ## Private iPhone preview
 
 See [preview deployment and install](docs/PREVIEW.md), [brand comparisons](docs/BRAND.md) and [V0.2 status](ROADMAP.md). Preview and local export contain synthetic data only. For WebKit regression checks, install Playwright WebKit and run `AURUM_WEBKIT=1 npm run test:e2e -- --project=webkit-iphone`. A Linux WebKit run is distinct from physical iPhone Safari.
+
+[Executed verification and renders](docs/VERIFICATION.md)

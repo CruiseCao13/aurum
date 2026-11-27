@@ -49,7 +49,7 @@ export function initial(): State {
   return {schema:1,prefs:{theme:'system',language:'system',currency:'SGD',privacy:false},accounts,entries,history:[],feedback:[],snapshots:[]};
 }
 export function parseBackup(raw: string): State {
-  if (raw.length > maxBackupSize) throw new Error('unreadable');
+  if (raw.length > maxBackupSize || new TextEncoder().encode(raw).byteLength > maxBackupSize) throw new Error('unreadable');
   try {
     const data = stateSchema.parse(JSON.parse(raw));
     const accountsById = new Map(data.accounts.map(item => [item.id,item]));
@@ -95,7 +95,7 @@ export function load(storage: StoragePort): State {
 }
 export function save(storage: StoragePort, state: State) {
   const raw = JSON.stringify(state);
-  if (raw.length > maxBackupSize) throw new Error('unreadable');
+  if (raw.length > maxBackupSize || new TextEncoder().encode(raw).byteLength > maxBackupSize) throw new Error('unreadable');
   storage.setItem(storageKey,raw);
   return raw;
 }
