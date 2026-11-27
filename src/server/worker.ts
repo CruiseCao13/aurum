@@ -1,5 +1,6 @@
 import type {D1Database,R2Bucket,Fetcher,ExecutionContext,ScheduledController} from '@cloudflare/workers-types';
 import type {JWTVerifyGetKey} from 'jose';
+import {currencies,type Currency} from '../core.ts';
 import {authenticate,type IdentityConfig} from './auth.ts';
 import {LedgerReads} from './ledger-reads.ts';
 import {fileId,UnifiedEvidence} from './unified-evidence.ts';
@@ -172,6 +173,11 @@ async function incremental(request:Request,env:Env,path:string) {
       account:query.get('account')??undefined,currency:query.get('currency')??undefined,
       kind:query.get('kind')??undefined,search:query.get('search')??undefined
     }));
+  }
+  if(request.method==='GET'&&path==='/snapshots') {
+    const currency=query.get('currency') as Currency;
+    if(!currencies.includes(currency)) throw new HttpError(400,'invalid_currency');
+    return json(await new LedgerReads(env.LEDGER,ledger).snapshots(currency));
   }
   if(request.method==='GET'&&path==='/reports') {
     return json(await new LedgerReads(env.LEDGER,ledger).report(query.get('from')??'',query.get('to')??''));

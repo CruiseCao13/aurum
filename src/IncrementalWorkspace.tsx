@@ -194,7 +194,7 @@ export function IncrementalWorkspace() {
           </section>
           <div className="form"><button className="secondary" aria-expanded={showReports} onClick={()=>setShowReports(value=>!value)}>
             {tr('Personal statement','个人财报')}</button></div>
-          {showReports&&<ReportPanel zh={zh} format={format} masked={masked}/>}
+          {showReports&&<ReportPanel zh={zh} format={format} masked={masked} currency={currency}/>}
         </>}
         {tab==='assets'&&<>
           <section className="panel"><h2 className="section-title">{t('assets')}</h2>

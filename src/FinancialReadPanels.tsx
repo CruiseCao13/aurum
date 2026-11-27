@@ -83,7 +83,8 @@ export function TransactionPanel({chart,zh,format}:{chart:JournalAccount[];zh:bo
   </section>;
 }
 
-export function ReportPanel({zh,format,masked}:{zh:boolean;format:Format;masked:boolean}) {
+export function ReportPanel({zh,format,masked,currency}:{zh:boolean;format:Format;masked:boolean;currency:Currency}) {
+  const [snapshots,setSnapshots]=useState<Array<{id:string;date:string;currency:Currency;net:string|null}>>([]);
   const [report,setReport]=useState<FinancialReport|null>(null);
   const [error,setError]=useState(false);
   const [waiting,setWaiting]=useState(false);
@@ -95,7 +96,14 @@ export function ReportPanel({zh,format,masked}:{zh:boolean;format:Format;masked:
     const form=new FormData(event.currentTarget);
     const from=period==='year'?today.slice(0,4)+'-01-01':period==='month'?today.slice(0,7)+'-01':String(form.get('from'));
     const to=period==='custom'?String(form.get('to')):today;
-    try {setReport(await requestV2<FinancialReport>('reports?'+new URLSearchParams({from,to})));}
+    try {
+      const statement=await requestV2<FinancialReport>('reports?'+new URLSearchParams({from,to}));
+      setReport(statement);setSnapshots([]);
+      try {
+        const values=await requestV2<typeof snapshots>('snapshots?'+new URLSearchParams({currency}));
+        setSnapshots(values.filter(item=>item.date>=from&&item.date<=to));
+      } catch {setSnapshots([]);}
+    }
     catch {setReport(null);setError(true);}
     finally {setWaiting(false);}
   }
@@ -132,6 +140,9 @@ export function ReportPanel({zh,format,masked}:{zh:boolean;format:Format;masked:
         {report.categories.length>0&&<h4 className="section-title">{tr('Expenses by category','分类支出')}</h4>}
         {report.categories.map(row=><div className="row" key={row.currency+row.category}><span>{row.category}</span>
           <strong className="row-value">{format(BigInt(row.units),row.currency)}</strong></div>)}
+        {snapshots.length>0&&<h4 className="section-title">{tr('Recorded historical values','已记录的历史估值')}</h4>}
+        {snapshots.map(item=><div className="row" key={item.id}><time dateTime={item.date}>{item.date}</time>
+          <strong className="row-value">{item.net===null?tr('Exchange rate unavailable','缺少汇率'):format(BigInt(item.net),item.currency)}</strong></div>)}
         <p className="section-title muted">{tr('Original currencies. Investment returns need verified valuation and cost data.','按原币列示。投资收益需要已核实的估值和成本。')}</p>
       </div>
       <div className="form"><button className="secondary" onClick={print}>{tr('Print or save PDF','打印或另存 PDF')}</button></div>

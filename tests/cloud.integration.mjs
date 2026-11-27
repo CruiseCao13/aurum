@@ -272,6 +272,9 @@ test('D1 Worker authentication, migration, guarded batches, replay, recovery and
     const expected=balancesOn(reconciled.book);
     assert.equal(initial7.sequence,reconciled.book.events.length);
     for(const row of initial7.balances) assert.equal(row.units,String(expected.get(row.account)));
+    const snapshots7=await ok(await get7(unified,'snapshots?currency=SGD'));
+    assert.equal(snapshots7[0].net,'120000');
+    assert.equal((await ok(await get7(unified,'snapshots?currency=USD')))[0].net,null);
     const oldRange=await ok(await get7(unified,'reports?from=2026-10-01&to=2026-11-16'));
     const inTransit=reconciled.book.accounts.find(row=>row.currency==='USD'&&row.role==='transit');
     assert.equal(balancesOn(reconciled.book,'2026-11-16').get(inTransit.id),7400n);
