@@ -201,7 +201,10 @@ export function UnifiedImportPanel({revision,refresh,zh,format,chart,newAccount,
         }
       }
       setDrafts(parsed);
-      setMessage(parsed.length?tr('Files recognized. Review the details before confirming.','文件已识别。请核对明细后确认。'):'');
+      const extracted=parsed.filter(draft=>draft.doc.status==='parsed').length;
+      const originalsOnly=parsed.length-extracted;
+      setMessage(parsed.length?tr('Files read: '+parsed.length+' · Parsed: '+extracted+' · Not parsed: '+originalsOnly+'. Review before saving.',
+        '已读取 '+parsed.length+' 份 · 已解析 '+extracted+' 份 · 未解析 '+originalsOnly+' 份。请核对后保存。'):'');
       if(unread.length) setFailed(unread.join('\n'));
     });
   }
@@ -331,7 +334,7 @@ export function UnifiedImportPanel({revision,refresh,zh,format,chart,newAccount,
           {candidates(draft.doc).map(item=><option value={item.id} key={item.id}>{item.label??item.id} · {item.currency}</option>)}
         </select></label>}
         {!brokerTargets(draft.doc).length&&single(draft.doc)&&!knownSource(draft)&&!candidates(draft.doc).length&&newAccount&&<button className="secondary compact" onClick={newAccount}>{tr('Add a matching account','添加同币种账户')}</button>}
-        {draft.doc.status==='unsupported'&&draft.doc.format!=='image'&&<p className="muted">{tr('The file can be kept as an original. Its contents cannot be posted automatically.','可保留文件原件，内容暂不能自动入账。')}</p>}
+        {draft.doc.status==='unsupported'&&draft.doc.format!=='image'&&<p className="muted">{tr('The file was read, but its transaction layout was not parsed. Saving the original will not change your ledger.','文件已读取，但未成功解析交易版式。仅保存原件不会改变账本余额。')}</p>}
         {!!draft.doc.statementCheck?.mismatch.length&&<p className="message error">{tr('The statement has a balance discrepancy. Review it before confirming.','账单余额无法对平，请核对后确认。')}</p>}
         {draft.scan?.status==='read'&&<details className="unified-evidence-row" open>
           <summary>{tr('Text read on this device','此设备识别的文字')}</summary>
@@ -379,7 +382,7 @@ export function UnifiedImportPanel({revision,refresh,zh,format,chart,newAccount,
       const broker=documents.length===1&&brokerTargets(documents[0]).length>0?documents[0]:undefined;
       const originalsOnly=documents.length>0&&documents.every(doc=>doc.status==='unsupported');
       return <details className="unified-evidence-row" key={batch.id} >
-        <summary><span dir="auto">{(documents.find(doc=>doc.exchange?.packageVersion)?.name??documents.map(doc=>doc.name).join(', '))}</span><small>{batch.status==='pending'?tr('Pending review','待确认'):batch.status==='reversed'?tr('Reversed','已冲销'):tr('Confirmed','已确认')}</small></summary>
+        <summary><span dir="auto">{(documents.find(doc=>doc.exchange?.packageVersion)?.name??documents.map(doc=>doc.name).join(', '))}</span><small>{batch.status==='pending'?tr('Pending review','待确认'):batch.status==='reversed'?tr('Reversed','已冲销'):originalsOnly?tr('Original saved · not posted','原件已保存 · 未入账'):batch.events.length?tr('Confirmed','已确认'):tr('Evidence saved · no entries','凭证已保存 · 无分录')}</small></summary>
         <div className="form">
           {documents.map(doc=>{
             const report=context.reports.find(item=>item.id===doc.id);
