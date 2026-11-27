@@ -382,7 +382,16 @@ html[lang=zh-Hans] .finance-heading h1,html[lang=zh-Hans] .section-heading h2 {l
 .draft-file p {margin:0;overflow-wrap:anywhere}
 .draft-file p:first-child {display:flex;align-items:center;gap:.4rem}
 .draft-file small {color:var(--muted)}
-.draft-line {display:flex;justify-content:space-between;gap:.6rem;font-size:.79rem}
+.statement-lines {margin:.35rem 0;padding:0;list-style:none}
+.statement-lines li {display:grid;grid-template-columns:minmax(0,1fr) minmax(4rem,44%);gap:.22rem .7rem;padding:.55rem 0;border-block-start:1px solid var(--line);font-size:.82rem;overflow-wrap:anywhere}
+.statement-lines li time {grid-column:1/-1;font-size:.74rem}
+.statement-lines li strong {text-align:end;font-variant-numeric:tabular-nums}
+.unified-evidence-row summary span {overflow-wrap:anywhere}
+.backup-verification {border-block-start:1px solid var(--line)}
+.backup-verification h3,.backup-verification p {margin:0}
+.form .reset-agreement {display:flex;min-block-size:44px;align-items:center;gap:.55rem}
+.form .reset-agreement input {inline-size:1.1rem;block-size:1.1rem;flex:0 0 auto}
+.reset-confirm:not(:disabled) {background:var(--bad);color:var(--surface)}
 .verified-note {display:flex;align-items:center;gap:.4rem;color:var(--good)}
 .workspace-sheet {width:min(100% - 1.8rem,560px);max-height:calc(100dvh - 2rem);overflow:auto}
 .workspace-sheet .dialog-head {position:sticky;top:0;z-index:1;background:var(--surface)}
@@ -455,9 +464,12 @@ html[lang=zh-Hans] .finance-heading h1,html[lang=zh-Hans] .section-heading h2 {l
 .wealth-change {display:block;margin-top:.16rem;color:var(--muted);font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
 .wealth-chart-label time {white-space:nowrap}
 .wealth-chart-label time {font-size:.8rem;color:var(--muted)}
-.wealth-chart-canvas {position:relative}
-.wealth-chart-canvas input {position:absolute;inset:0;width:100%;height:100%;opacity:0;touch-action:pan-y;cursor:ew-resize}
-.wealth-chart-canvas:focus-within {outline:2px solid var(--accent);border-radius:7px}
+.wealth-chart-canvas {display:grid;grid-template-columns:minmax(0,1fr) auto;gap:.35rem;align-items:stretch}
+.wealth-chart-plot {position:relative;min-width:0}
+.wealth-y-axis {position:relative;inline-size:clamp(3rem,12vw,5rem);margin-block:.55rem;font-size:.73rem;font-variant-numeric:tabular-nums}
+.wealth-y-axis span {position:absolute;inset-inline:0;text-align:end;transform:translateY(-50%);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.wealth-chart-plot input {position:absolute;inset:0;width:100%;height:100%;opacity:0;touch-action:pan-y;cursor:ew-resize}
+.wealth-chart-plot:focus-within {outline:2px solid var(--accent);border-radius:7px}
 .wealth-chart-canvas .wealth-guide {stroke-dasharray:3 4;stroke-width:1}
 .readiness-checks {display:grid;gap:.4rem;margin:.35rem 0 0;padding:.65rem 0 0;border-top:1px solid var(--line);font-size:.82rem}
 .readiness-checks>div {display:flex;flex-wrap:wrap;justify-content:space-between;gap:.2rem .5rem}

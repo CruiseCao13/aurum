@@ -355,13 +355,14 @@ export function IncrementalWorkspace({demo}:{demo:(exit:()=>void)=>ReactNode}) {
         </>}
         {tab==='capture'&&<>
           <button className="panel capture-choice" aria-label={tr('Manual entry','手动记账')} onClick={()=>open('entry')}><span className="visual-icon"><NotebookPen size={21}/></span><span><strong>{tr('Manual entry','手动记账')}</strong><small>{tr('Income, spending and transfers','收入、支出及转账')}</small></span><ChevronRight size={18}/></button>
-          <UnifiedImportPanel revision={view.revision} refresh={refresh} zh={zh} masked={prefs.masked} chart={chart}
+          <UnifiedImportPanel revision={view.revision} refresh={refresh} zh={zh} format={format} chart={chart}
             newAccount={()=>open('account')} openStatus={()=>{setOpenReadiness(true);navigate('settings');}}/>
         </>}
         {tab==='markets'&&<WorkspaceMarkets tr={tr} masked={prefs.masked} format={format} watchlist={prefs.watchlist} setWatchlist={watchlist=>changePrefs({watchlist})}
           importFiles={statementImport} newAccount={()=>navigate('assets')} ledgerBalance={groups(eligible.filter(row=>kindOf(row)==='investment'))}/>}
         {tab==='settings'&&<WorkspaceSettings prefs={prefs} setPrefs={changePrefs} tr={tr} openDemo={enterDemo}
-          connections={()=>navigate('markets')} showReadiness={openReadiness} signOut={()=>open('logout')} canRestore={view.revision===0&&view.sequence===0&&chart.length===0}/>}
+          connections={()=>navigate('markets')} showReadiness={openReadiness} signOut={()=>open('logout')} onReset={next=>{setView(next);setRecent(null);setReturns([]);setStatement(null);setConflict(false);}}
+          restoreBase={view.revision===0||view.emptyAfterReset?view.revision:undefined}/>}
       </div>
     </main>
     {sheet&&<WorkspaceSheet title={operation?tr('Review','核对'):title} tr={tr} close={close}>

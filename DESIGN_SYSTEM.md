@@ -62,3 +62,7 @@ Keep the five-tab shell, accepted themes, native dates and tabular amounts. Capt
 私人录入页使用可见的系统文件控件。文件选择、读取、解析、加密保存和入账各有独立反馈。总览日期区间可点击，历史轴支持触摸拖动和按键逐日查看。金额采用等宽数字。仅有一个有效时点时绘制数据点，资料缺失的日期留空。私人模式页眉沿用品牌与隐私按钮，演示模式保留明确标识。
 
 [Apple Charts](https://developer.apple.com/design/human-interface-guidelines/charts) · [Apple Gestures](https://developer.apple.com/design/human-interface-guidelines/gestures) · [iPhone Stocks](https://support.apple.com/en-ie/guide/iphone/iph1ac0b1bc/ios)
+
+## V0.8 正式使用前准备
+
+账单行以本地化日期、原始摘要和右对齐金额展示，长摘要在移动屏幕换行。走势图右侧用原币金额刻度，明确显示净资产变化的起算日期。正期初且数据连续时展示百分比，零或负期初及资料中断时仅展示金额变化。恢复流程在设置页使用原生文件控件，清空操作另开确认框。

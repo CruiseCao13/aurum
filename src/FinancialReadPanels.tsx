@@ -80,6 +80,7 @@ export function TransactionPanel({chart,zh,format}:{chart:JournalAccount[];zh:bo
         </div>
       </details>;
     })}
+    {page&&page.events.length===0&&<p className="section-title muted">{tr('No transactions found.','暂无交易。')}</p>}
     {page?.cursor&&<div className="form"><button className="secondary" disabled={busy} onClick={()=>void read(query,page)}>{tr('Load more','加载更多')}</button></div>}
   </section>;
 }
@@ -154,7 +155,9 @@ export function ReportPanel({zh,format,masked,currency}:{zh:boolean;format:Forma
       <button className="primary" disabled={waiting}>{tr('Generate statement','生成财报')}</button>
     </form>
     {error&&<p className="message error" role="alert">{tr('Report unavailable. Try a shorter period.','暂时无法生成，或请缩短日期范围。')}</p>}
-    {report&&<>
+    {report&&report.currencies.length===0&&report.brokerage.length===0&&snapshots.length===0&&
+      <p className="section-title muted">{tr('No financial records in this period.','此期间暂无财务记录。')}</p>}
+    {report&&(report.currencies.length>0||report.brokerage.length>0||snapshots.length>0)&&<>
       <div id="financial-report">
         <h3 className="section-title">{tr('Aurum personal statement','Aurum 个人财报')}</h3>
         <p className="section-title muted">{report.from} — {report.to}</p>

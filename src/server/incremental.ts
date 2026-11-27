@@ -50,7 +50,7 @@ export class IncrementalLedger {
     const head=header.results[0] as Pick<Head,'revision'|'sequence'|'mode'>;
     if(head.mode==='restoring') throw new HttpError(409,'restore_in_progress');
     if(Number(legacy.results[0].revision)>0) throw new HttpError(409,'legacy_workspace');
-    return {revision:head.revision,sequence:head.sequence,chart:parseRows(chart.results as Row[]),
+    return {revision:head.revision,sequence:head.sequence,...(head.mode==='empty'&&head.revision>0?{emptyAfterReset:true as const}:{}),chart:parseRows(chart.results as Row[]),
       balances:balances.results as unknown as LedgerView['balances'],monthly:monthly.results as unknown as LedgerView['monthly']};
   }
   async activity(input:{before?:number;through?:number;account?:string;limit?:number}):Promise<LedgerPage> {
@@ -183,9 +183,9 @@ export class IncrementalLedger {
     return parseRows<JournalEvent>((await this.db.prepare('SELECT payload FROM ledger_event WHERE seq>? AND seq<=? ORDER BY seq LIMIT ?')
       .bind(after,through,pageLimit).all<Row>()).results);
   }
-  async startRestore(id:string,hash:string,through:number,chartParts:number,metadata='{}') {
-    const result=await this.db.prepare("UPDATE ledger_head SET mode='restoring',restore_id=?,restore_hash=?,restore_through=?,restore_chart_parts=?,restore_metadata=? WHERE mode='empty' AND revision=0 AND (SELECT revision FROM workspace)=0 RETURNING revision")
-      .bind(id,hash,through,chartParts,metadata).first();
+  async startRestore(id:string,hash:string,through:number,chartParts:number,metadata='{}',revision=0) {
+    const result=await this.db.prepare("UPDATE ledger_head SET mode='restoring',restore_id=?,restore_hash=?,restore_through=?,restore_chart_parts=?,restore_metadata=? WHERE mode='empty' AND revision=? AND (SELECT revision FROM workspace)=0 RETURNING revision")
+      .bind(id,hash,through,chartParts,metadata,revision).first();
     if(!result) {
       const head=await this.head();
       if(head.mode!=='restoring'||head.restore_id!==id||head.restore_part===0&&head.restore_hash!==hash) throw new HttpError(409,'restore_requires_empty_workspace');

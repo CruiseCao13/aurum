@@ -1,8 +1,8 @@
 import {CheckCircle2,FileText,Upload} from 'lucide-react';
 import {useEffect,useRef,useState,type ChangeEvent} from 'react';
 import {momentInstant,type JournalAccount} from './finance/journal.ts';
-import {asDecimal} from './core.ts';
-import {EvidenceReadError,prepareEvidenceFile,type Evidence,type EvidenceDocument} from './finance/evidence.ts';
+import type {Currency} from './core.ts';
+import {EvidenceReadError,prepareEvidenceFile,rowLocator,type BankRow,type Evidence,type EvidenceDocument} from './finance/evidence.ts';
 import type {Exception} from './finance/reconciliation.ts';
 import {describeLedgerError,LedgerHttpError,requestV2,unifiedWrite} from './incremental-client.ts';
 
@@ -18,7 +18,7 @@ const encode=(buffer:ArrayBuffer)=>{
 };
 const mimes:Record<string,string>={pdf:'application/pdf',csv:'text/csv',json:'application/json',png:'image/png',jpg:'image/jpeg',jpeg:'image/jpeg'};
 
-export function UnifiedImportPanel({revision,refresh,zh,masked,chart,newAccount,openStatus}:{revision:number;refresh:()=>Promise<void>;zh:boolean;masked:boolean;chart:JournalAccount[];newAccount?:()=>void;openStatus:()=>void}) {
+export function UnifiedImportPanel({revision,refresh,zh,format,chart,newAccount,openStatus}:{revision:number;refresh:()=>Promise<void>;zh:boolean;format:(n:bigint,c:Currency)=>string;chart:JournalAccount[];newAccount?:()=>void;openStatus:()=>void}) {
   const [context,setContext]=useState<ReviewView|null>(null);
   const [drafts,setDrafts]=useState<Draft[]>([]);
   const [assigned,setAssigned]=useState<Record<string,string>>({});
@@ -32,6 +32,22 @@ export function UnifiedImportPanel({revision,refresh,zh,masked,chart,newAccount,
   const chooser=useRef<ReturnType<typeof setTimeout>|undefined>(undefined);
   const active=useRef(false);
   const tr=(en:string,han:string)=>zh?han:en;
+  const locale=zh?'zh-SG':'en-SG';
+  const dateFormat=new Intl.DateTimeFormat(locale,{dateStyle:'medium',timeZone:'UTC'});
+  const timeFormat=new Intl.DateTimeFormat(locale,{dateStyle:'medium',timeStyle:'short',timeZone:'Asia/Singapore'});
+  function rows(doc:EvidenceDocument,limit:number) {
+    if(!doc.rows?.length) return null;
+    return <ul className="statement-lines">{doc.rows.slice(0,limit).map((row:BankRow,index)=>{
+      const instant=momentInstant(row.activity);
+      const date=instant?timeFormat.format(new Date(instant)):dateFormat.format(new Date(row.activity.date+'T00:00:00Z'));
+      return <li key={rowLocator(row,index)}>
+        <time className="muted" dateTime={instant??row.activity.date} title={instant}>{date}</time>
+        <span dir="auto">{row.description}</span>
+        <strong>{format(BigInt(row.amount),row.currency)}</strong>
+      </li>;
+    })}</ul>;
+  }
+
   useEffect(()=>{
     let mounted=true;
     void requestV2<ReviewView>('evidence').then(next=>{if(mounted)setContext(next);},
@@ -185,7 +201,7 @@ export function UnifiedImportPanel({revision,refresh,zh,masked,chart,newAccount,
         </select></label>}
         {single(draft.doc)&&!candidates(draft.doc).length&&newAccount&&<button className="secondary compact" onClick={newAccount}>{tr('Add a matching account','添加同币种账户')}</button>}
         {draft.doc.status==='unsupported'&&draft.doc.format!=='image'&&<p className="muted">{tr('The file can be kept as an original. Its contents cannot be posted automatically.','可保留文件原件，内容暂不能自动入账。')}</p>}
-        {draft.doc.rows?.slice(0,3).map(row=><p className="muted draft-line" key={row.reference}><span>{row.description}</span><span>{masked?'••••':row.currency+' '+asDecimal(BigInt(row.amount))}</span></p>)}
+        {rows(draft.doc,3)}
       </div>)}
       <button className="primary" onClick={saveDrafts} disabled={busy||drafts.some(draft=>single(draft.doc)&&!selection(draft))}>{tr('Save for confirmation','保存待确认账单')}</button>
     </div>}
@@ -194,7 +210,7 @@ export function UnifiedImportPanel({revision,refresh,zh,masked,chart,newAccount,
       const documents=context.evidence.documents.filter(doc=>batch.documents.includes(doc.id));
       const originalsOnly=documents.length>0&&documents.every(doc=>doc.status==='unsupported');
       return <details className="unified-evidence-row" key={batch.id} open={review.includes(batch.id)&&batch.status==='pending' || undefined}>
-        <summary>{documents.map(doc=>doc.name).join(', ')} <small>{batch.status==='pending'?tr('Pending review','待确认'):batch.status==='reversed'?tr('Reversed','已冲销'):tr('Confirmed','已确认')}</small></summary>
+        <summary><span dir="auto">{documents.map(doc=>doc.name).join(', ')}</span><small>{batch.status==='pending'?tr('Pending review','待确认'):batch.status==='reversed'?tr('Reversed','已冲销'):tr('Confirmed','已确认')}</small></summary>
         <div className="form">
           {documents.map(doc=>{
             const report=context.reports.find(item=>item.id===doc.id);
@@ -215,7 +231,7 @@ export function UnifiedImportPanel({revision,refresh,zh,masked,chart,newAccount,
               {batch.status==='confirmed'&&report?.result?.status==='verified'&&!sourceMismatch&&<p className="verified-note"><CheckCircle2 size={16}/>{tr('Balance reconciled','余额已对账')}</p>}
               {report?.canAnchor&&<button className="secondary compact" disabled={busy} onClick={()=>action({action:'anchor',id:doc.id})}>
                 {tr('Use verified opening balance','采用已核对期初余额')}</button>}
-              {doc.rows?.slice(0,10).map(row=><p className="muted" key={row.reference}>{momentInstant(row.activity)??row.activity.date} · {row.description} · {masked?'••••':row.currency+' '+asDecimal(BigInt(row.amount))}</p>)}
+              {rows(doc,10)}
               {(doc.rows?.length??0)>10&&<p className="muted">{tr('First 10 rows shown.','此处预览前 10 笔。')}</p>}
             </div>;
           })}

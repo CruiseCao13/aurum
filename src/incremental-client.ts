@@ -68,6 +68,13 @@ export function describeLedgerError(error:unknown,zh:boolean) {
   if(['storage_unavailable','encryption_unavailable','r2_get_failed','r2_put_failed'].includes(error.code??'')) return text(
     'Private document storage is unavailable. Your file has not been posted.','私有文件存储暂不可用，文件未入账。')+(detail||' · '+error.code);
   if(error.code==='backup_unavailable') return text('Encrypted backup is unavailable.','加密备份暂不可用。')+detail;
+  if(error.code==='invalid_verification_backup') return text('Recovery failed. Check that the ZIP is complete and its recovery key is available.',
+    '试恢复失败。请核对 ZIP 是否完整、对应备份密钥是否可用。');
+  if(error.code==='verification_limit') return text(
+    'This request exceeds the size limit. For larger backups, use segmented recovery.','本次请求超过容量上限。较大的备份请使用分段恢复。');
+  if(error.code==='reset_proof_expired'||error.code==='reset_revision_changed') return text(
+    'The confirmation expired or the ledger changed. Download and verify the latest backup.','确认已过期或账本已变更。请下载并验证最新备份。');
+  if(error.code==='test_reset_used') return text('The one-time test ledger reset has already been used.','测试账本的一次性清空已经完成。');
   if(error.code==='legacy_workspace') return text('This workspace needs its saved records migrated before use.','此工作区需要先迁移已保存的记录。');
   if(error.code==='restore_in_progress') return text('A backup restore is unfinished. Re-select that backup to continue.','备份恢复尚未完成。请重新选择同一备份继续。');
   if(error.status===409) return text('The workspace changed. Reload the latest balances and try again.','工作区已更新，请刷新余额后重试。');

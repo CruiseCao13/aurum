@@ -1,14 +1,16 @@
 import {packMetadata,unpackMetadata} from './evidence-metadata.ts';
 import {z} from 'zod';
 import type {R2Bucket} from '@cloudflare/workers-types';
-import {chartAccount} from '../finance/journal.ts';
+import {append,balancesOn,chartAccount,emptyBook,type Book} from '../finance/journal.ts';
 import {commandSchema,pageLimit} from '../finance/incremental.ts';
 import {base64,decode,Encryption,sha256} from './crypto.ts';
-import {evidenceSchema} from '../finance/evidence.ts';
+import {evidenceSchema,validateEvidence} from '../finance/evidence.ts';
 import {legacySchema,originalRecord} from './unified-evidence.ts';
 import type {FileRecord} from './repository.ts';
 import type {IncrementalLedger} from './incremental.ts';
 import {HttpError} from './state.ts';
+import {maxUnifiedFileBytes,supportedFile} from './archive.ts';
+import {readBackupZip,verificationZipLimit} from '../backup-zip.ts';
 
 export const archiveId=z.string().regex(/^(?:[a-f0-9-]{36}|daily-\d{4}-\d{2}-\d{2})$/);
 const index=z.number().int().nonnegative().max(100_000_000);
@@ -40,6 +42,83 @@ async function open<T>(crypt:Encryption,schema:z.ZodType<T>,id:string,part:numbe
       return schema.parse(JSON.parse(utf8.decode(await crypt.open(raw,id+'/'+part))));
     } catch {throw new HttpError(422,'invalid_segment');}
   }
+type Snapshot=z.infer<typeof header>;
+async function openHeader(crypt:Encryption,id:string,raw:string) {
+  const snapshot=await open(crypt,header,id,0,raw);
+  if(new Set(snapshot.accounts.map(item=>item.id)).size!==snapshot.accounts.length) throw new HttpError(422,'invalid_segment');
+  const ids=new Set(snapshot.evidence?.documents.map(doc=>doc.id));
+  if(snapshot.originals?.some(file=>!ids.has(file.id))||
+     new Set(snapshot.originals?.map(file=>file.id)).size!==(snapshot.originals?.length??0)) throw new HttpError(422,'invalid_archive_evidence');
+  return snapshot;
+}
+
+function checkPart(item:z.infer<typeof segment>,part:number,sequence:number,previous:string|null,
+  chart:number,through:number,originalCount:number) {
+  if(item.after!==sequence||item.previous!==previous||item.part!==part) throw new HttpError(409,'restore_sequence');
+  const endEvents=chart+Math.ceil(through/pageLimit);
+  const last=endEvents+originalCount+1;
+  if(part>last||(part>endEvents)!==(item.command===null)||
+     (part>endEvents&&part<last)!==Boolean(item.original)) throw new HttpError(422,'invalid_segment');
+  if(item.command && (part<=chart ? item.command.events.length!==0||item.command.accounts.length===0
+      : item.command.accounts.length!==0||item.command.events.length!==Math.min(pageLimit,through-sequence))) throw new HttpError(422,'invalid_segment');
+  return {endEvents,last};
+}
+
+async function verifiedOriginal(original:NonNullable<z.infer<typeof segment>['original']>,expected:FileRecord|undefined) {
+  if(!expected||JSON.stringify(expected)!==JSON.stringify(original.record)) throw new HttpError(422,'invalid_archive_evidence');
+  let bytes:Uint8Array<ArrayBuffer>;
+  try {bytes=decode(original.bytes);} catch {throw new HttpError(422,'invalid_original');}
+  if(!supportedFile(bytes,expected.mime,maxUnifiedFileBytes)||bytes.length!==expected.size||
+     await sha256(bytes)!==expected.id) throw new HttpError(422,'invalid_original');
+  return {expected,bytes};
+}
+
+async function restorePreview(crypt:Encryption,id:string,parts:Uint8Array[]) {
+  let book:Book=emptyBook();
+  const raw=utf8.decode(parts[0]);
+  const snapshot=await openHeader(crypt,id,raw);
+  const {chart,last}=counts(snapshot);
+  if(snapshot.through>2048) throw new HttpError(413,'verification_limit');
+  if(parts.length!==last+1) throw new HttpError(422,'invalid_zip');
+  let previous=await sha256(ascii.encode(raw));
+  const headerHash=previous;
+  for(let part=1;part<=last;part++) {
+    const raw=utf8.decode(parts[part]);
+    const item=await open(crypt,segment,id,part,raw);
+    const {endEvents}=checkPart(item,part,book.events.length,previous,chart,snapshot.through,snapshot.originals?.length??0);
+    if(item.command) {
+      const command=item.command;
+      if(part<=chart&&JSON.stringify(command.accounts)!==JSON.stringify(snapshot.accounts.slice((part-1)*pageLimit,part*pageLimit))) {
+        throw new HttpError(422,'invalid_segment');
+      }
+      const next=append(book,command.accounts,command.events,false);
+      if(next.events.length!==book.events.length+command.events.length) throw new HttpError(422,'invalid_segment');
+      const balances=balancesOn(next);
+      if(next.accounts.some(account=>account.role==='liability'&&(balances.get(account.id)??0n)>0n||
+        account.ownership?.purpose==='receivable'&&(balances.get(account.id)??0n)<0n)) throw new HttpError(422,'invalid_segment');
+      book=next;
+    }
+    if(item.original) await verifiedOriginal(item.original,snapshot.originals?.[part-endEvents-1]);
+    if(part<last) previous=await sha256(ascii.encode(raw));
+  }
+  append(book,[],[]); // Recompute and validate the final transit balance, as the persistent restorer does.
+  if(snapshot.evidence) validateEvidence(snapshot.evidence,book);
+  await packMetadata(metadata(snapshot));
+  return {headerHash,revision:snapshot.revision,through:snapshot.through,
+    counts:{accounts:book.accounts.filter(account=>!account.componentOf&&['asset','liability'].includes(account.role)).length,
+      events:book.events.length,evidence:snapshot.evidence?.documents.length??0,originals:snapshot.originals?.length??0}};
+}
+
+export async function verifyBackupZip(crypt:Encryption,bytes:Uint8Array) {
+  try {
+    const {id,parts}=readBackupZip(bytes,verificationZipLimit);
+    return {id,...await restorePreview(crypt,id,parts)};
+  } catch(error) {
+    if(error instanceof HttpError&&error.status===413) throw error;
+    throw new HttpError(422,'invalid_verification_backup');
+  }
+}
+
 export class SegmentedArchives {
   private readonly database:IncrementalLedger;
   private readonly bucket:R2Bucket;
@@ -98,7 +177,11 @@ export class SegmentedArchives {
     }
     return {part,complete:part===last};
   }
-  restoreHeader(id:string,raw:string) {return new SegmentedRestorer(this.database,this.crypt,this.originals).restoreHeader(id,raw);}
+  async headerMatches(id:string,digest:string) {
+    try {return await sha256(ascii.encode(await this.text(id,0)))===digest;}
+    catch(error) {if(error instanceof HttpError&&error.status===404) return false;throw error;}
+  }
+  restoreHeader(id:string,raw:string,revision=0) {return new SegmentedRestorer(this.database,this.crypt,this.originals).restoreHeader(id,raw,revision);}
   restorePart(id:string,part:number,raw:string,revision:number) {return new SegmentedRestorer(this.database,this.crypt,this.originals).restorePart(id,part,raw,revision);}
   async tick(day:string) {
     const id='daily-'+day;
@@ -142,13 +225,10 @@ export class SegmentedRestorer {
   constructor(database:IncrementalLedger,crypt:Encryption,originals?:Writer) {
     this.database=database;this.crypt=crypt;this.originals=originals;
   }
-  async restoreHeader(id:string,raw:string) {
-    const snapshot=await open(this.crypt,header,id,0,raw);
-    if(new Set(snapshot.accounts.map(item=>item.id)).size!==snapshot.accounts.length) throw new HttpError(422,'invalid_segment');
-    const ids=new Set(snapshot.evidence?.documents.map(doc=>doc.id));
-    if(snapshot.originals?.some(file=>!ids.has(file.id))||
-       new Set(snapshot.originals?.map(file=>file.id)).size!==(snapshot.originals?.length??0)) throw new HttpError(422,'invalid_archive_evidence');
-    const head=await this.database.startRestore(id,await sha256(ascii.encode(raw)),snapshot.through,counts(snapshot).chart,await packMetadata(metadata(snapshot)));
+  async restoreHeader(id:string,raw:string,revision=0) {
+    const snapshot=await openHeader(this.crypt,id,raw);
+    const head=await this.database.startRestore(id,await sha256(ascii.encode(raw)),snapshot.through,counts(snapshot).chart,
+      await packMetadata(metadata(snapshot)),revision);
     return {revision:head.revision,part:head.restore_part,parts:counts(snapshot).last+1};
   }
   async restorePart(id:string,part:number,raw:string,revision:number) {
@@ -162,24 +242,14 @@ export class SegmentedRestorer {
       const prior=await this.database.replay(move);
       if(prior) return prior;
     }
-    if(state.mode!=='restoring'||state.restore_id!==id||state.restore_part+1!==part||
-       state.restore_hash!==item.previous||item.after!==state.sequence||item.part!==part) throw new HttpError(409,'restore_sequence');
-    const through=state.restore_through!, chart=state.restore_chart_parts!;
-    const {originals,evidence,legacy}=await unpackMetadata(state.restore_metadata) as Pick<z.infer<typeof header>,'originals'|'evidence'|'legacy'>;
-    const endEvents=chart+Math.ceil(through/pageLimit);
-    const last=endEvents+(originals?.length??0)+1;
-    if(part>last||(part>endEvents)!==(item.command===null)||
-       (part>endEvents&&part<last)!==Boolean(item.original)) throw new HttpError(422,'invalid_segment');
-    if(item.command && (part<=chart
-      ? item.command.events.length!==0||item.command.accounts.length===0
-      : item.command.accounts.length!==0||item.command.events.length!==Math.min(pageLimit,through-state.sequence))) throw new HttpError(422,'invalid_segment');
+    if(state.mode!=='restoring'||state.restore_id!==id||state.restore_part+1!==part) throw new HttpError(409,'restore_sequence');
+    const through=state.restore_through!,chart=state.restore_chart_parts!;
+    const {originals,evidence,legacy}=await unpackMetadata(state.restore_metadata) as Pick<Snapshot,'originals'|'evidence'|'legacy'>;
+    const {endEvents,last}=checkPart(item,part,state.sequence,state.restore_hash,chart,through,originals?.length??0);
     const writes=part===last?await this.database.restoredMetadata(evidence,legacy):[];
     if(item.original) {
-      const expected=originals?.[part-endEvents-1];
-      if(!expected||JSON.stringify(expected)!==JSON.stringify(item.original.record)||!this.originals) throw new HttpError(422,'invalid_archive_evidence');
-      let bytes:Uint8Array<ArrayBuffer>;
-      try {bytes=decode(item.original.bytes);} catch {throw new HttpError(422,'invalid_original');}
-      if(bytes.length!==expected.size||await sha256(bytes)!==expected.id) throw new HttpError(422,'invalid_original');
+      if(!this.originals) throw new HttpError(422,'invalid_archive_evidence');
+      const {expected,bytes}=await verifiedOriginal(item.original,originals?.[part-endEvents-1]);
       await this.originals.save(expected,bytes);
       writes.push(this.database.restoredOriginal(expected,revision+1));
     }

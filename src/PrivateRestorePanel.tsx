@@ -2,10 +2,9 @@ import {useState} from 'react';
 import {describeLedgerError,requestV2} from './incremental-client.ts';
 import type {Translate} from './WorkspaceForms.tsx';
 
-type Segment={id:string;parts:Uint8Array[]};
-const sizeLimit=64*1024*1024;
+type Segment=ReturnType<typeof import('./backup-zip.ts').readBackupZip>;
 
-export function PrivateRestorePanel({tr}:{tr:Translate}) {
+export function PrivateRestorePanel({tr,base=0}:{tr:Translate;base?:number}) {
   const [archive,setArchive]=useState<Segment|null>(null);
   const [busy,setBusy]=useState(false);
   const [message,setMessage]=useState('');
@@ -13,22 +12,9 @@ export function PrivateRestorePanel({tr}:{tr:Translate}) {
   async function preview(file:File) {
     setArchive(null);setBusy(true);setMessage('');
     try {
-      if(file.size>sizeLimit+1024*1024) throw new Error();
-      const {unzipSync}=await import('fflate');
-      let total=0;
-      const files=unzipSync(new Uint8Array(await file.arrayBuffer()),{filter:entry=>{
-        if(entry.name.endsWith('/')) return false;
-        total+=entry.originalSize;
-        if(entry.compression!==0||entry.originalSize>8*1024*1024||total>sizeLimit||
-           !/^(?:[a-f0-9-]{36}|daily-\d{4}-\d{2}-\d{2})\/(?:0|[1-9]\d{0,8})\.ae1$/.test(entry.name)) throw new Error();
-        return true;
-      }});
-      const names=Object.keys(files);
-      const id=names[0]?.split('/')[0];
-      if(!id||names.length<2||names.length>10_000) throw new Error();
-      const parts=names.map((_,index)=>files[id+'/'+index+'.ae1']);
-      if(parts.some(item=>!item?.length)) throw new Error();
-      setArchive({id,parts});
+      const {backupZipLimit,readBackupZip}=await import('./backup-zip.ts');
+      if(file.size>backupZipLimit+1024*1024) throw new Error();
+      setArchive(readBackupZip(new Uint8Array(await file.arrayBuffer())));
     } catch {setMessage(tr('Choose a complete Aurum encrypted ZIP.','请选择完整的 Aurum 加密 ZIP。'));}
     finally {setBusy(false);}
   }
@@ -40,7 +26,7 @@ export function PrivateRestorePanel({tr}:{tr:Translate}) {
       body:new Blob([new Uint8Array(archive.parts[index])])
     });
     try {
-      const initial=await write(0,0);
+      const initial=await write(0,base);
       if(initial.parts!==archive.parts.length) throw new Error();
       let revision=initial.revision;
       for(let part=(initial.part??0)+1;part<archive.parts.length;part++) {

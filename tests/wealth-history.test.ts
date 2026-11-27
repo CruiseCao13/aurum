@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {dailyWealth,wealthPointOn,wealthRangeStart,wealthRanges} from '../src/finance/wealth-history.ts';
+import {dailyWealth,wealthAxis,wealthChange,wealthPointOn,wealthRangeStart,wealthRanges} from '../src/finance/wealth-history.ts';
 import {systemAccount,type JournalAccount} from '../src/finance/journal.ts';
 
 const bank:JournalAccount={id:'account/daily',currency:'SGD',role:'asset',
@@ -59,4 +59,26 @@ test('daily history respects partial ownership, suspense and liabilities',()=>{
   history.add({account:liability.id,day:'2026-11-12',units:'-500'});
   history.add({account:suspense.id,day:'2026-11-20',units:'300'});
   assert.deepEqual(history.finish().points,[{date:'2026-11-12',net:'500'},{date:'2026-11-20',net:null}]);
+});
+
+test('wealth percentage uses a positive starting balance and an uninterrupted range',()=>{
+  const day='2026-11-27',prior='2026-11-01';
+  const change=(a:string,b:string)=>wealthChange([{date:prior,net:a},{date:day,net:b}],day);
+  assert.deepEqual(change('10000','11000'),{since:prior,difference:1000n,basisPoints:1000n});
+  assert.equal(change('0','10000')?.basisPoints,null);
+  assert.equal(change('-10000','-9000')?.basisPoints,null);
+  assert.equal(change('10000','-1000')?.basisPoints,-11000n);
+  assert.equal(wealthChange([{date:prior,net:'10000'},{date:'2026-11-11',net:null},{date:day,net:'11000'}],day)?.basisPoints,null);
+  assert.equal(wealthChange([{date:day,net:'10000'}],day),null);
+});
+
+test('wealth axis gives distinct signed tick amounts and encloses tiny, constant and large series',()=>{
+  assert.deepEqual(wealthAxis([-1300n,349n,2690n]),[-2000n,-1000n,0n,1000n,2000n,3000n]);
+  for(const points of [[0n],[9999999999999999999999n],[0n,1n],[-3n,-2n]]) {
+    const ticks=wealthAxis(points);
+    assert.ok(ticks.length>1&&ticks.length<=7);
+    assert.ok(points.every(value=>ticks[0]<=value&&value<=ticks.at(-1)!));
+    assert.ok(ticks.slice(1).every((value,index)=>value>ticks[index]));
+  }
+  assert.deepEqual(wealthAxis([]),[]);
 });

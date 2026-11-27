@@ -18,7 +18,7 @@ import {SegmentedArchives} from '../src/server/segments.ts';
 import {IncrementalLedger} from '../src/server/incremental.ts';
 import {Encryption} from '../src/server/crypto.ts';
 import {packMetadata} from '../src/server/evidence-metadata.ts';
-import {unzipSync} from 'fflate';
+import {unzipSync,zipSync} from 'fflate';
 
 const port=Number(process.env.AURUM_CLOUD_PORT??3195);
 const host='http://127.0.0.1:'+port;
@@ -118,7 +118,7 @@ test('D1 Worker authentication, migration, guarded batches, replay, recovery and
       const productKeys=join(temporary,'product-keys.json');
       writeFileSync(productKeys,JSON.stringify({b1:backupKey}),{mode:0o600});
       migrate('unified-browser');
-      const live=boot('unified-browser',fileKey,'f1',true);
+      const live=boot('unified-browser',fileKey,'f1',true,false,{SYNTHETIC_TEST_RESET:true});
       await live.ready;
       assert.equal((await get7(live,'overview?month=2026-11')).status,200);
       const ready=await ok(await write7(live,'readiness',0,{}));
@@ -323,6 +323,9 @@ test('D1 Worker authentication, migration, guarded batches, replay, recovery and
         await page.mouse.move(track.x+track.width-4,track.y+35,{steps:8});
         await page.mouse.up();
         assert.match(await range.getAttribute('aria-valuetext'),/1,761\.54/);
+        await history.getByLabel('Amount scale SGD').waitFor();
+        assert.ok(await history.locator('.wealth-y-axis span').count()>=3);
+        await history.getByText(/Since.*45\.58%/).waitFor();
         await range.blur();
         await page.screenshot({path:join(output,'01-overview.png'),fullPage:true});
         await button('Personal statement').click();
@@ -350,6 +353,14 @@ test('D1 Worker authentication, migration, guarded batches, replay, recovery and
         assert.equal(await page.getByLabel('外观').inputValue(),'aurum');
         assert.equal(await page.getByLabel('基准币种').inputValue(),'USD');
         await page.screenshot({path:join(output,'06-settings-zh.png'),fullPage:true});
+        await nav('capture');
+        const chineseStatement=page.locator('details').filter({has:page.locator('summary').filter({hasText:'posb-monthly.pdf'})});
+        await chineseStatement.locator('summary').click();
+        await chineseStatement.getByText('提取 4 笔交易',{exact:true}).waitFor();
+        await chineseStatement.locator('time').first().filter({hasText:/2026年/}).waitFor();
+        assert.equal(await chineseStatement.getByText('Balance reconciled',{exact:true}).count(),0);
+        await page.screenshot({path:join(output,'04-statement-zh.png'),fullPage:true});
+        await nav('settings');
         await page.getByLabel('基准币种').selectOption('SGD');
         await page.getByLabel('外观').selectOption('light');
         await page.getByLabel('语言').selectOption('en');
@@ -403,10 +414,91 @@ test('D1 Worker authentication, migration, guarded batches, replay, recovery and
         await desktop.screenshot({path:join(output,'10-desktop.png')});
         await desktop.close();
         assert.deepEqual(uncaught,[]);
+        const beforeReset=await ok(await get7(live,'overview?month=2026-11'));
+        const intactZip=readFileSync(downloaded);
+        const attacked={...bundle};
+        const tail=entries.at(-1)[0];
+        const envelope=JSON.parse(Buffer.from(attacked[tail]).toString());
+        envelope.ciphertext=(envelope.ciphertext[0]==='A'?'B':'A')+envelope.ciphertext.slice(1);
+        attacked[tail]=Buffer.from(JSON.stringify(envelope));
+        const corrupt=zipSync(attacked,{level:0});
+        const missingOriginal=zipSync(Object.fromEntries(entries.filter(([,bytes],index)=>bytes.length&&index!==entries.length-2)),{level:0});
+        for(const broken of [corrupt,missingOriginal]) {
+          const response=await write7(live,'restore/verify',0,broken,'POST','application/zip');
+          assert.deepEqual(await ok(response,422),{error:'invalid_verification_backup'});
+        }
+        assert.equal((await r7(live,'test-ledger/reset',{method:'POST'})).status,401);
+        await page.getByLabel('Select an encrypted ZIP to verify').setInputFiles(downloaded);
+        await button('Verify recovery').click();
+        await page.getByText('Independent recovery check passed.',{exact:true}).waitFor();
+        await page.getByText('2 accounts · 8 entries · 5 evidence records · 5 originals',{exact:true}).waitFor();
+        assert.deepEqual(await ok(await get7(live,'overview?month=2026-11')),beforeReset);
+        const clonedProof=await ok(await write7(live,'restore/verify',0,intactZip,'POST','application/zip'));
+        assert.ok(clonedProof.proof);
+        assert.equal((await write7(live,'test-ledger/reset',0,{permit:clonedProof.proof,confirmation:'erase-test-ledger'})).status,422);
+        assert.equal((await write7(live,'test-ledger/reset',0,{permit:clonedProof.proof})).status,422);
+        const verificationKey=new Encryption('backup','b1',JSON.stringify({b1:backupKey}));
+        const stale=await verificationKey.seal(new TextEncoder().encode(JSON.stringify({id:archiveId,through:8,
+          revision:beforeReset.revision-1,headerHash:'0'.repeat(64),expires:Date.now()+60000,nonce:randomUUID()})),'test-ledger/authorize');
+        assert.deepEqual(await ok(await write7(live,'test-ledger/reset',0,{permit:stale,confirmation:'erase-test-ledger'}),409),
+          {error:'reset_revision_changed'});
+        await button('Review test ledger reset').click();
+        await dialog().getByRole('heading',{name:'Clear test ledger?'}).waitFor();
+        assert.equal(await button('Confirm clear test ledger',dialog()).isDisabled(),true);
+        await page.screenshot({path:join(output,'12-clear-confirmation.png')});
+        await button('Close',dialog()).click();
+        assert.deepEqual(await ok(await get7(live,'overview?month=2026-11')),beforeReset);
+
+        const localDb=await live.getD1Database('LEDGER');
+        await localDb.prepare("CREATE TRIGGER synthetic_abort_reset BEFORE DELETE ON ledger_event BEGIN SELECT RAISE(ABORT,'synthetic_stop'); END").run();
+        await button('Review test ledger reset').click();
+        await dialog().getByRole('checkbox',{name:'This ledger contains only test data.'}).check();
+        await button('Confirm clear test ledger',dialog()).click();
+        await dialog().getByRole('alert').waitFor();
+        assert.deepEqual(await ok(await get7(live,'overview?month=2026-11')),beforeReset);
+        assert.equal(await localDb.prepare('SELECT count(*) AS n FROM ledger_test_reset').first('n'),0);
+        await localDb.prepare('DROP TRIGGER synthetic_abort_reset').run();
+
+        const preferences=await page.evaluate(()=>localStorage.getItem('aurum.private.preferences'));
+        await button('Confirm clear test ledger',dialog()).click();
+        await page.getByText('Accounts, transactions, evidence, chart and reports are empty.',{exact:true}).waitFor();
+        const emptyView=await ok(await get7(live,'overview?month=2026-11'));
+        assert.deepEqual(emptyView,{api:2,revision:beforeReset.revision+1,sequence:0,emptyAfterReset:true,chart:[],balances:[],monthly:[]});
+        assert.equal(await page.evaluate(()=>localStorage.getItem('aurum.private.preferences')),preferences);
+        assert.equal((await get7(live,'evidence/originals/'+fileId)).status,404);
+        assert.equal((await get7(live,'archives/'+archiveId+'/0')).status,200);
+        assert.equal((await request(live,'state',{headers:headers()})).status,409);
+        await page.screenshot({path:join(output,'13-empty-verified.png')});
+        await page.reload();
+        await page.getByText('Backup and recovery',{exact:true}).click();
+        await button('Recheck empty workspace').click();
+        await page.getByText('Accounts, transactions, evidence, chart and reports are empty.',{exact:true}).waitFor();
+        await nav('overview');
+        await button('Add your first account').waitFor();
+        assert.equal(await history.count(),0);
+        await nav('capture');
+        assert.equal(await page.getByRole('heading',{name:'Statement history'}).count(),0);
+        await nav('assets');await button('All transactions').click();
+        await button('Show transactions',dialog()).click();
+        await dialog().getByText('No transactions found.',{exact:true}).waitFor();
+        await button('Close',dialog()).click();
+        await nav('settings');await page.getByText('Backup and recovery',{exact:true}).click();
+        await page.getByLabel('Restore an encrypted ZIP').setInputFiles(downloaded);
+        await button('Verify and restore backup').click();
+        await page.getByText(/Backup restored/).waitFor();
+        const restoredAfterReset=await ok(await get7(live,'overview?month=2026-11'));
+        assert.deepEqual(restoredAfterReset.balances,beforeReset.balances);
+        assert.equal(restoredAfterReset.sequence,8);
+        assert.equal((await write7(live,'test-ledger/prepare',0,{proof:clonedProof.proof})).status,409);
+        await assert.rejects(localDb.prepare('DELETE FROM ledger_event').run(),/append_only/);
         await live.dispose();running.delete(live);
         migrate('product-restore');
         const recovery=boot('product-restore',fileKey,'f1',true);
         await recovery.ready;
+        assert.equal((await write7(recovery,'test-ledger/prepare',0,{proof:'not-staging'})).status,404);
+        const rehearsal=await ok(await write7(recovery,'restore/verify',0,intactZip,'POST','application/zip'));
+        assert.deepEqual(rehearsal.counts,{accounts:2,events:8,evidence:5,originals:5});
+        assert.equal(rehearsal.proof,null);
         await page.reload();
         await page.getByText('Backup and recovery',{exact:true}).click();
         await page.getByLabel('Restore an encrypted ZIP').setInputFiles(downloaded);
@@ -457,7 +549,10 @@ test('D1 Worker authentication, migration, guarded batches, replay, recovery and
     const eighth='0008_wealth_history.sql';
     cpSync('migrations/'+eighth,join(migrationFolder,eighth));
     migrate('upgrade',migrationConfig);
-    const broken='0009_failure_test.sql';
+    const ninth='0009_test_ledger_reset.sql';
+    cpSync('migrations/'+ninth,join(migrationFolder,ninth));
+    migrate('upgrade',migrationConfig);
+    const broken='0010_failure_test.sql';
     writeFileSync(join(migrationFolder,broken),"DELETE FROM ledger_original;\nINSERT INTO absent_probe_table VALUES (1);");
     const failedMigration=spawnSync(cli,['d1','migrations','apply','LEDGER','--local','--config',migrationConfig,'--persist-to',join(temporary,'upgrade')],{
       env:{...process.env,CI:'true',WRANGLER_SEND_METRICS:'false'},encoding:'utf8'
@@ -466,7 +561,7 @@ test('D1 Worker authentication, migration, guarded batches, replay, recovery and
     const upgraded=boot('upgrade');
     const upgradeDb=await upgraded.getD1Database('LEDGER');
     assert.equal(await upgradeDb.prepare('SELECT count(*) AS n FROM ledger_original').first('n'),1);
-    assert.deepEqual((await upgradeDb.prepare('SELECT name FROM d1_migrations ORDER BY id').all()).results.map(row=>row.name),[...earlier,sixth,seventh,eighth]);
+    assert.deepEqual((await upgradeDb.prepare('SELECT name FROM d1_migrations ORDER BY id').all()).results.map(row=>row.name),[...earlier,sixth,seventh,eighth,ninth]);
     await upgraded.dispose();running.delete(upgraded);
     rmSync(join(migrationFolder,broken));
     migrate('upgrade',migrationConfig);

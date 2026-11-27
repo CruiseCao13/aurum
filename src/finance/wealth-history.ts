@@ -1,5 +1,5 @@
 import type {Currency} from '../core.ts';
-import type {JournalAccount} from './journal.ts';
+import {roundRatio,type JournalAccount} from './journal.ts';
 import {valueOn} from './operations.ts';
 
 export const wealthRanges=['1W','1M','3M','6M','YTD','1Y','ALL'] as const;
@@ -34,6 +34,33 @@ export function wealthPointOn(points:readonly WealthPoint[],date:string):WealthP
     else high=middle;
   }
   return points[low-1];
+}
+
+export function wealthChange(points:readonly WealthPoint[],day:string) {
+  const first=points.find(point=>point.net!==null);
+  const current=wealthPointOn(points,day);
+  if(first?.net==null||current?.net==null||day<=first.date) return null;
+  const opening=BigInt(first.net);
+  const difference=BigInt(current.net)-opening;
+  const complete=points.every(point=>point.date<=first.date||point.date>day||point.net!==null);
+  return {since:first.date,difference,basisPoints:opening>0n&&complete?roundRatio(difference*10_000n,opening):null};
+}
+
+export function wealthAxis(values:bigint[]) {
+  if(!values.length) return [];
+  let minimum=values.reduce((a,b)=>a<b?a:b),maximum=values.reduce((a,b)=>a>b?a:b);
+  if(minimum===maximum) {
+    const pad=(minimum<0n?-minimum:minimum)/20n||100n;
+    minimum-=pad;maximum+=pad;
+  }
+  const target=(maximum-minimum+3n)/4n;
+  const power=10n**BigInt(String(target).length-1);
+  const step=power*([1n,2n,5n,10n].find(multiplier=>multiplier*power>=target)??10n);
+  const start=minimum/step*step-(minimum%step<0n?step:0n);
+  const end=maximum/step*step+(maximum%step>0n?step:0n);
+  const ticks:bigint[]=[];
+  for(let value=start;value<=end;value+=step) ticks.push(value);
+  return ticks;
 }
 
 // Receive account/day projections ordered by day. Keep exact money and one complete balance

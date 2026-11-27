@@ -14,6 +14,8 @@ import {D1Repository} from './repository.ts';
 import {HttpError,maxStateBytes,validateState} from './state.ts';
 import {Encryption,KeyConfigurationError,sha256} from './crypto.ts';
 import {privateStorageReadiness} from './readiness.ts';
+import {verificationZipLimit} from '../backup-zip.ts';
+import {TestLedger,prepareResetBody,confirmResetBody} from './test-ledger.ts';
 import {exportArchive,Files,maxArchiveBytes,maxFileBytes,maxUnifiedFileBytes,openArchive,supportedFile} from './archive.ts';
 
 export interface Env extends IdentityConfig {
@@ -115,7 +117,7 @@ function market(env:Env) {
   } catch {throw new HttpError(503,'market_unavailable');}
 }
 
-async function incremental(request:Request,env:Env,path:string) {
+async function incremental(request:Request,env:Env,path:string,testReset:boolean) {
   if(!env.LEDGER) throw new HttpError(503,'storage_unavailable');
   const ledger=new IncrementalLedger(env.LEDGER);
   const query=new URL(request.url).searchParams;
@@ -254,6 +256,37 @@ async function incremental(request:Request,env:Env,path:string) {
     try {input=JSON.parse(decoder.decode(body));} catch {throw new HttpError(400,'invalid_json');}
     return json(await ledger.commit({id:op.key,revision:op.base,hash:await sha256(body)},input));
   }
+  if(request.method==='GET'&&path==='/test-ledger/empty') {
+    if(!testReset) throw new HttpError(404,'not_found');
+    const currency=query.get('currency') as Currency;
+    const revision=number(query.get('revision'));
+    if(!currencies.includes(currency)||revision===undefined) throw new HttpError(400,'invalid_reset_check');
+    return json(await new TestLedger(env.LEDGER,ledger,backupKey(env),segmented(env,ledger)).confirmEmpty(revision,currency));
+  }
+  if(request.method==='POST'&&(path==='/restore/verify'||path==='/test-ledger/prepare'||path==='/test-ledger/reset')) {
+    if(path!=='/restore/verify'&&!testReset) throw new HttpError(404,'not_found');
+    const service=new TestLedger(env.LEDGER,ledger,backupKey(env),testReset&&env.PRIVATE_FILES?segmented(env,ledger):undefined);
+    if(path==='/restore/verify') {
+      requireType(request,'application/zip');
+      const payload=await bounded(request,verificationZipLimit+1024*1024).catch(error=>{
+        if(error instanceof HttpError&&error.status===413) throw new HttpError(413,'verification_limit');
+        throw error;
+      });
+      return json(await service.verify(payload));
+    }
+    requireType(request,'application/json');
+    const raw=await bounded(request,4096);
+    let input:unknown;
+    try {input=JSON.parse(decoder.decode(raw));} catch {throw new HttpError(400,'invalid_json');}
+    if(path==='/test-ledger/prepare') {
+      const command=prepareResetBody.safeParse(input);
+      if(!command.success) throw new HttpError(422,'invalid_reset_proof');
+      return json(await service.prepare(command.data.proof));
+    }
+    const command=confirmResetBody.safeParse(input);
+    if(!command.success) throw new HttpError(422,'reset_confirmation_required');
+    return json(await service.reset(command.data.permit));
+  }
   if(request.method==='POST'&&path==='/archives') {
     const id=request.headers.get('Idempotency-Key')??crypto.randomUUID();
     if(!/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(id)) throw new HttpError(400,'invalid_archive_id');
@@ -279,14 +312,14 @@ async function incremental(request:Request,env:Env,path:string) {
       const body=await bounded(request,maxSegmentBytes);
       let raw:string;
       try {raw=decoder.decode(body);} catch {throw new HttpError(422,'invalid_segment');}
-      if(part===0) return json(await store.restoreHeader(id,raw));
+      if(part===0) return json(await store.restoreHeader(id,raw,operation(request,path).base));
       return json(await store.restorePart(id,part,raw,operation(request,path).base));
     }
   }
   throw new HttpError(404,'not_found');
 }
 
-export function createWorker(localKeys?:JWTVerifyGetKey) {
+export function createWorker(localKeys?:JWTVerifyGetKey,resetOrigin='https://aurum-staging.cruisecao33.workers.dev') {
   return {
     async fetch(request:Request,env:Env):Promise<Response> {
       const path=new URL(request.url).pathname;
@@ -306,10 +339,18 @@ export function createWorker(localKeys?:JWTVerifyGetKey) {
         const read=request.method==='GET';
         if (!read) requireMutation(request,env);
         if(path==='/api/v2/readiness') await repo.throttle('readiness',6);
+        else if(path==='/api/v2/restore/verify') await repo.throttle('verify-backup',6);
+        else if(path.startsWith('/api/v2/test-ledger/')) await repo.throttle('test-ledger',10);
+        else if(read&&path.startsWith('/api/v2/archives/')) await repo.throttle('backup-read',90);
+        else if(!read&&(path==='/api/v2/archives'||path.startsWith('/api/v2/archives/'))) await repo.throttle('backup-write',30);
+        else if(!read&&path.startsWith('/api/v2/restore/')) await repo.throttle('restore-write',30);
         else await repo.throttle(path==='/api/v1/backup'?'backup':read?'read':'write',path==='/api/v1/backup'?4:read?90:30);
         if(path==='/api/v2/markets/moomoo/quotes') await repo.throttle('quotes',12);
-        if(path.startsWith('/api/v2/')) return await incremental(request,env,path.slice(7));
-        if(env.LEDGER&&(await new IncrementalLedger(env.LEDGER).head()).mode!=='empty') throw new HttpError(409,'use_incremental_api');
+        if(path.startsWith('/api/v2/')) return await incremental(request,env,path.slice(7),env.APP_ORIGIN===resetOrigin);
+        if(env.LEDGER) {
+          const head=await new IncrementalLedger(env.LEDGER).head();
+          if(head.mode!=='empty'||head.revision>0) throw new HttpError(409,'use_incremental_api');
+        }
         if(read && path==='/api/v1/state') {
           const result=await repo.read();
           return json({api:1,...result},200,{ETag:`"${result.revision}"`});

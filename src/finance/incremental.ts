@@ -14,7 +14,7 @@ export const commandSchema=z.strictObject({
 export type LedgerCommand=z.infer<typeof commandSchema>;
 export type FlowKind='income'|'expense'|'investment';
 export type MonthlyTotal={month:string;currency:typeof currencies[number];kind:FlowKind;units:string};
-export type LedgerView={revision:number;sequence:number;chart:JournalAccount[];balances:Array<{account:string;units:string}>;monthly:MonthlyTotal[]};
+export type LedgerView={revision:number;sequence:number;emptyAfterReset?:true;chart:JournalAccount[];balances:Array<{account:string;units:string}>;monthly:MonthlyTotal[]};
 export type LedgerPage={through:number;next:number|null;events:Array<{seq:number;event:JournalEvent}>};
 
 export interface LedgerPort {

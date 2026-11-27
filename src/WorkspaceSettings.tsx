@@ -2,8 +2,10 @@ import {ChevronRight,Cloud,Database,FlaskConical,Lock,LogOut,SlidersHorizontal} 
 import {useState,type ReactNode} from 'react';
 import {currencies,type Currency} from './core.ts';
 import type {Language,Theme} from './store.ts';
+import type {LedgerView} from './finance/incremental.ts';
 import type {Translate} from './WorkspaceForms.tsx';
 import {PrivateBackupPanel} from './PrivateBackupPanel.tsx';
+import {BackupVerificationPanel} from './BackupVerificationPanel.tsx';
 import {PrivateRestorePanel} from './PrivateRestorePanel.tsx';
 import {requestV2,describeLedgerError} from './incremental-client.ts';
 
@@ -17,8 +19,8 @@ export function SettingsAction({icon,title,detail,onClick}:{icon:ReactNode;title
   return <button className="row" onClick={onClick}><span className="row-icon">{icon}</span><span className="row-label">{title}{detail&&<small>{detail}</small>}</span><ChevronRight className="chevron" size={17}/></button>;
 }
 
-export function WorkspaceSettings({prefs,setPrefs,tr,openDemo,connections,signOut,canRestore,showReadiness}:{prefs:Preferences;setPrefs:(patch:Partial<Preferences>)=>void;tr:Translate;
-  openDemo:()=>void;connections:()=>void;signOut:()=>void;canRestore:boolean;showReadiness:boolean}) {
+export function WorkspaceSettings({prefs,setPrefs,tr,openDemo,connections,signOut,restoreBase,showReadiness,onReset}:{prefs:Preferences;setPrefs:(patch:Partial<Preferences>)=>void;tr:Translate;
+  openDemo:()=>void;connections:()=>void;signOut:()=>void;restoreBase?:number;showReadiness:boolean;onReset:(view:LedgerView)=>void}) {
   const [readiness,setReadiness]=useState<Readiness|null>(null);
   const [status,setStatus]=useState('');
   const [working,setWorking]=useState(false);
@@ -73,7 +75,8 @@ export function WorkspaceSettings({prefs,setPrefs,tr,openDemo,connections,signOu
     <SettingsGroup title={tr('Data and session','数据与会话')}>
       <details className="settings-detail"><summary><Database size={17}/>{tr('Backup and recovery','备份与恢复')}</summary>
         <PrivateBackupPanel zh={zh}/>
-        {canRestore?<PrivateRestorePanel tr={tr}/>:<p className="settings-note muted">{tr('Restore a backup into an empty workspace to protect existing records.','请在空工作区恢复备份，以保护现有记录。')}</p>}
+        <BackupVerificationPanel tr={tr} currency={prefs.currency} onReset={onReset} emptyRevision={restoreBase===0?undefined:restoreBase}/>
+        {restoreBase!==undefined?<PrivateRestorePanel tr={tr} base={restoreBase}/>:<p className="settings-note muted">{tr('Restore a backup into an empty workspace to protect existing records.','请在空工作区恢复备份，以保护现有记录。')}</p>}
       </details>
       <SettingsAction icon={<FlaskConical size={17}/>} title={tr('Explore demo','体验演示')} detail={tr('Separate sample workspace','独立合成数据工作区')} onClick={openDemo}/>
       <SettingsAction icon={<LogOut size={17}/>} title={tr('Sign out','退出登录')} onClick={signOut}/>
