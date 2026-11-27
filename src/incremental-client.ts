@@ -1,13 +1,17 @@
 import type {LedgerPage,LedgerPort,LedgerView} from './finance/incremental.ts';
 
 export async function requestV2<T>(path:string,init?:RequestInit,transport:typeof fetch=fetch):Promise<T> {
-    const response=await transport('/api/v2/'+path,{...init,credentials:'same-origin',cache:'no-store',redirect:'manual'});
-    if(!response.ok) {
-      const body:unknown=await response.json().catch(()=>null);
-      const code=body&&typeof body==='object'&&'error' in body&&typeof body.error==='string'?body.error:undefined;
-      throw new LedgerHttpError(response.type==='opaqueredirect'?401:response.status,code);
-    }
-    return response.json() as Promise<T>;
+    const controller=init?.signal?null:new AbortController();
+    const timer=controller?setTimeout(()=>controller.abort(),24_000):undefined;
+    try {
+      const response=await transport('/api/v2/'+path,{...init,signal:init?.signal??controller?.signal,credentials:'same-origin',cache:'no-store',redirect:'manual'});
+      if(!response.ok) {
+        const body:unknown=await response.json().catch(()=>null);
+        const code=body&&typeof body==='object'&&'error' in body&&typeof body.error==='string'?body.error:undefined;
+        throw new LedgerHttpError(response.type==='opaqueredirect'?401:response.status,code,response.headers.get('cf-ray')?.split('-')[0]);
+      }
+      return await response.json() as T;
+    } finally {clearTimeout(timer);}
 }
 export function ledgerHttp(transport:typeof fetch=fetch):LedgerPort {
   const request=<T>(path:string,init?:RequestInit)=>requestV2<T>(path,init,transport);
@@ -32,7 +36,7 @@ export function ledgerHttp(transport:typeof fetch=fetch):LedgerPort {
 }
 export class LedgerHttpError extends Error {
   readonly status:number;
-  constructor(status:number,readonly code?:string) {super('Private ledger request failed');this.status=status;}
+  constructor(status:number,readonly code?:string,readonly trace?:string) {super('Private ledger request failed');this.status=status;}
 }
 
 export async function unifiedWrite(path:string,revision:number,body:unknown) {
@@ -44,4 +48,23 @@ export async function unifiedWrite(path:string,revision:number,body:unknown) {
     if(error instanceof LedgerHttpError&&error.status<500) throw error;
     return requestV2<{revision:number}>(path,init);
   }
+}
+
+export function describeLedgerError(error:unknown,zh:boolean) {
+  const text=(en:string,cn:string)=>zh?cn:en;
+  if(!(error instanceof LedgerHttpError)) return text('The connection was interrupted. Check your network and try again.','连接中断。请检查网络后重试。');
+  if([401,403].includes(error.status)) return text('Your session has expired. Reload and sign in again.','会话已失效，请重新加载并登录。');
+  if(error.code==='invalid_account') return text('This account change is not allowed. Check the name and account type.','无法保存此账户更改。请核对名称和账户类型。');
+  if(error.code==='invalid_posting') return text('The ledger could not verify this entry. Check the date, amount and accounts.','无法核对这笔交易。请检查日期、金额和账户。');
+  if(error.code==='statement_account_mismatch') return text('Choose an active account with the same currency as the statement.','请选择与账单币种相同的未归档账户。');
+  if(error.code==='storage_unavailable'||error.code==='encryption_unavailable') return text('Private document storage is unavailable. Your file has not been posted.','私有文件存储暂不可用，文件未入账。');
+  if(error.code==='backup_unavailable') return text('Encrypted backup is unavailable.','加密备份暂不可用。');
+  if(error.code==='legacy_workspace') return text('This workspace needs its saved records migrated before use.','此工作区需要先迁移已保存的记录。');
+  if(error.code==='restore_in_progress') return text('A backup restore is unfinished. Re-select that backup to continue.','备份恢复尚未完成。请重新选择同一备份继续。');
+  if(error.status===409) return text('The workspace changed. Reload the latest balances and try again.','工作区已更新，请刷新余额后重试。');
+  if(error.status===413) return text('This file or its extracted records exceed the upload limit. Try a smaller statement.','文件或提取记录超过上传上限，请尝试较小的账单。');
+  if(error.status===415||error.status===422) return text('The document could not be verified. Check its format and try again.','无法核对文件。请检查文件格式后重试。');
+  if(error.status===429) return text('Too many requests. Wait one minute and retry.','操作过于频繁，请等一分钟后重试。');
+  return text('The server could not finish this request. Try again with a smaller file or check Workspace status.',
+    '服务器未能处理请求。请尝试较小的文件，或到「工作区状态」检查。')+(error.trace?' · '+error.trace:'');
 }

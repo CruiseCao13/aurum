@@ -58,7 +58,7 @@ test('staging deploy guard pins the private build and targets; migration failure
   try {
     for(const dir of ['scripts','dist','node_modules/.bin']) mkdirSync(join(path,dir),{recursive:true});
     for(const file of [script,template,'package.json']) cpSync(file,join(path,file));
-    writeFileSync(join(path,'dist/index.html'),'<meta name="aurum-build" content="incremental-0.7.0-alpha.1">');
+    writeFileSync(join(path,'dist/index.html'),'<meta name="aurum-build" content="incremental-0.8.0-alpha.1">');
     writeFileSync(join(path,'node_modules/.bin/wrangler'),
       '#!'+process.execPath+'\nconst fs=require("fs");fs.appendFileSync("calls",process.argv.slice(2).join(" ")+"\\n");'+
       'if(process.env.FAIL_MIGRATION&&process.argv[2]==="d1")process.exit(5);',{mode:0o700});
