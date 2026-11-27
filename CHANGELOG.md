@@ -56,3 +56,11 @@
 - Added authenticated files, timestamp-preserving imports, precise statement reconciliation, transaction filters and private reports.
 - Added whole-workspace evidence and original-file restoration to D1/R2 and independent SQLite.
 - Kept broker access and real-file acceptance pending separate authorization.
+
+## V0.6-alpha.1
+
+- 将证据匹配上下文限制到相关来源键与关联分录，利用日投影重建月结单余额。导入同一批内的重复原件可跳过。
+- 新增 Tiger 和 Moomoo 合成 PDF 结单解析、精确 FIFO 和有证据的期末估值。
+- 报表新增日投影、跨月及跨年比较、工资和投资实现收益拆分、原币财富变动与支出分析。
+- 准备隔离 staging 自动部署门槛与缺密钥的验证步骤。未变更现有 Cloudflare 资源。
+- 定时备份可复用同一修订的已完成加密归档，提供独立 SQLite 恢复演练。

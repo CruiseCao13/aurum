@@ -386,7 +386,14 @@ test('D1 Worker authentication, migration, guarded batches, replay, recovery and
       await live.ready;
       const account={id:'account/overseas',label:'Synthetic POSB',role:'asset',currency:'SGD',
         ownership:{registration:[],beneficial:'personal',ppm:1000000,scope:'included',purpose:'cash'}};
-      await ok(await write7(live,'commands',0,{accounts:[account],events:[]}));
+      const history={...account,id:'account/report-history',label:'Synthetic report history'};
+      const priorIncome={id:'synthetic-report-income',currency:'SGD',role:'income'};
+      await ok(await write7(live,'commands',0,{accounts:[account,history,priorIncome],
+        events:[['2026-10-15','500'],['2025-11-12','800']].map(([posted,units])=>({
+          id:'report-history/'+posted,kind:'income',posted,recordedAt:asOf,sourceKeys:[],
+          postings:[{account:history.id,units},{account:priorIncome.id,units:'-'+units}]
+        }))}));
+
       const {chromium,webkit}=await import('@playwright/test');
       const browser=process.env.AURUM_WEBKIT?await webkit.launch({executablePath:process.env.WEBKIT_PATH}):
         await chromium.launch({executablePath:process.env.CHROMIUM_PATH});
@@ -397,6 +404,7 @@ test('D1 Worker authentication, migration, guarded batches, replay, recovery and
           extraHTTPHeaders:headers(),locale:'en-SG',colorScheme:'light',reducedMotion:'reduce'});
         const page=await context.newPage();
         page.setDefaultTimeout(10000);
+        await page.clock.setFixedTime(new Date('2026-11-27T10:00:00.000Z'));
         const start=performance.now();
         await page.goto(host);
         await page.getByRole('button',{name:'Open workspace'}).click();
@@ -421,7 +429,7 @@ test('D1 Worker authentication, migration, guarded batches, replay, recovery and
         await page.getByRole('button',{name:'Confirm statement'}).click();
         await page.getByText('Ledger updated.',{exact:true}).waitFor();
         await page.locator('nav a[href="#overview"]').click();
-        assert.equal(await page.locator('.net-number').textContent(),'SGD 351.54');
+        assert.equal(await page.locator('.net-number').textContent(),'SGD 364.54');
         await page.getByRole('button',{name:'Personal statement'}).click();
         await page.getByLabel('Compare').selectOption('month');
         await page.getByRole('button',{name:'Generate statement'}).click();
@@ -431,6 +439,11 @@ test('D1 Worker authentication, migration, guarded batches, replay, recovery and
         await tiger.getByText('Realized · USD 98.20',{exact:true}).waitFor();
         await tiger.screenshot({path:join(output,'05-tiger-analysis.png')});
         await page.locator('#financial-report').getByText('SGD 376.40',{exact:true}).waitFor();
+        await page.locator('.report-compare').getByText('SGD 5.00',{exact:true}).waitFor();
+        await page.getByLabel('Compare').selectOption('year');
+        await page.getByRole('button',{name:'Generate statement'}).click();
+        await page.locator('.report-compare').getByText('SGD 8.00',{exact:true}).waitFor();
+
         await page.screenshot({path:join(output,'02-personal-statement.png'),fullPage:true});
         await page.locator('nav a[href="#assets"]').click();
         await page.getByRole('button',{name:'All transactions'}).click();
@@ -442,6 +455,7 @@ test('D1 Worker authentication, migration, guarded batches, replay, recovery and
         await page.screenshot({path:join(output,'03-transaction-evidence.png'),fullPage:true});
         const desktop=await browser.newPage({viewport:{width:1280,height:900},extraHTTPHeaders:headers(),locale:'en-SG',
           colorScheme:'light',reducedMotion:'reduce'});
+        await desktop.clock.setFixedTime(new Date('2026-11-27T10:00:00.000Z'));
         await desktop.goto(host);
         await desktop.getByRole('button',{name:'Open workspace'}).click();
         await desktop.getByRole('button',{name:'Personal statement'}).click();

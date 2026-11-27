@@ -14,7 +14,8 @@ STATIC = {
 ASSET = re.compile(r"assets/[A-Za-z0-9_.-]+-[A-Za-z0-9_-]{8,}\.(?:js|mjs|css)")
 
 
-def create(destination):
+def create(destination, *, private=False):
+    required = STATIC - {"sw.js"} if private else STATIC
     files = {}
     for path in ROOT.rglob("*"):
         if path.is_symlink():
@@ -22,12 +23,12 @@ def create(destination):
         if not path.is_file():
             continue
         name = path.relative_to(ROOT).as_posix()
-        if name not in STATIC and not ASSET.fullmatch(name):
+        if name not in required and not ASSET.fullmatch(name):
             raise ValueError(f"Unexpected file in static build: {name}")
         files[name] = path
-    if not STATIC <= files.keys() or not any("pdf.worker" in name for name in files):
-        raise ValueError("Incomplete build. Run npm run build.")
-    for name in STATIC - {"index.html", "sw.js"}:
+    if not required <= files.keys() or not any("pdf.worker" in name for name in files):
+        raise ValueError("Incomplete build. Run npm run build:incremental for --private, or npm run build.")
+    for name in required - {"index.html", "sw.js"}:
         if files[name].read_bytes() != (Path("public") / name).read_bytes():
             raise ValueError(f"Unexpected contents for {name}")
     destination.parent.mkdir(parents=True, exist_ok=True)
@@ -43,6 +44,7 @@ def create(destination):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 2:
-        sys.exit("Usage: python scripts/package-static.py path/to/aurum.zip")
-    create(Path(sys.argv[1]).resolve())
+    args = sys.argv[1:]
+    if len(args) != 1 and (len(args) != 2 or args[1] != "--private"):
+        sys.exit("Usage: python scripts/package-static.py path/to/aurum.zip [--private]")
+    create(Path(args[0]).resolve(), private=len(args) == 2)

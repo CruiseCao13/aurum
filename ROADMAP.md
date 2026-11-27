@@ -29,3 +29,12 @@ V0.2.4 adds text-PDF adapters for the independently tested DBS/POSB, OCBC and SM
 2. Add smaller journal commands, paginated queries, bounded streaming archive and retention rehearsal before approving full historical migrations. Run 1K, 10K and 100K hosted workload targets without changing the deployed branch.
 3. Extend the synthetic import corpus, document identity-field minimization and run iPhone Safari/PWA safety tests before any controlled real statements.
 4. After official and owner validation, wire Moomoo quote-only consent and refresh, then assess separate read-only account sync. Keep the core shared for future iOS clients. See [iOS roadmap](IOS_ROADMAP.md).
+
+## V0.6-alpha.1 上线验收顺序
+
+1. 审查 PR 并由所有者批准隔离部署。用合成数据验证真实 Access 身份、权限及远程额度。
+2. 经批准配置独立文件和备份密钥并演练恢复。确认原件保护后，使用经批准的 Tiger 新加坡原始版式做有限兼容性验收，再验证 Moomoo、银行和工资单。
+3. 上线前优先补齐凭证按文档分表、旧事件投影回填、长期准确性验收和证券分录入账。大型旧账本、费用、市场授权按隔离测量决定。
+4. 日常变更备份的发布依赖完整/增量链的独立恢复测试。正式数据接入按验收问题修复。
+
+操作见 [手机端隔离测试步骤](docs/ROUND8-STAGING.md)。
