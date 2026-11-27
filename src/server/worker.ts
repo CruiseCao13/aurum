@@ -21,7 +21,7 @@ export interface Env extends IdentityConfig {
   SCHEDULED_BACKUPS?:string;
   MOOMOO_CONNECTION?:string;MOOMOO_CLIENT_ID?:string;MARKET_KEY_ID?:string;MARKET_KEYS?:string;
 }
-const csp="default-src 'none'; script-src 'self' 'sha256-nZawsLVTkwdI+TFGMxLW1/jRKSZcR5Q4i6cyMq2ypM8='; worker-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
+const csp="default-src 'none'; script-src 'self'; worker-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
 const decoder=new TextDecoder('utf-8',{fatal:true});
 function security(headers:Headers) {
   headers.set('Content-Security-Policy',csp);
@@ -88,9 +88,11 @@ function fileStore(env:Env,limit=maxFileBytes) {
 export function backupKey(env:Env) {
   if(!env.BACKUP_KEY_ID || env.BACKUP_KEY_ID===env.FILE_KEY_ID) throw new HttpError(503,'backup_unavailable');
   // Reject reuse even if the same key material is assigned another identifier.
-  const old=Object.values(JSON.parse(env.FILE_KEYS??'{}'));
-  if(Object.values(JSON.parse(env.BACKUP_KEYS??'{}')).some(value=>old.includes(value))) throw new HttpError(503,'backup_unavailable');
-  return new Encryption('backup',env.BACKUP_KEY_ID,env.BACKUP_KEYS);
+  try {
+    const old=Object.values(JSON.parse(env.FILE_KEYS??'{}'));
+    if(Object.values(JSON.parse(env.BACKUP_KEYS??'{}')).some(value=>old.includes(value))) throw new Error();
+    return new Encryption('backup',env.BACKUP_KEY_ID,env.BACKUP_KEYS);
+  } catch {throw new HttpError(503,'backup_unavailable');}
 }
 
 function number(value:string|null) {
@@ -150,7 +152,7 @@ async function incremental(request:Request,env:Env,path:string) {
       const op=operation(request,path);
       const migration=path==='/migrate';
       requireType(request,migration?'application/octet-stream':'application/json');
-      const raw=await bounded(request,migration?maxArchiveBytes:path==='/evidence/stage'?4*1024*1024:16384);
+      const raw=await bounded(request,migration?maxArchiveBytes:path==='/evidence/stage'?6*1024*1024:16384);
       const move={id:op.key,revision:op.base,hash:await sha256(raw)};
       if(migration) {
         let envelope:string;
@@ -175,10 +177,11 @@ async function incremental(request:Request,env:Env,path:string) {
       kind:query.get('kind')??undefined,search:query.get('search')??undefined
     }));
   }
-  if(request.method==='GET'&&path==='/snapshots') {
+  if(request.method==='GET'&&(path==='/snapshots'||path==='/wealth-history')) {
     const currency=query.get('currency') as Currency;
     if(!currencies.includes(currency)) throw new HttpError(400,'invalid_currency');
-    return json(await new LedgerReads(env.LEDGER,ledger).snapshots(currency));
+    const reads=new LedgerReads(env.LEDGER,ledger);
+    return json(path==='/wealth-history'?await reads.wealthHistory(currency):await reads.snapshots(currency));
   }
   if(request.method==='GET'&&path==='/reports') {
     const result=await new LedgerReads(env.LEDGER,ledger).report(query.get('from')??'',query.get('to')??'');
@@ -212,7 +215,9 @@ async function incremental(request:Request,env:Env,path:string) {
     return json(await ledger.commit({id:op.key,revision:op.base,hash:await sha256(body)},input));
   }
   if(request.method==='POST'&&path==='/archives') {
-    return json(await segmented(env,ledger).start(crypto.randomUUID()),201);
+    const id=request.headers.get('Idempotency-Key')??crypto.randomUUID();
+    if(!/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(id)) throw new HttpError(400,'invalid_archive_id');
+    return json(await segmented(env,ledger).start(id),201);
   }
   const archiveStatus=/^\/archives\/([^/]+)$/.exec(path);
   if(archiveStatus&&request.method==='GET'&&archiveId.safeParse(archiveStatus[1]).success) {
@@ -227,7 +232,7 @@ async function incremental(request:Request,env:Env,path:string) {
     if(action==='archives'&&request.method==='PUT') return json(await store.writePart(id,part));
     if(action==='archives'&&request.method==='GET') {
       const object=await store.download(id,part);
-      return new Response(object.body as unknown as ReadableStream<Uint8Array>,{headers:privateHeaders({'Content-Type':'application/octet-stream','Content-Disposition':'attachment'})});
+      return new Response(object.body as unknown as ReadableStream<Uint8Array>,{headers:privateHeaders({'Content-Type':'application/octet-stream','Content-Disposition':'attachment; filename="'+part+'.ae1"'})});
     }
     if(action==='restore'&&request.method==='PUT') {
       requireType(request,'application/octet-stream');
@@ -245,17 +250,18 @@ export function createWorker(localKeys?:JWTVerifyGetKey) {
   return {
     async fetch(request:Request,env:Env):Promise<Response> {
       const path=new URL(request.url).pathname;
-      if(path!=='/api' && !path.startsWith('/api/')) {
-        const raw=await env.ASSETS.fetch(request as never);
-        const headers=new Headers([...raw.headers]);
-        const html=headers.get('Content-Type')?.startsWith('text/html');
-        return new Response(raw.body as ReadableStream<Uint8Array>|null,{
-          status:raw.status,statusText:raw.statusText,headers:html?privateHeaders(headers):security(headers)
-        });
-      }
       try {
-        if(!path.startsWith('/api/v1/')&&!path.startsWith('/api/v2/')) throw new HttpError(404,'not_found');
+        if(!env.APP_ORIGIN) throw new HttpError(503,'origin_unavailable');
+        if(new URL(request.url).origin!==env.APP_ORIGIN) throw new HttpError(403,'origin_denied');
         await authenticate(request,env,localKeys);
+        if(path!=='/api'&&!path.startsWith('/api/')) {
+          if(request.method!=='GET'&&request.method!=='HEAD') throw new HttpError(405,'method_not_allowed');
+          const raw=await env.ASSETS.fetch(request as never);
+          return new Response(raw.body as ReadableStream<Uint8Array>|null,{
+            status:raw.status,statusText:raw.statusText,headers:privateHeaders(new Headers([...raw.headers]))
+          });
+        }
+        if(!path.startsWith('/api/v1/')&&!path.startsWith('/api/v2/')) throw new HttpError(404,'not_found');
         const repo=repository(env);
         const read=request.method==='GET';
         if (!read) requireMutation(request,env);

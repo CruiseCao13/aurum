@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {execFileSync} from 'node:child_process';
-import {mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import {execFileSync,spawnSync} from 'node:child_process';
+import {cpSync,mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {request as httpRequest} from 'node:http';
@@ -17,6 +17,8 @@ import {exchange,movement,valueOn} from '../src/finance/operations.ts';
 import {SegmentedArchives} from '../src/server/segments.ts';
 import {IncrementalLedger} from '../src/server/incremental.ts';
 import {Encryption} from '../src/server/crypto.ts';
+import {packMetadata} from '../src/server/evidence-metadata.ts';
+import {unzipSync} from 'fflate';
 
 const host='http://127.0.0.1:3195';
 const issuer='https://synthetic.cloudflareaccess.com';
@@ -79,9 +81,9 @@ test('D1 Worker authentication, migration, guarded batches, replay, recovery and
     running.add(runtime);
     return runtime;
   }
-  function migrate(location) {
+  function migrate(location,config='wrangler.local.toml') {
     const cwd=process.cwd();
-    execFileSync(cli,['d1','migrations','apply','LEDGER','--local','--config','wrangler.local.toml','--persist-to',join(temporary,location)],{
+    execFileSync(cli,['d1','migrations','apply','LEDGER','--local','--config',config,'--persist-to',join(temporary,location)],{
       cwd,env:{...process.env,CI:'true',WRANGLER_SEND_METRICS:'false'},stdio:'pipe'
     });
   }
@@ -102,6 +104,35 @@ test('D1 Worker authentication, migration, guarded batches, replay, recovery and
   try {
     execFileSync('./node_modules/.bin/esbuild',['tests/cloud-worker.ts','--bundle','--format=esm','--platform=browser','--outfile='+sandbox],{stdio:'pipe'});
     migrate('source');
+    migrate('source');
+    const migrationFolder=join(temporary,'upgrade-migrations');
+    const migrationConfig=join(temporary,'upgrade.json');
+    mkdirSync(migrationFolder);
+    writeFileSync(migrationConfig,JSON.stringify({name:'aurum-local-upgrade',compatibility_date:'2026-11-01',
+      d1_databases:[{binding:'LEDGER',database_name:'aurum-local-upgrade',database_id:database,migrations_dir:'upgrade-migrations'}]}));
+    const earlier=['0001_private_ledger.sql','0002_incremental_ledger.sql','0003_market_vault.sql','0004_unified_evidence.sql','0005_report_projection.sql'];
+    for(const name of earlier) cpSync('migrations/'+name,join(migrationFolder,name));
+    migrate('upgrade',migrationConfig);
+    const preUpgrade=boot('upgrade');
+    const oldDb=await preUpgrade.getD1Database('LEDGER');
+    await oldDb.prepare("INSERT INTO ledger_original VALUES (?,'text/csv',100,?,0)").bind('0'.repeat(64),asOf).run();
+    await preUpgrade.dispose();running.delete(preUpgrade);
+    const sixth='0006_larger_originals.sql';
+    cpSync('migrations/'+sixth,join(migrationFolder,sixth));
+    migrate('upgrade',migrationConfig);
+    const broken='0007_failure_test.sql';
+    writeFileSync(join(migrationFolder,broken),"DELETE FROM ledger_original;\nINSERT INTO absent_probe_table VALUES (1);");
+    const failedMigration=spawnSync(cli,['d1','migrations','apply','LEDGER','--local','--config',migrationConfig,'--persist-to',join(temporary,'upgrade')],{
+      env:{...process.env,CI:'true',WRANGLER_SEND_METRICS:'false'},encoding:'utf8'
+    });
+    assert.notEqual(failedMigration.status,0);
+    const upgraded=boot('upgrade');
+    const upgradeDb=await upgraded.getD1Database('LEDGER');
+    assert.equal(await upgradeDb.prepare('SELECT count(*) AS n FROM ledger_original').first('n'),1);
+    assert.deepEqual((await upgradeDb.prepare('SELECT name FROM d1_migrations ORDER BY id').all()).results.map(row=>row.name),[...earlier,sixth]);
+    await upgraded.dispose();running.delete(upgraded);
+    rmSync(join(migrationFolder,broken));
+    migrate('upgrade',migrationConfig);
     let source=boot('source');
     const db=await source.getD1Database('LEDGER');
     assert.equal((await request(source,'state')).status,401);
@@ -130,7 +161,13 @@ test('D1 Worker authentication, migration, guarded batches, replay, recovery and
       probe.flushHeaders();
     });
     assert.equal(tooLarge,413);
-    assert.match((await source.dispatchFetch(host)).headers.get('Content-Security-Policy'),/worker-src 'self'/);
+    for(const path of ['/','/manifest.webmanifest','/icons.png','/api/v2/evidence/originals/'+fileId,'/api/v2/archives']) {
+      assert.equal((await source.dispatchFetch(host+path)).status,401);
+    }
+    assert.equal((await source.dispatchFetch('https://alias.synthetic.test/',{headers:headers()})).status,403);
+    const shell=await source.dispatchFetch(host,{headers:headers()});
+    assert.match(shell.headers.get('Content-Security-Policy'),/worker-src 'self'/);
+    assert.equal(shell.headers.get('Cache-Control'),'private, no-store');
 
     const legacy=accountState();
     delete legacy.journal;
@@ -319,8 +356,8 @@ test('D1 Worker authentication, migration, guarded batches, replay, recovery and
     const timed=Buffer.from(timedHeader+'\n'+[
       'POSB','overseas','ROUND7-TIMED','2026-11-19','2026-11-20','','SGD','-15.05','unknown','Synthetic timed expense','','',
       '2026-11-19T07:05:31+08:00','Asia/Singapore','2026-11-20T12:16:58+08:00','Asia/Singapore','2026-11-21','',''
-    ].join(',')+'\n'+' '.repeat(280_000));
-    assert.ok(timed.length>256*1024);
+    ].join(',')+'\n'+' '.repeat(3_600_000));
+    assert.ok(timed.length>2*1024*1024);
     const typed=await stageBatch(emptyEvidence(),[new File([timed],'timed.csv')],'timed',asOf,()=>{});
     assert.equal(typed.documents.length,1);
     assert.equal((await ok(await write7(unified,'evidence/stage',3,{batch:'timed',mime:'text/csv',bytes:timed.toString('base64'),document:typed.documents[0]}))).revision,4);
@@ -378,6 +415,37 @@ test('D1 Worker authentication, migration, guarded batches, replay, recovery and
     const restore7=execFileSync(process.execPath,['scripts/restore-segments.ts',fileArchiveRoot,archive7.id,keyPath,offline7],{encoding:'utf8'});
     assert.equal(JSON.parse(restore7).events,(await ok(await get7(unified,'overview?month=2026-11'))).sequence);
     assert.deepEqual(readFileSync(join(offline7+'.originals',fileId)),fixture);
+    const syntheticProof=Array.from({length:48},(_,i)=>({
+      id:createHash('sha256').update('synthetic-metadata-'+i).digest('hex'),
+      name:'Synthetic compressed evidence segment '+i,
+      importedAt:asOf,format:'csv',status:'parsed',parser:'aurum-bank-v1',
+      rows:Array.from({length:190},(_,n)=>({institution:'POSB',account:'size-fixture',
+        reference:'source-'+i+'-'+n,activity:{date},posted:date,currency:'SGD',amount:'-105',type:'expense',description:'合成记账凭证'}))
+    }));
+    const metadataFixture={...emptyEvidence(),documents:syntheticProof,batches:syntheticProof.map((item,i)=>({
+      id:'batch-'+i,at:asOf,status:'pending',documents:[item.id],events:[]
+    }))};
+    assert.ok(Buffer.byteLength(JSON.stringify(metadataFixture))>1_500_000);
+    const packed=await packMetadata(metadataFixture);
+    assert.match(packed,/^gzip:/);
+    const isolatedLedger=new IncrementalLedger(await noKeys.getD1Database('LEDGER'));
+    await (await noKeys.getD1Database('LEDGER')).prepare('UPDATE ledger_evidence SET payload=?').bind(packed).run();
+    const metadataArchiveId=randomUUID();
+    const metadataStart=await scheduler.start(metadataArchiveId);
+    migrate('compressed-metadata-restore');
+    const recoveredMetadata=new IncrementalLedger(await boot('compressed-metadata-restore').getD1Database('LEDGER'));
+    const metadataRestore=new SegmentedArchives(recoveredMetadata,isolatedBucket,
+      new Encryption('backup','b1',JSON.stringify({b1:backupKey})));
+    const metadataHeader=await (await scheduler.download(metadataArchiveId,0)).text();
+    let metadataRevision=(await metadataRestore.restoreHeader(metadataArchiveId,metadataHeader)).revision;
+    for(let part=1;part<metadataStart.parts;part++) {
+      await scheduler.writePart(metadataArchiveId,part);
+      const raw=await (await scheduler.download(metadataArchiveId,part)).text();
+      metadataRevision=(await metadataRestore.restorePart(metadataArchiveId,part,raw,metadataRevision)).revision;
+    }
+    assert.deepEqual((await isolatedLedger.backupStart()).evidence,metadataFixture);
+    assert.deepEqual((await recoveredMetadata.backupStart()).evidence,metadataFixture);
+    console.log('Sequential/repeated D1 migrations, failed migration rollback and compressed evidence recovery passed.');
     console.log('Unified V1 migration, historical FX transit, authenticated PDF original, repeat import, timed large CSV, cross-account FX, report and segmented original recovery passed.');
 
     if(process.env.AURUM_UNIFIED_BROWSER) {
@@ -428,6 +496,18 @@ test('D1 Worker authentication, migration, guarded batches, replay, recovery and
         await page.locator('summary').filter({hasText:'tiger-sample.pdf'}).click();
         await page.getByRole('button',{name:'Confirm statement'}).click();
         await page.getByText('Ledger updated.',{exact:true}).waitFor();
+        await page.locator('input[type=file]').setInputFiles([
+          'tests/fixtures/round4/receipt.png','tests/fixtures/round4/receipt-ocr.json'
+        ]);
+        await page.getByText(/Saved 2 files/).waitFor();
+        await page.locator('summary').filter({hasText:'receipt.png'}).click();
+        await page.getByRole('button',{name:'Keep as evidence'}).click();
+        await page.getByText('Ledger updated.',{exact:true}).waitFor();
+        await page.locator('summary').filter({hasText:'receipt-ocr.json'}).click();
+        await page.getByRole('button',{name:'Confirm statement'}).click();
+        await page.getByText('Ledger updated.',{exact:true}).waitFor();
+        const imageId=createHash('sha256').update(readFileSync('tests/fixtures/round4/receipt.png')).digest('hex');
+        assert.ok((await ok(await get7(live,'evidence'))).evidence.links.some(link=>link.document===imageId&&link.locator==='I1'));
         await page.locator('nav a[href="#overview"]').click();
         assert.equal(await page.locator('.net-number').textContent(),'SGD 364.54');
         await page.getByRole('button',{name:'Personal statement'}).click();
@@ -453,6 +533,41 @@ test('D1 Worker authentication, migration, guarded batches, replay, recovery and
         await page.getByRole('link',{name:/posb-monthly.pdf/}).waitFor();
         assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth-document.documentElement.clientWidth),0);
         await page.screenshot({path:join(output,'03-transaction-evidence.png'),fullPage:true});
+        await page.locator('nav a[href="#settings"]').click();
+        await page.getByText('Backup and recovery',{exact:true}).click();
+        const attempts=new Set();
+        await page.route('**/api/v2/archives',async route=>{
+          const id=route.request().headers()['idempotency-key'];
+          if(id) attempts.add(id);
+          await route.continue();
+        });
+        let drop=true;
+        await page.route('**/api/v2/archives/*/0',async route=>{
+          if(drop) {drop=false;await route.abort('failed');}
+          else await route.continue();
+        });
+        await page.getByRole('button',{name:'Prepare encrypted backup'}).click();
+        await page.getByRole('button',{name:'Resume encrypted backup'}).click();
+        const backupLink=page.getByRole('link',{name:'Download encrypted ZIP'});
+        await backupLink.waitFor();
+        assert.equal(attempts.size,1);
+        await page.screenshot({path:join(output,'06-phone-backup.png')});
+        const [download]=await Promise.all([page.waitForEvent('download'),backupLink.click()]);
+        const saved=await download.path();
+        const bundle=unzipSync(readFileSync(saved));
+        const entries=Object.entries(bundle);
+        assert.ok(entries.length>3&&entries.every(([name,bytes])=>name.endsWith('.ae1')&&!!JSON.parse(Buffer.from(bytes).toString()).ciphertext));
+        const phoneFolder=join(temporary,'phone-backup');
+        const phoneId=entries[0][0].split('/')[0];
+        mkdirSync(join(phoneFolder,phoneId),{recursive:true});
+        for(const [name,bytes] of entries) writeFileSync(join(phoneFolder,name),bytes);
+        const phoneRestore=execFileSync(process.execPath,['scripts/restore-segments.ts',phoneFolder,phoneId,keyPath,
+          join(temporary,'phone-backup.sqlite')],{encoding:'utf8'});
+        assert.equal(JSON.parse(phoneRestore).verified,true);
+        await page.locator('nav a[href="#overview"]').click();
+        await page.locator('.private-wealth-chart svg').waitFor();
+        await page.screenshot({path:join(output,'07-private-wealth.png')});
+        console.log(JSON.stringify({nativeTextDetector:await page.evaluate(()=>typeof globalThis.TextDetector),phoneArchiveParts:entries.length}));
         const desktop=await browser.newPage({viewport:{width:1280,height:900},extraHTTPHeaders:headers(),locale:'en-SG',
           colorScheme:'light',reducedMotion:'reduce'});
         await desktop.clock.setFixedTime(new Date('2026-11-27T10:00:00.000Z'));

@@ -1,3 +1,4 @@
+import {packMetadata,unpackMetadata} from './evidence-metadata.ts';
 import type {LedgerSession,LedgerStatement,LedgerStorage} from './ledger-storage.ts';
 import {singaporeDate} from '../core.ts';
 import {append,type Book,type JournalAccount,type JournalEvent} from '../finance/journal.ts';
@@ -133,7 +134,7 @@ export class IncrementalLedger {
     ]);
     const head=header.results[0] as unknown as Head;
     if(head.mode==='restoring'||Number(legacy.results[0].revision)>0) throw new HttpError(409,'workspace_unavailable');
-    const proof=parseRows<Evidence>(evidence.results as Row[])[0];
+    const proof=await unpackMetadata(String(evidence.results[0].payload)) as Evidence;
     return {through:head.sequence,revision:head.revision,accounts:parseRows<JournalAccount>(chart.results as Row[]).sort((a,b)=>Number(Boolean(a.componentOf))-Number(Boolean(b.componentOf))),
       evidence:proof.documents.length?proof:undefined,legacy:parseRows<unknown>(metadata.results as Row[])[0],
       originals:files.results.length?files.results as unknown as FileRecord[]:undefined};
@@ -151,7 +152,7 @@ export class IncrementalLedger {
         .bind(json(ids)).all<Row>();
       try {validateEvidence(evidence,{version:2,accounts:[],events:parseRows<JournalEvent>(rows.results)});}
       catch {throw new HttpError(422,'invalid_archive_evidence');}
-      writes.push(this.db.prepare('UPDATE ledger_evidence SET payload=?').bind(json(evidence)));
+      writes.push(this.db.prepare('UPDATE ledger_evidence SET payload=?').bind(await packMetadata(evidence)));
     }
     if(legacy) writes.push(this.db.prepare('INSERT INTO ledger_legacy_metadata VALUES(1,?)').bind(json(legacy)));
     return writes;

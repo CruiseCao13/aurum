@@ -1,3 +1,4 @@
+import {packMetadata,unpackMetadata} from './evidence-metadata.ts';
 import {z} from 'zod';
 import type {R2Bucket} from '@cloudflare/workers-types';
 import {chartAccount} from '../finance/journal.ts';
@@ -25,9 +26,7 @@ const utf8=new TextDecoder('utf-8',{fatal:true});
 type Writer={save(record:FileRecord,bytes:Uint8Array<ArrayBuffer>):Promise<void>};
 type Originals=Writer&{read(record:FileRecord):Promise<Uint8Array<ArrayBuffer>>};
 function metadata(snapshot:z.infer<typeof header>) {
-  const raw=JSON.stringify({evidence:snapshot.evidence,legacy:snapshot.legacy,originals:snapshot.originals});
-  if(ascii.encode(raw).length>1_500_000) throw new HttpError(413,'archive_metadata_limit');
-  return raw;
+  return {evidence:snapshot.evidence,legacy:snapshot.legacy,originals:snapshot.originals};
 }
 const keyFor=(id:string,part:number)=>'segmented/'+id+'/'+part+'.ae1';
 export const maxSegmentBytes=8*1024*1024;
@@ -69,7 +68,7 @@ export class SegmentedArchives {
     if(!await this.bucket.head(keyFor(id,0))) {
       const state=await this.database.backupStart();
       const snapshot=header.parse({format:'aurum-segmented-1',createdAt:new Date().toISOString(),...state});
-      metadata(snapshot);
+      await packMetadata(metadata(snapshot));
       await this.save(id,0,snapshot);
     }
     return this.status(id);
@@ -149,7 +148,7 @@ export class SegmentedRestorer {
     const ids=new Set(snapshot.evidence?.documents.map(doc=>doc.id));
     if(snapshot.originals?.some(file=>!ids.has(file.id))||
        new Set(snapshot.originals?.map(file=>file.id)).size!==(snapshot.originals?.length??0)) throw new HttpError(422,'invalid_archive_evidence');
-    const head=await this.database.startRestore(id,await sha256(ascii.encode(raw)),snapshot.through,counts(snapshot).chart,metadata(snapshot));
+    const head=await this.database.startRestore(id,await sha256(ascii.encode(raw)),snapshot.through,counts(snapshot).chart,await packMetadata(metadata(snapshot)));
     return {revision:head.revision,part:head.restore_part,parts:counts(snapshot).last+1};
   }
   async restorePart(id:string,part:number,raw:string,revision:number) {
@@ -166,7 +165,7 @@ export class SegmentedRestorer {
     if(state.mode!=='restoring'||state.restore_id!==id||state.restore_part+1!==part||
        state.restore_hash!==item.previous||item.after!==state.sequence||item.part!==part) throw new HttpError(409,'restore_sequence');
     const through=state.restore_through!, chart=state.restore_chart_parts!;
-    const {originals,evidence,legacy}=JSON.parse(state.restore_metadata) as Pick<z.infer<typeof header>,'originals'|'evidence'|'legacy'>;
+    const {originals,evidence,legacy}=await unpackMetadata(state.restore_metadata) as Pick<z.infer<typeof header>,'originals'|'evidence'|'legacy'>;
     const endEvents=chart+Math.ceil(through/pageLimit);
     const last=endEvents+(originals?.length??0)+1;
     if(part>last||(part>endEvents)!==(item.command===null)||

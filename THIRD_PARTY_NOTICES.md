@@ -31,3 +31,5 @@ The static build includes Mozilla PDF.js `pdfjs-dist` 5.4.624 (Apache-2.0), incl
 ## Round 6 license review
 
 `npm sbom --sbom-format spdx --omit=dev` enumerated 11 installed runtime components on Linux beyond the private Aurum project itself. No dependency or lockfile package version was added. The component declarations were MIT, ISC for Lucide, and Apache-2.0 for PDF.js. Browser builds retain the existing PDF.js license file. Re-run the inventory on the actual distribution target and review bundled notices and optional binary components before commercial distribution. Verify market-feed rights independently. No public license or ownership change is created by this review. [Portability and software assets](docs/PLATFORM_PORTABILITY.md)
+
+V0.7 adds fflate 0.8.3 (MIT) for assembling an uncompressed ZIP of already encrypted backup segments in the browser. The shipped copy retains the [MIT notice](public/licenses/fflate.txt). The backup module has no network service or codec worker.

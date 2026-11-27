@@ -142,9 +142,32 @@ export function confirmBatch(book:Book,evidence:Evidence,id:string,at:string, ch
       events.push(...batch.events);
     }
   }
-  for (const item of candidates) {
-    if (!pendingDocs.has(item.document) || sources.has(bankSource(item.row))) continue;
+  const newRows=candidates.filter(item=>pendingDocs.has(item.document)&&!sources.has(bankSource(item.row)));
+  for (const item of newRows.filter(item=>item.row.type!=='refund')) {
     add(item,bankEvent(header(item),accountFor(book,item.row)!,item.row));
+  }
+  const bookedRefunds=new Map<string,bigint>();
+  const chart=new Map([...book.accounts,...accounts].map(row=>[row.id,row]));
+  for(const event of activeEvents(book)) {
+    if(event.kind!=='refund'||!event.flow) continue;
+    const offset=event.postings.find(line=>chart.get(line.account)?.role==='expense');
+    if(offset) bookedRefunds.set(event.flow,(bookedRefunds.get(event.flow)??0n)-BigInt(offset.units));
+  }
+  for (const item of newRows.filter(item=>item.row.type==='refund')) {
+    const row=item.row,account=accountFor(book,row)!,amount=BigInt(row.amount);
+    const reference=/^CARD REFUND REF ([A-Za-z0-9_.:-]{1,80})$/i.exec(row.description)?.[1];
+    const key=reference?bankSource({...row,reference}):null;
+    const original=key&&!conflicts.has(key)?sources.get(key):undefined;
+    const offset=original?.kind==='expense'&&approved.has(original.id)&&original.posted&&original.posted<=row.posted&&
+      original.postings.length===2?original.postings.find(line=>chart.get(line.account)?.role==='expense'):undefined;
+    const expense=offset?chart.get(offset.account):undefined;
+    const debit=original?.postings.find(line=>line.account===account.id);
+    const flow=original?'refund/'+original.id:'';
+    const already=bookedRefunds.get(flow)??0n;
+    if(expense&&expense.currency===row.currency&&debit&&already+amount<=-BigInt(debit.units)) {
+      add(item,{accounts:[],events:[{...pair(header(item),'refund',account,expense,amount),flow}]});
+      bookedRefunds.set(flow,already+amount);
+    } else add(item,bankEvent(header(item),account,row));
   }
   for (const item of located) {
     const event = sources.get(bankSource(item.row));

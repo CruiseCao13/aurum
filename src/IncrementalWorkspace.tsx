@@ -1,3 +1,5 @@
+import {PrivateWealthChart} from './PrivateWealthChart.tsx';
+import {PrivateBackupPanel} from './PrivateBackupPanel.tsx';
 import {useEffect,useMemo,useRef,useState,type FormEvent} from 'react';
 import {ArrowRight,ChartNoAxesCombined,CirclePlus,Layers3,Settings2,Wallet} from 'lucide-react';
 import {ReportPanel,TransactionPanel} from './FinancialReadPanels.tsx';
@@ -188,7 +190,9 @@ export function IncrementalWorkspace() {
         {!proposal&&needsSync&&<button className="secondary" disabled={pending} onClick={reload}>{t('cloudRefresh')}</button>}
         {tab==='overview'&&<>
           <section className="hero"><div className="hero-amount"><p className="eyebrow">{t('net')}</p>
-            <p className="net-number">{!wallets.length?'—':total===null?t('uncertainty'):format(total,currency)}</p></div></section>
+            <p className="net-number">{!wallets.length?'—':total===null?t('uncertainty'):format(total,currency)}</p></div>
+            {!masked&&wallets.length>0&&<PrivateWealthChart currency={currency} revision={view.revision} zh={zh} format={format}/>}
+          </section>
           <section className="panel incremental-section"><h2 className="section-title">{month.format(new Date(date))+(zh?'':' ')+t('monthly')}</h2>
             {view.monthly.length?view.monthly.map(row=><div className="row" key={row.currency+row.kind}>
               <span className="row-label">{row.kind==='investment'?tr('Investment cash flow','投资现金流'):t(row.kind)}</span>
@@ -257,6 +261,10 @@ export function IncrementalWorkspace() {
             <option value="system">{t('system')}</option><option value="zh">简体中文</option><option value="en">English</option></select></label>
           <label className="setting-row">{tr('Valuation currency','估值币种')}<select value={currency} onChange={event=>setCurrency(event.target.value as Currency)}>
             {currencies.map(item=><option key={item}>{item}</option>)}</select></label>
+          <details className="unified-evidence-row">
+            <summary>{tr('Backup and recovery','备份与恢复')}</summary>
+            <PrivateBackupPanel zh={zh}/>
+          </details>
           <div className="form"><button className="secondary" disabled={pending} onClick={reload}>{t('cloudRefresh')}</button>
             <button className="secondary" onClick={()=>{setView(null);setStatement(null);setProposal(null);location.replace('/cdn-cgi/access/logout');}}>{t('signOut')}</button></div>
         </section>}

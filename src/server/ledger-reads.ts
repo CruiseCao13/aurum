@@ -1,5 +1,5 @@
 import {z} from 'zod';
-import {currencies,valuation,type Currency,type Fx} from '../core.ts';
+import {currencies,singaporeDate,valuation,type Currency,type Fx} from '../core.ts';
 import {eventSchema,type JournalAccount,type JournalEvent} from '../finance/journal.ts';
 import {day,eventId} from '../finance/incremental.ts';
 import {flowValues,summarizedReport,type ReportFlow} from '../finance/report.ts';
@@ -64,6 +64,42 @@ export class LedgerReads {
       return {id:item.id,date:item.date,currency,net:missing.length?null:String(calculated.total),missing};
     });
   }
+  async wealthHistory(currency:Currency,today=singaporeDate()) {
+    const before=await this.ledger.assertReadable();
+    const session=this.storage.withSession('first-primary');
+    const chart=(await session.prepare('SELECT payload FROM ledger_chart ORDER BY id').all<{payload:string}>()).results
+      .map(row=>JSON.parse(row.payload) as JournalAccount)
+      .filter(row=>!row.componentOf&&row.ownership?.scope!=='excluded'&&['asset','liability','transit','suspense'].includes(row.role));
+    const now=new Date(today+'T00:00:00Z');
+    const dates=Array.from({length:6},(_,index)=>index===5?today:
+      new Date(Date.UTC(now.getUTCFullYear(),now.getUTCMonth()-4+index,0)).toISOString().slice(0,10));
+    const totals=dates.map(()=>new Map<string,bigint>());
+    const observed=new Set<number>();
+    let account='',day='';
+    if(chart.length) for(;;) {
+      const page=(await session.prepare(`SELECT account,day,units FROM ledger_day WHERE (account,day)>(?,?)
+        AND account IN (SELECT value FROM json_each(?)) AND day<=? ORDER BY account,day LIMIT 512`)
+        .bind(account,day,JSON.stringify(chart.map(row=>row.id)),today).all<{account:string;day:string;units:string}>()).results;
+      for(const row of page) {
+        for(const [index,end] of dates.entries()) if(row.day<=end) {
+          const sum=totals[index];
+          sum.set(row.account,(sum.get(row.account)??0n)+BigInt(row.units));
+        }
+        const interval=dates.findIndex(end=>row.day<=end);
+        if(interval>=0&&row.day.slice(0,7)===dates[interval].slice(0,7)&&row.units!=='0') observed.add(interval);
+      }
+      if(page.length<512) break;
+      ({account,day}=page.at(-1)!);
+    }
+    if((await this.ledger.assertReadable()).revision!==before.revision) throw new HttpError(409,'revision_conflict');
+    return dates.map((date,index)=>{
+      const snapshot=summarizedReport(chart,totals[index],[],date,date);
+      const row=snapshot.currencies.find(item=>item.currency===currency);
+      const missing=snapshot.unclassified||snapshot.currencies.some(item=>item.currency!==currency&&(item.assets!=='0'||item.liabilities!=='0'));
+      return {date,net:observed.has(index)&&!missing?row?.net??'0':null};
+    });
+  }
+
   async report(from:string,to:string) {
     if(!day.safeParse(from).success||!day.safeParse(to).success||from>to) throw new HttpError(400,'invalid_range');
     const session=this.storage.withSession('first-primary');

@@ -6,17 +6,21 @@ import type {Exception} from './finance/reconciliation.ts';
 import {LedgerHttpError,requestV2,unifiedWrite} from './incremental-client.ts';
 
 type ReviewView={evidence:Evidence;originals:string[];exceptions:Exception[];reports:Array<{id:string;canAnchor:boolean;result:{difference:string;status:string}|null}>};
-function encode(bytes:Uint8Array) {
+const encode=async (file:File)=>{
+  const bytes=new Uint8Array(await file.arrayBuffer());
+  const native=(bytes as Uint8Array&{toBase64?():string}).toBase64;
+  if(native) return native.call(bytes);
   let binary='';
   for(let index=0;index<bytes.length;index+=8192) binary+=String.fromCharCode(...bytes.subarray(index,index+8192));
   return btoa(binary);
-}
+};
 const mimes:Record<string,string>={pdf:'application/pdf',csv:'text/csv',json:'application/json',png:'image/png',jpg:'image/jpeg',jpeg:'image/jpeg'};
 
 export function UnifiedImportPanel({revision,refresh,zh,masked,chart}:{revision:number;refresh:()=>Promise<void>;zh:boolean;masked:boolean;chart:JournalAccount[]}) {
   const [context,setContext]=useState<ReviewView|null>(null);
   const [message,setMessage]=useState('');
   const [busy,setBusy]=useState(false);
+  const [visible,setVisible]=useState(20);
   const active=useRef(false);
   const tr=(en:string,han:string)=>zh?han:en;
   useEffect(()=>{
@@ -55,7 +59,7 @@ export function UnifiedImportPanel({revision,refresh,zh,masked,chart}:{revision:
         if(!parsed.documents.length) {skipped++;continue;}
         try {
           const result=await unifiedWrite('evidence/stage',nextRevision,{batch,mime,document:parsed.documents[0],
-            bytes:encode(new Uint8Array(await file.arrayBuffer()))});
+            bytes:await encode(file)});
           nextRevision=result.revision;saved++;
         } catch(error) {
           if(error instanceof LedgerHttpError&&error.code==='duplicate_original') {skipped++;continue;}
@@ -66,6 +70,10 @@ export function UnifiedImportPanel({revision,refresh,zh,masked,chart}:{revision:
             return;
           }
           await synchronize();
+          if(error instanceof LedgerHttpError&&error.code==='evidence_metadata_limit') {
+            setMessage(tr('The evidence workspace is full. Keep an encrypted backup before adding more files.','凭证空间已满。请保留加密备份，暂缓导入。'));
+            return;
+          }
           setMessage(tr('Stopped after '+saved+' files. Re-select the remaining files.',
             '已保存 '+saved+' 份文件。请重新选择剩余文件。'));
           return;
@@ -87,12 +95,13 @@ export function UnifiedImportPanel({revision,refresh,zh,masked,chart}:{revision:
     <div className="form">
       <label>{tr('Upload statements','上传账单')}<input type="file" multiple accept=".pdf,.csv,.json,.png,.jpg,.jpeg"
         disabled={busy||!context} onChange={upload}/></label>
-      <p className="muted">{tr('PDF, CSV and supported image evidence. Review extracted data before posting.','支持 PDF、CSV 和图片凭证。提取后需预览确认。')}</p>
+      <p className="muted">{tr('PDF, CSV and images up to 4 MiB. Images are kept as originals. Review extracted data before posting.','支持 4 MiB 以内的 PDF、CSV 和图片。图片作为原件保留，提取结果入账前需确认。')}</p>
       {message&&<p className="message" role="status">{message}</p>}
       <button className="secondary compact" disabled={busy} onClick={()=>void perform(synchronize)}>{tr('Refresh evidence','刷新凭证')}</button>
     </div>
-    {context?.evidence.batches.slice().reverse().map(batch=>{
+    {context?.evidence.batches.slice(-visible).reverse().map(batch=>{
       const documents=context.evidence.documents.filter(doc=>batch.documents.includes(doc.id));
+      const images=documents.length>0&&documents.every(doc=>doc.format==='image');
       return <details className="unified-evidence-row" key={batch.id}>
         <summary>{documents.map(doc=>doc.name).join(', ')} <small>{batch.status==='pending'?tr('Pending review','待确认'):batch.status==='reversed'?tr('Reversed','已冲销'):tr('Confirmed','已确认')}</small></summary>
         <div className="form">
@@ -102,7 +111,13 @@ export function UnifiedImportPanel({revision,refresh,zh,masked,chart}:{revision:
             return <div key={doc.id}>
               {context.originals.includes(doc.id)?<a className="secondary compact" href={'/api/v2/evidence/originals/'+doc.id} download={doc.name}>{tr('Download original','下载原件')}</a>:
                 <p className="muted">{tr('Original unavailable','原件缺失')}</p>}
-              <p>{doc.status==='parsed'?doc.brokerage?tr(doc.brokerage.broker+' · '+doc.brokerage.fills.length+' executions',doc.brokerage.broker+' · '+doc.brokerage.fills.length+' 笔成交'):tr((doc.rows?.length??0)+' extracted transaction rows','提取 '+(doc.rows?.length??0)+' 笔交易'):tr('Needs manual review','需人工核对')}</p>
+              <p>{doc.status==='parsed'?
+                doc.brokerage?tr(doc.brokerage.broker+' · '+doc.brokerage.fills.length+' executions',doc.brokerage.broker+' · '+doc.brokerage.fills.length+' 笔成交'):
+                doc.payroll?tr('Payroll evidence','工资凭证'):
+                doc.wealth?tr(doc.wealth.positions.length+' reported positions',doc.wealth.positions.length+' 项报告余额'):
+                doc.imageExtract?tr('Text observation for an existing transaction','已有交易的文字观察'):
+                tr((doc.rows?.length??0)+' extracted transaction rows','提取 '+(doc.rows?.length??0)+' 笔交易'):
+                doc.format==='image'?tr('Image original. No transaction will be created.','图片原件，不会生成流水。'):tr('Needs manual review','需人工核对')}</p>
               {error&&<p className="message error">{tr('Statement has an unreconciled difference.','账单存在未对平差额。')}</p>}
               {report?.canAnchor&&<button className="secondary compact" disabled={busy} onClick={()=>action({action:'anchor',id:doc.id})}>
                 {tr('Use verified opening balance','采用已核对期初余额')}</button>}
@@ -110,11 +125,14 @@ export function UnifiedImportPanel({revision,refresh,zh,masked,chart}:{revision:
               {(doc.rows?.length??0)>10&&<p className="muted">{tr('First 10 rows shown.','此处预览前 10 笔。')}</p>}
             </div>;
           })}
-          {batch.status==='pending'&&documents.some(doc=>doc.status==='parsed')&&<button className="primary" disabled={busy}
-            onClick={()=>action({action:'confirm',id:batch.id})}>{tr('Confirm statement','确认入账')}</button>}
+          {batch.status==='pending'&&(images||documents.some(doc=>doc.status==='parsed'))&&<button className="primary" disabled={busy}
+            onClick={()=>action({action:'confirm',id:batch.id})}>{images?tr('Keep as evidence','保留图片凭证'):tr('Confirm statement','确认入账')}</button>}
         </div>
       </details>;
     })}
+    {context&&context.evidence.batches.length>visible&&<div className="form">
+      <button className="secondary compact" onClick={()=>setVisible(value=>value+20)}>{tr('Show earlier statements','查看更早账单')}</button>
+    </div>}
     {context?.exceptions.length? <div className="form">
       <h3>{tr('Needs your review','待确认异常')}</h3>
       {context.exceptions.map(item=><div key={item.id}>
