@@ -3,6 +3,7 @@ import {accounts, entries} from './fixtures.ts';
 import {currencies, expenseCategories, incomeCategories, isDate, kinds} from './core.ts';
 import type {Account, Entry} from './core.ts';
 import {bookSchema,restoreBook} from './finance/journal.ts';
+import {evidenceSchema,validateEvidence} from './finance/evidence.ts';
 import {migrateLegacy} from './finance/migration.ts';
 import type {SavedSnapshot} from './ledger.ts';
 
@@ -33,6 +34,7 @@ const snapshot = z.strictObject({
 const stateSchema = z.strictObject({
   schema:z.literal(1),
   journal:bookSchema.optional(),
+  evidence:evidenceSchema.optional(),
   prefs:z.strictObject({
     theme:z.enum(['system','light','dark','aurum']),language:z.enum(['system','en','zh']),currency,privacy:z.boolean()
   }),
@@ -97,7 +99,9 @@ export function parseBackup(raw: string): State {
           actual.reverses !== event.reverses || JSON.stringify(actual.postings) !== JSON.stringify(event.postings);
       })) throw new Error();
       data.journal = restored;
+      if (data.evidence) data.evidence = validateEvidence(data.evidence,restored);
     }
+    if (data.evidence && !data.journal) throw new Error();
     return data;
   } catch {
     throw new Error('unreadable');
