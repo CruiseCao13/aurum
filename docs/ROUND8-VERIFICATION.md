@@ -4,14 +4,14 @@
 
 ## 已验证
 
-- 单元、账本不变量及解析测试 44 项，全部通过。Tiger 和 Moomoo 用两份有定位可抽取文字的合成 PDF，分别独立核对 FIFO、费用、持仓成本、已实现及未实现损益。银行测试还核对跨月交易、入账时间、明确时区和外部转账证据。已有 DBS/POSB、OCBC、SMRT、CSV、交易和对账回归保留。
+- 单元、账本不变量及解析测试 44 项，全部通过。Tiger 和 Moomoo 用两份有定位可抽取文字的合成 PDF，分别独立核对 FIFO、费用、持仓成本、已实现及未实现损益。银行测试还核对跨月交易、入账时间、明确时区和内部转账证据。已有 DBS/POSB、OCBC、SMRT、CSV、交易和对账回归保留。
 - Playwright 浏览器回归 45 项，全部通过。包含 Chromium 桌面与 390px 移动布局、Linux WebKit 390px 移动布局。覆盖主流程、语言、主题、离线演示壳、缩放、图表和 PWA 清单。
 - Workerd 端到端集成验证签名、过期、Audience、账户权限、并发、重试、失败回滚、V1 迁移、旧报表序列边界、跨币种、重复文件，以及独立完整恢复。原始文件在克隆的 D1/R2 和单独 SQLite 文件导出中逐字节核对。未配置密钥的 Worker 返回 503，R2 保持无写入；密钥已配置的本地定时任务复用未有变化的已完成归档。
 - Wrangler 4.168.0 对 staging Worker 和静态资源的 dry run 成功，绑定名称符合用户提供的隔离资源。无显式环境启用授权时，部署入口在迁移和提交之前拒绝执行。构建 ZIP 根含 `index.html`，通过脚本 allowlist 和解压校验。私有构建需同源 Worker 服务。
 
 ## 大账本实测
 
-本地 Linux x86-64，AMD EPYC 9V74，环境可见 3 个 CPU，Node 24.22.3，Miniflare/Workerd 的本地 D1 与 R2。账本包含 100,000 笔合成交易，覆盖 24 天。新银行文件、月度报告、每日对账及归档在通过真实本地 Worker 路径时测时。批次的并行 HTTP 写入只提交一次。加密归档钉住 100,000 笔序列，在源端后续有并发更新的情况下，隔离恢复仍和钉住时的账户、流水、余额和财报一致。单独 SQLite 使用归档文件及测试密钥恢复；未依赖源 Workerd 实例。
+本地 Linux x86-64，AMD EPYC 9V74，环境可见 3 个 CPU，Node 24.22.3，Miniflare/Workerd 的本地 D1 与 R2。账本包含 100,000 笔合成交易，覆盖 24 天。新银行文件及月度报告使用本地 Worker HTTP 路径；分页、对账和归档部分直接测量同一个本地 Workerd 绑定的服务层。批次的并行 HTTP 写入只提交一次。加密归档钉住 100,000 笔序列，在源端后续有并发更新的情况下，隔离恢复仍和钉住时的账户、流水、余额和财报一致。单独 SQLite 使用归档文件及测试密钥恢复；未依赖源 Workerd 实例。
 
 | 项目 | 首次全量通过记录 |
 | --- | ---: |
@@ -41,3 +41,5 @@ Round 7 对导入上下文和单期账本原始事件分别设置了 5,000 和 1
 [合成 POSB PDF 预览](round8/screenshots/01-pdf-review.png) · [390px 财报与同比](round8/screenshots/02-personal-statement.png) · [交易凭证](round8/screenshots/03-transaction-evidence.png) · [桌面财报](round8/screenshots/04-desktop-report.png) · [Tiger 损益明细](round8/screenshots/05-tiger-analysis.png)
 
 私有工作区的 WebKit 27.2 流程实际比较了上月与上年同期原币净储蓄。该次本地工作区打开为 280.7 毫秒，银行 PDF 确认到更新状态为 130.3 毫秒（单次观测）。390px 渲染使用 Linux WebKit，iPhone Safari 和主屏幕独立模式需真机确认。
+
+第二次全量运行同时执行了其他验证进程。财报 12 毫秒，新文件导入并确认 140 毫秒，归档 24.3 秒，隔离 Workerd 恢复 66.1 秒。批次 p95 为 161.3 毫秒。每组只有 10 个查询样本，高分位受本地并发调度影响；第二次对账 p95 为 243.65 毫秒。两次归档段数和字节数一致。

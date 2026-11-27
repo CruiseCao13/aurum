@@ -49,7 +49,7 @@ The current V2 private build binds receipt, match results, file index, journal a
 | GET /api/v2/reports?from=&to= | Native-currency balance sheet, salary, income, expense categories, net savings, savings rate and investment cash movement. Report dates use the posting calendar. |
 | GET /api/v2/snapshots?currency= | Up to 100 verified legacy snapshots with preserved-date rates and an explicit unavailable value when required FX is missing. |
 
-Normalized CSV retains optional supplied activity, booking and settlement timestamps with offsets and zones. A missing time remains a date or absent. Unsupported or conflicting source layouts stay in review. There is a 2 MiB original limit, a 250-row per-document limit, an evidence-metadata cap, a 5,000-event reconciliation context limit and a 10,000-event report-period limit. Ordinary V2 entry and browsing stay incremental separately from import and report reads.
+Normalized CSV retains optional supplied activity, booking and settlement timestamps with offsets and zones. A missing time remains a date or absent. Unsupported or conflicting source layouts stay in review. The upload and evidence-metadata caps remain. The former V0.5 event ceilings have been replaced as described below.
 
 ## V0.6-alpha.1 导入与报表
 
