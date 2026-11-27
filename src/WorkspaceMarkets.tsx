@@ -21,6 +21,8 @@ export function WorkspaceMarkets({tr,masked,format,watchlist,setWatchlist,import
   const [connection,setConnection]=useState<boolean>();
   const [quoteNotice,setQuoteNotice]=useState(false);
   const [lastUpdated,setLastUpdated]=useState(false);
+  const [refreshing,setRefreshing]=useState(false);
+  const [watchError,setWatchError]=useState('');
   const [symbol,setSymbol]=useState('');
   const [request,setRequest]=useState(0);
   const zh=tr('en','zh')==='zh';
@@ -40,6 +42,7 @@ export function WorkspaceMarkets({tr,masked,format,watchlist,setWatchlist,import
     async function read() {
       if(document.hidden||inFlight) return;
       inFlight=true;
+      setRefreshing(true);
       const params=new URLSearchParams(key.split(',').map(symbol=>['symbol',symbol]));
       try {
         const response=await requestV2<{quotes:Array<Quote&{broker:'tiger'|'moomoo'}>;connected:boolean}>('markets/quotes?'+params);
@@ -49,7 +52,7 @@ export function WorkspaceMarkets({tr,masked,format,watchlist,setWatchlist,import
         setLive(previous=>response.connected?
           [...response.quotes,...previous.filter(row=>key.split(',').includes(row.symbol)&&!response.quotes.some(quote=>quote.symbol===row.symbol))]:[]);
       } catch {if(active) {setQuoteNotice(true);setLastUpdated(true);}}
-      finally {inFlight=false;}
+      finally {inFlight=false;if(active) setRefreshing(false);}
     }
     void read();
     const timer=window.setInterval(()=>void read(),60_000);
@@ -69,10 +72,22 @@ export function WorkspaceMarkets({tr,masked,format,watchlist,setWatchlist,import
     const prior=summaries.get(key)?.value??0n;
     summaries.set(key,{date:row.asOf,currency:row.currency,value:prior+BigInt(row.marketValue)});
   }
+  function toggleWatch(value:string) {
+    setWatchError('');
+    if(watchlist.includes(value)) {setWatchlist(watchlist.filter(item=>item!==value));return;}
+    if(!/^(US|HK)\.[A-Z0-9][A-Z0-9.\-]{0,18}$/.test(value)) {
+      setWatchError(tr('Unsupported security code.','暂不支持该证券代码。'));return;
+    }
+    if(watchlist.length>=20) {setWatchError(tr('Watchlist is full (20 securities).','自选列表已满（20只）。'));return;}
+    setWatchlist([...watchlist,value]);
+  }
   function addSymbol(event:FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const value=String(new FormData(event.currentTarget).get('symbol')??'').trim().toUpperCase();
-    if(!/^[A-Z]{2}\.[A-Z0-9][A-Z0-9.\-]{0,18}$/.test(value)||watchlist.includes(value)||watchlist.length>=20) return;
+    setWatchError('');
+    if(watchlist.includes(value)) {setWatchError(tr('Already in your watchlist.','该证券已在自选列表中。'));return;}
+    if(!/^(US|HK)\.[A-Z0-9][A-Z0-9.\-]{0,18}$/.test(value)) {setWatchError(tr('Enter a US or HK security code.','请输入美股或港股证券代码。'));return;}
+    if(watchlist.length>=20) {setWatchError(tr('Watchlist is full (20 securities).','自选列表已满（20只）。'));return;}
     setWatchlist([...watchlist,value]);event.currentTarget.reset();
   }
   const optional=(units:string|null,code:Currency)=>units===null?'—':format(BigInt(units),code);
@@ -120,14 +135,15 @@ export function WorkspaceMarkets({tr,masked,format,watchlist,setWatchlist,import
       </button>)}</div>
     </section>
     <section className="finance-section"><div className="section-heading"><h2>{tr('Watchlist','自选证券')}</h2>
-      <button className="text-action" disabled={!key} onClick={()=>setRequest(value=>value+1)}>{tr('Refresh quotes','刷新行情')}</button></div>
+      <button className="text-action" disabled={!key||refreshing} onClick={()=>setRequest(value=>value+1)}>{refreshing?tr('Refreshing…','正在刷新…'):tr('Refresh quotes','刷新行情')}</button></div>
       <div className="panel">
         {symbols.length>12&&<p className="section-title muted">{tr('The first 12 eligible symbols are refreshed together.','前 12 个符合条件的证券代码会一起刷新。')}</p>}
         {key&&lastUpdated&&(quoteNotice||connection===false)&&<p className="section-title muted">{connection===false?
           tr('Authorize Tiger or Moomoo to see quotes.','授权 Tiger 或 Moomoo 后可查看报价。'):
           tr('Quotes are temporarily unavailable. Last available quotes remain visible.','行情暂不可用，已取得的报价仍会显示。')}</p>}
         {watchlist.length===0&&<p className="section-title muted">{tr('Save a symbol for quick access to quotes.','保存证券代码，方便查看行情。')}</p>}
-        {watchlist.map(item=><div className="row" key={item}><Star size={16}/><button className="row-label text-action" onClick={()=>{setSymbol(item);setBroker(live.find(quote=>quote.symbol===item)?.broker==='moomoo'?'Moomoo':'Tiger');}}>{item}{quoteRow(item)}</button>
+        {watchError&&<p role="alert" className="message error">{watchError}</p>}
+        {watchlist.map(item=><div className="row" key={item}><button type="button" className="icon-btn" aria-pressed={true} aria-label={tr('Unfavorite ','取消收藏 ')+item} onClick={()=>toggleWatch(item)}><Star size={16} fill="currentColor"/></button><button className="row-label text-action" onClick={()=>{setSymbol(item);setBroker(live.find(quote=>quote.symbol===item)?.broker==='moomoo'?'Moomoo':'Tiger');}}>{item}{quoteRow(item)}</button>
           <button className="icon-btn" aria-label={tr('Remove ','移除 ')+item} onClick={()=>setWatchlist(watchlist.filter(value=>value!==item))}><Trash2 size={16}/></button></div>)}
         <form className="watch-input" onSubmit={addSymbol}><input name="symbol" aria-label={tr('Watch symbol','自选代码')} placeholder="US.AAPL" maxLength={23} pattern="[A-Za-z]{2}\.[A-Za-z0-9][A-Za-z0-9.\-]{0,18}" required/>
           <button type="submit" className="secondary compact"><Plus size={16}/>{tr('Add','添加')}</button></form>
@@ -139,6 +155,10 @@ export function WorkspaceMarkets({tr,masked,format,watchlist,setWatchlist,import
         <p className="muted">{tr('Quote authorization is separate from account holdings. Imported holdings come from statements.','行情授权与账户持仓分开。已展示的持仓来自券商结单。')}</p>
         <a className="text-action" href={broker==='Tiger'?'https://quant.itigerup.com/openapi/en/csharp/overview/openWay.html':'https://open.moomoo.com/api/overview/getting-started'} target="_blank" rel="noreferrer">{tr('Official authorization requirements','官方授权条件')}<ArrowUpRight size={15}/></a>
       </div>
+      {symbol&&<div className="form"><button type="button" className="secondary compact" aria-pressed={watchlist.includes(symbol)}
+        onClick={()=>toggleWatch(symbol)}><Star size={16} fill={watchlist.includes(symbol)?'currentColor':'none'}/>
+        {watchlist.includes(symbol)?tr('Remove from watchlist','取消收藏'):tr('Add to watchlist','添加自选')}</button>
+        {watchError&&<p role="alert" className="message error">{watchError}</p>}</div>}
       <QuotePanel zh={zh} masked={masked} initialSymbol={symbol} broker={broker==='Tiger'?'tiger':'moomoo'}
         updated={()=>setRequest(value=>value+1)}/>
       <BrokerageAccountPanel key={broker} broker={broker} tr={tr} masked={masked}/>
