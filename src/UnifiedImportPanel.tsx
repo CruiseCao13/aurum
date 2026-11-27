@@ -8,7 +8,7 @@ import {bankSource,EvidenceReadError,prepareEvidenceFile,rowLocator,type BankRow
 import {scanInBrowser} from './evidence-scans.ts';
 import type {reviewableTransfers} from './finance/transfer-review.ts';
 import type {Exception} from './finance/reconciliation.ts';
-import {suggestRule} from './finance/review.ts';
+import {ruleBatchLimit,ruleImpact,suggestRule} from './finance/review.ts';
 import {ExchangePreview,confirmExchange,exchangeIssue,explainExchange,previewExchange,type SelectedExchange} from './ExchangePreview.tsx';
 import {exchangeLimit} from './finance/exchange-schema.ts';
 import {minor} from './finance/exchange.ts';
@@ -29,6 +29,7 @@ const mimes:Record<string,string>={pdf:'application/pdf',csv:'text/csv',json:'ap
 
 export function UnifiedImportPanel({revision,refresh,zh,format,chart,newAccount,openStatus}:{revision:number;refresh:()=>Promise<void>;zh:boolean;format:(n:bigint,c:Currency)=>string;chart:JournalAccount[];newAccount?:()=>void;openStatus:()=>void}) {
   const [context,setContext]=useState<ReviewView|null>(null);
+  const [ruleSelection,setRuleSelection]=useState<Record<string,string[]>>({});
   const [transferKeys,setTransferKeys]=useState<string[]>([]);
   const [exchange,setExchange]=useState<SelectedExchange>();
   const [drafts,setDrafts]=useState<Draft[]>([]);
@@ -285,6 +286,7 @@ export function UnifiedImportPanel({revision,refresh,zh,format,chart,newAccount,
       await unifiedWrite('evidence/action',revision,body);
       setDeleting(undefined);
       setTransferKeys([]);
+      setRuleSelection({});
       setMessage(tr('Changes saved. Refreshing balances…','已保存，正在更新余额…'));
       try {await synchronize();}
       catch {setFailed(tr('Changes were saved. Reload to see the latest balances.','修改已保存，请刷新查看最新余额。'));setMessage('');return;}
@@ -481,10 +483,34 @@ export function UnifiedImportPanel({revision,refresh,zh,format,chart,newAccount,
     </details>}
     {!!savedRules.length&&<details className="unified-evidence-row">
       <summary>{tr('Saved classification rules','已保存的分类规则')}</summary>
-      <div className="form">{savedRules.map(rule=><div key={rule.id}>
-        <p dir="auto">{rule.description} · {rule.action==='expense'?tr('Expense','支出'):tr('Income','收入')}</p>
-        <button className="secondary compact" disabled={busy} onClick={()=>action({action:'disable-rule',id:rule.id})}>
-          {tr('Stop using this rule','停用此规则')}</button>
+      <div className="form">{savedRules.map(rule=>{
+        const impact=ruleImpact(context!.evidence,rule,context!.exceptions);
+        const keys=ruleSelection[rule.id]??[];
+        return <details className="unified-evidence-row" key={rule.id}>
+          <summary dir="auto">{rule.description} · {rule.action==='expense'?tr('Expense','支出'):tr('Income','收入')}</summary>
+          <p>{impact.candidates.length} {tr('unclassified entries in scope','笔待分类流水符合条件')}</p>
+          {!!impact.conflicts.length&&<p className="muted">{impact.conflicts.length} {tr('entries still need individual review','笔流水仍须逐笔核对')}</p>}
+          {impact.candidates.length>0&&<fieldset>
+            <legend>{tr('Choose entries to classify','选择要应用分类的流水')}</legend>
+            {impact.candidates.map(item=><label className="reset-agreement" key={item.id}>
+              <input type="checkbox" checked={keys.includes(item.id)} disabled={busy||keys.length>=ruleBatchLimit&&!keys.includes(item.id)}
+                onChange={event=>setRuleSelection({...ruleSelection,[rule.id]:event.target.checked?[...keys,item.id]:keys.filter(id=>id!==item.id)})}/>
+              {item.row!.posted} · {format(BigInt(item.row!.amount),item.row!.currency)}
+            </label>)}
+            <button className="secondary compact" disabled={busy||!keys.length}
+              onClick={()=>action({action:'apply-rule',id:rule.id,items:keys})}>{tr('Confirm selected classifications','确认所选分类')}</button>
+          </fieldset>}
+          <button className="secondary compact" disabled={busy} onClick={()=>action({action:'disable-rule',id:rule.id})}>
+            {tr('Stop using this rule','停用此规则')}</button>
+        </details>;
+      })}</div>
+    </details>}
+    {context?.evidence.ruleRuns?.some(run=>!run.undoneAt)&&<details className="unified-evidence-row">
+      <summary>{tr('Applied classification rules','已应用的分类规则')}</summary>
+      <div className="form">{context.evidence.ruleRuns.filter(run=>!run.undoneAt).map(run=><div key={run.id}>
+        <p>{context.evidence.rules?.find(rule=>rule.id===run.rule)?.description} · {run.decisions.length} {tr('entries','笔流水')}</p>
+        <button className="secondary compact" disabled={busy} onClick={()=>action({action:'undo-rule-run',id:run.id})}>
+          {tr('Undo this application','撤销本次应用')}</button>
       </div>)}</div>
     </details>}
     {decisions.some(item=>item.event&&item.action!=='undo'&&!undoneDecisions.has(item.id))&&<details className="unified-evidence-row">

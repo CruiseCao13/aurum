@@ -63,6 +63,8 @@ export const evidenceSchema = z.strictObject({
   })),
   links:z.array(z.strictObject({document:hash,locator:location,event:relationId})),
   rules:z.array(rule).optional(),
+  ruleRuns:z.array(z.strictObject({id:relationId,rule:relationId,at:timestamp,undoneAt:timestamp.optional(),
+    decisions:z.array(relationId).min(1).max(8)})).optional(),
   transferReviews:z.array(z.strictObject({id:relationId,at:timestamp,flow:relationId,
     action:z.enum(['unmatch-transfer','rematch-transfer']),
     legs:z.array(z.strictObject({key:relationId,event:relationId})).min(2).max(128),
@@ -311,6 +313,20 @@ export function validateEvidence(raw:unknown,book:Book): Evidence {
         row.institution === item.institution && row.account === item.account && row.currency === item.currency &&
         ruleDescription(row.description) === item.description && (BigInt(row.amount) < 0n) === (item.action === 'expense')));
   })) throw new Error('invalidEvidence');
+  const runs=data.ruleRuns??[];
+  const used=new Set<string>(),ruleIds=new Set(rules.map(item=>item.id));
+  const decisions=new Map(data.decisions.map(item=>[item.id,item]));
+  const reversed=new Set(data.decisions.flatMap(item=>item.reverses?[item.reverses]:[]));
+  if(new Set(runs.map(item=>item.id)).size!==runs.length) throw new Error('invalidEvidence');
+  for(const run of runs) {
+    if(!ruleIds.has(run.rule)) throw new Error('invalidEvidence');
+    for(const id of run.decisions) {
+      const decision=decisions.get(id);
+      if(used.has(id)||!decision?.event||decision.action!==rules.find(item=>item.id===run.rule)?.action||
+         run.undoneAt&&!reversed.has(id)) throw new Error('invalidEvidence');
+      used.add(id);
+    }
+  }
   return data;
 }
 

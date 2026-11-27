@@ -384,3 +384,44 @@ test('an incorrect transfer can be reopened and paired again without rewriting b
     assert.deepEqual(await finance(),{...result,revision:result.revision+1});
   } finally {await db.delete();}
 });
+
+test('classification rules apply only to selected pending evidence and can reverse a run after disabling',async()=>{
+  const db=new LocalDatabase('rule-impact-'+crypto.randomUUID());
+  try {
+    const vault=await LocalVault.open(db,sql,migrations,phrase,true);
+    let rev=0;
+    const mutate=async(path:string,body:unknown)=>{
+      const response=await send(vault,path,body,rev);
+      assert.equal(response.status,200,await response.text());
+      rev++;
+    };
+    await mutate('/commands',{accounts:[account],events:[]});
+    const rows=[
+      ['BASE','-1.50','Synthetic cafe'],['APPLY1','-2.50','Synthetic cafe'],
+      ['APPLY2','-3.00','Synthetic cafe'],['OTHER','-7.00','Synthetic fees']
+    ];
+    const csv=bankHeader+'\n'+rows.map(([reference,amount,description])=>
+      ['POSB','test',reference,posted,posted,'','SGD',amount,'unknown',description,'',''].join(',')).join('\n');
+    const {document,bytes}=await prepareEvidenceFile(new File([csv],'rules.csv'),at);
+    await mutate('/evidence/stage',{document,bytes:base64(new Uint8Array(bytes)),batch:'rule-data',mime:'text/csv',account:account.id});
+    await mutate('/evidence/action',{action:'confirm',id:'rule-data'});
+    const info=async()=>(await send(vault,'/evidence')).json();
+    const getId=(items:Array<{id:string;row:{reference:string}}>,ref:string)=>items.find(item=>item.row?.reference===ref)!.id;
+    const data=await info();
+    await mutate('/evidence/action',{action:'resolve',id:getId(data.exceptions,'BASE'),choice:'expense',remember:true});
+    const rule=(await info()).evidence.rules[0];
+    const blocked=await send(vault,'/evidence/action',{action:'apply-rule',id:rule.id,
+      items:[getId(data.exceptions,'APPLY1'),getId(data.exceptions,'OTHER')]},rev);
+    assert.equal(blocked.status,422);
+    assert.equal((await info()).evidence.ruleRuns,undefined);
+    await mutate('/evidence/action',{action:'apply-rule',id:rule.id,
+      items:[getId(data.exceptions,'APPLY1'),getId(data.exceptions,'APPLY2')]});
+    const expenses=async()=>(await (await send(vault,'/reports?from='+posted+'&to='+posted)).json()).currencies[0].expenses;
+    assert.equal(await expenses(),'700');
+    const run=(await info()).evidence.ruleRuns[0];
+    await mutate('/evidence/action',{action:'disable-rule',id:rule.id});
+    await mutate('/evidence/action',{action:'undo-rule-run',id:run.id});
+    assert.equal(await expenses(),'150');
+    assert.ok((await vault.exportPacket()).evidence.ruleRuns?.[0].undoneAt);
+  } finally {await db.delete();}
+});

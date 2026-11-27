@@ -9,7 +9,7 @@ import {HttpError} from './state.ts';
 import {brokerCashParser} from '../finance/broker.ts';
 import {bankSource,bankRows,documentSchema,geometryBankParser,emptyEvidence,evidenceSchema,rowLocator,scanReviewSchema,stageBatch,validateEvidence,type Evidence,type EvidenceDocument} from '../finance/evidence.ts';
 import {confirmBatch,decide,exceptions,resolveOverlap,undoBatch,undoDecision} from '../finance/reconciliation.ts';
-import {disableRule,rememberRule} from '../finance/review.ts';
+import {applyRule,disableRule,rememberRule,ruleBatchLimit,undoRuleRun} from '../finance/review.ts';
 import {bankOverlap} from '../finance/bank-overlap.ts';
 import {acceptAnchor,canAnchor,cleanStatement} from '../finance/history.ts';
 import type {Book} from '../finance/journal.ts';
@@ -29,6 +29,8 @@ export const legacySchema=stateSchema.omit({journal:true,evidence:true});
 export const stageSchema=z.strictObject({document:documentSchema,batch:z.string().min(1).max(100),
   mime,account:z.string().min(1).max(100).optional(),scanReview:scanReviewSchema.optional(),bytes:z.string().max(Math.ceil(maxUnifiedFileBytes/3)*4)});
 const actionSchema=z.discriminatedUnion('action',[
+  z.strictObject({action:z.literal('apply-rule'),id,items:z.array(id).min(1).max(ruleBatchLimit)}),
+  z.strictObject({action:z.literal('undo-rule-run'),id}),
   z.strictObject({action:z.literal('unmatch-transfer'),flow:id}),
   z.strictObject({action:z.literal('rematch-transfer'),keys:z.array(id).min(2).max(12)}),
   z.strictObject({action:z.enum(['confirm','reverse','anchor','undo','delete','disable-rule']),id}),
@@ -235,12 +237,14 @@ export class UnifiedEvidence {
       else if(item.action==='confirm') result=confirmBatch(book,evidence,item.id,at,false);
       else if(item.action==='anchor') result=acceptAnchor(book,evidence,item.id,at);
       else if(item.action==='disable-rule') result=disableRule(book,evidence,item.id,at);
+      else if(item.action==='apply-rule') result=applyRule(book,evidence,item.id,item.items,'rule-run/'+crypto.randomUUID(),at);
+      else if(item.action==='undo-rule-run') result=undoRuleRun(book,evidence,item.id,at);
       else if(item.action==='delete'&&batch?.status==='pending') result={book,evidence:{...evidence,
         batches:evidence.batches.map(entry=>entry.id===item.id?{...entry,status:'reversed',reversedAt:at}:entry)}};
       else if(item.action==='reverse'||item.action==='delete') result=undoBatch(book,evidence,item.id,at,false);
       else result=undoDecision(book,evidence,item.id,'undo-review/'+crypto.randomUUID(),at,false);
     } catch(error) {
-      if(error instanceof Error&&error.message==='invalid_transfer_review') throw new HttpError(422,error.message);
+      if(error instanceof Error&&['invalid_transfer_review','invalid_rule_preview'].includes(error.message)) throw new HttpError(422,error.message);
       if(item.action==='delete'&&error instanceof Error&&error.message==='undoClassificationFirst') {
         throw new HttpError(409,'statement_has_classification');
       }
