@@ -40,3 +40,37 @@ test('OCBC reports original balances independently and SMRT preserves arrears an
   assert.equal(payrollTotals(slip).net,37421n);
   assert.deepEqual([...payrollTotals(slip).workMonths],[['2026-10',28200n],['2026-08',4875n],['2026-09',4346n]]);
 });
+
+test('a normalized overlap and actual OCR observation attach PDF, CSV and image to one event',async () => {
+  const {migrateLegacy}=await import('../src/finance/migration.ts');
+  const {confirmBatch}=await import('../src/finance/reconciliation.ts');
+  const {balancesOn}=await import('../src/finance/journal.ts');
+  const book=migrateLegacy([{id:'overseas',name:'Synthetic',currency:'SGD',kind:'bank',opening:'0'}],[]);
+  const evidence=await stageBatch(emptyEvidence(),[
+    file('posb-monthly.pdf'),file('overlap.csv'),file('receipt.png'),file('receipt-ocr.json'),file('smrt-payslip.pdf')
+  ],'mixed',at,() => {});
+  const result=confirmBatch(book,evidence,'mixed',at);
+  assert.equal(result.book.events.length,4);
+  const one=result.book.events.find(item => item.sourceKeys.some(key => key.includes('SYN-PUR-1')))!;
+  assert.deepEqual(result.evidence.links.filter(item => item.event === one.id).map(item => item.locator),['P1:R1','R1','I1']);
+  const salary=result.book.events.find(item => item.sourceKeys.some(key => key.includes('SYN-SMRT-7')))!;
+  assert.equal(result.evidence.links.filter(item => item.event === salary.id).length,2);
+  assert.equal(balancesOn(result.book).get('account/overseas'),35154n);
+});
+
+test('OCR alone, wrong amount and wrong image SHA never create a posting or false link',async () => {
+  const {migrateLegacy}=await import('../src/finance/migration.ts');
+  const {confirmBatch}=await import('../src/finance/reconciliation.ts');
+  const book=migrateLegacy([{id:'overseas',name:'Synthetic',currency:'SGD',kind:'bank',opening:'0'}],[]);
+  const original=readFileSync(new URL('./fixtures/round4/receipt-ocr.json',import.meta.url),'utf8');
+  const variants=[original.replace('"-1243"','"-1244"'),original.replace(/"imageHash": "[a-f0-9]+"/,'"imageHash": "'+'a'.repeat(64)+'"')];
+  for (const [index,value] of variants.entries()) {
+    const evidence=await stageBatch(emptyEvidence(),[file('posb-monthly.pdf'),file('receipt.png'),new File([value],'ocr.json')],
+      'bad-ocr-'+index,at,() => {});
+    const result=confirmBatch(book,evidence,'bad-ocr-'+index,at);
+    assert.equal(result.book.events.length,4);
+    assert.equal(result.evidence.links.filter(item => item.locator === 'I1').length,0);
+  }
+  const evidence=await stageBatch(emptyEvidence(),[file('receipt.png'),file('receipt-ocr.json')],'only-ocr',at,() => {});
+  assert.deepEqual(confirmBatch(book,evidence,'only-ocr',at).book,book);
+});

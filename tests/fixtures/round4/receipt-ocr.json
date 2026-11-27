@@ -1,0 +1,16 @@
+{
+  "format": "aurum-image-observation-v1",
+  "engine": "tesseract",
+  "imageHash": "6edc35f6208e8c5f088a4d1f6d7b3be82846dc3c25683223e144a57720ca7b34",
+  "observations": [
+    {
+      "institution": "POSB",
+      "account": "overseas",
+      "reference": "SYN-PUR-1",
+      "posted": "2026-11-02",
+      "currency": "SGD",
+      "amount": "-1243",
+      "locator": "I1"
+    }
+  ]
+}

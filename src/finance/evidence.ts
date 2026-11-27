@@ -26,17 +26,19 @@ const reportForm = z.strictObject({
 }).refine(report => report.from <= report.to);
 const observation = z.strictObject({institution:identifier,account:identifier,reference:identifier,
   currency:accountCurrency,posted:date,amount:minor,locator:z.literal('I1')});
+const imageExtract=z.strictObject({format:z.literal('aurum-image-observation-v1'),engine:identifier,imageHash:hash,
+  observations:z.array(observation).length(1)});
 export type Observation = z.infer<typeof observation>;
 const fileName = z.string().min(1).max(200);
 const documentSchema = z.strictObject({
   id:hash, name:fileName, importedAt:timestamp,
-  format:z.enum(['csv','payroll','balance','pdf','image','unsupported']),
+  format:z.enum(['csv','payroll','balance','pdf','image','image-note','unsupported']),
   parser:identifier, status:z.enum(['parsed','unsupported']),
   wealth:z.strictObject({asOf:date,positions:z.array(z.strictObject({
     account:identifier,product:identifier,currency:accountCurrency,balance:minor,locator:identifier})).min(1).max(250)}).optional(),
   statementCheck:z.strictObject({discrepancy:minor,mismatch:z.array(identifier)}).optional(),
   reportLocator:identifier.optional(),
-  observations:z.array(observation).min(1).max(250).optional(),
+  imageExtract:imageExtract.optional(),
   rows:z.array(row).max(250).optional(), payroll:payrollForm.optional(), report:reportForm.optional()
 });
 const location = z.string().min(1).max(80);
@@ -120,7 +122,10 @@ export async function stageBatch(previous:Evidence,files:EvidenceFile[],id:strin
           if (text.trimStart().startsWith('{')) {
             const raw:unknown = JSON.parse(text);
             const slip = payrollForm.safeParse(raw);
-            if (slip.success) {
+            const screenshot=imageExtract.safeParse(raw);
+            if (screenshot.success) {
+              document={...base,format:'image-note',parser:screenshot.data.engine,status:'parsed',imageExtract:screenshot.data};
+            } else if (slip.success) {
               payrollTotals(slip.data.slip);
               document = {...base,format:'payroll',parser:'aurum-payroll-v1',status:'parsed',payroll:slip.data};
             } else {
@@ -161,7 +166,7 @@ export function validateEvidence(raw:unknown,book:Book): Evidence {
       document.format === 'csv' ? Boolean(document.rows?.length) :
       document.format === 'payroll' ? Boolean(document.payroll) :
       document.format === 'balance' ? Boolean(document.report) :
-      document.format === 'image' && Boolean(document.observations?.length);
+      document.format === 'image-note' && Boolean(document.imageExtract);
     if ((document.statementCheck && (document.parser !== 'dbs-posb-text-v1' || !document.report || !document.rows)) ||
       (document.parser === 'dbs-posb-text-v1' && (!document.statementCheck || !document.rows)) ||
       (document.status === 'parsed') !== matched) throw new Error('invalidEvidence');
@@ -170,7 +175,11 @@ export function validateEvidence(raw:unknown,book:Book): Evidence {
     const doc = documents.get(link.document);
     const valid = Boolean(doc?.rows?.some((row,index) => rowLocator(row,index) === link.locator) ||
       (doc?.payroll && link.locator === 'P1') || (doc?.reportLocator && doc.reportLocator === link.locator) ||
-      doc?.observations?.some(item => item.locator === link.locator));
+      (doc?.format === 'image' && data.documents.some(note => note.imageExtract?.imageHash === doc.id &&
+        note.imageExtract.observations.some(item => item.locator === link.locator &&
+          events.get(link.event)?.sourceKeys.includes(bankSource(item)) &&
+          events.get(link.event)?.posted === item.posted &&
+          events.get(link.event)?.postings.some(line => line.account === 'account/'+item.account && line.units === item.amount)))));
     if (!valid || !events.has(link.event)) throw new Error('invalidEvidence');
   }
   for (const decision of data.decisions) {

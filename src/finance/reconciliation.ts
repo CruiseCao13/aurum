@@ -22,6 +22,16 @@ const confirmedDocs = (evidence:Evidence,id?:string) => {
 const locatorId = (item:Located) => item.document+'/'+item.locator;
 const accountFor = (book:Book,row:BankRow) => book.accounts.find(account =>
   account.id === accountKey(row.account) && account.role === 'asset' && account.currency === row.currency);
+function sameBankTransaction(first:BankRow,second:BankRow) {
+  return first.amount === second.amount && first.currency === second.currency &&
+    first.posted === second.posted && first.activity.date === second.activity.date &&
+    (!('instant' in first.activity) || !('instant' in second.activity) || first.activity.instant === second.activity.instant) &&
+    (!first.value || !second.value || first.value === second.value) &&
+    (!first.balance || !second.balance || first.balance === second.balance) &&
+    (!first.counterparty || !second.counterparty || first.counterparty === second.counterparty) &&
+    (!first.transferRef || !second.transferRef || first.transferRef === second.transferRef) &&
+    (first.type === second.type || first.type === 'unknown' || second.type === 'unknown');
+}
 const uniqueBankRows = (items:Located[]) => {
   const unique = new Map<string,Located>();
   const conflicts = new Set<string>();
@@ -29,7 +39,10 @@ const uniqueBankRows = (items:Located[]) => {
     const key = bankSource(item.row);
     const first = unique.get(key);
     if (!first) unique.set(key,item);
-    else if (JSON.stringify(first.row) !== JSON.stringify(item.row)) conflicts.add(key);
+    else if (!sameBankTransaction(first.row,item.row)) conflicts.add(key);
+    else unique.set(key,{...first,row:{...first.row,type:first.row.type === 'unknown' ? item.row.type : first.row.type,
+      value:first.row.value ?? item.row.value,counterparty:first.row.counterparty ?? item.row.counterparty,
+      transferRef:first.row.transferRef ?? item.row.transferRef}});
   }
   return {unique,conflicts};
 };
@@ -142,6 +155,21 @@ export function confirmBatch(book:Book,evidence:Evidence,id:string,at:string) {
     const event = matches.length === 1 ? sources.get(bankSource(matches[0].row)) : undefined;
     if (event && approved.has(event.id) && (pendingDocs.has(doc.id) || !priorSources.has(bankSource(matches[0].row)))) {
       linkOnce(link(doc.id,'P1',event.id));
+    }
+  }
+  const images=new Map(docs.filter(doc => doc.format === 'image').map(doc => [doc.id,doc]));
+  const observations=docs.flatMap(doc => doc.imageExtract ? [doc.imageExtract] : []);
+  for (const observation of observations) {
+    if (!images.has(observation.imageHash) || observations.filter(item => item.imageHash === observation.imageHash).length !== 1) continue;
+    for (const item of observation.observations) {
+      const source=bankSource(item);
+      const event=sources.get(source);
+      const candidate=unique.get(source)?.row;
+      if (event && approved.has(event.id) && !conflicts.has(source) && candidate?.posted === item.posted &&
+        candidate.currency === item.currency && candidate.amount === item.amount &&
+        event.postings.some(line => line.account === accountKey(item.account) && line.units === item.amount)) {
+        linkOnce(link(observation.imageHash,item.locator,event.id));
+      }
     }
   }
   const posted = append(book,accounts,events);
