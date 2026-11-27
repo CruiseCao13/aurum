@@ -1,10 +1,13 @@
 import {parseBackup,type State} from '../store.ts';
+import {accountKey,balancesOn} from '../finance/journal.ts';
 import {migrateLegacy} from '../finance/migration.ts';
 
 export const maxStateBytes=1_500_000;
 export {emptyState} from '../store.ts';
 export class HttpError extends Error {
-  constructor(readonly status:number,readonly code:string) {super(code);}
+  readonly status:number;
+  readonly code:string;
+  constructor(status:number,code:string) {super(code);this.status=status;this.code=code;}
 }
 export function validateState(input:unknown,allowLegacy:boolean):State {
   if (!input || typeof input !== 'object') throw new HttpError(422,'invalid_state');
@@ -42,9 +45,16 @@ export function enforceTransition(before:State,after:State) {
   prefix(before.evidence?.documents??[],after.evidence?.documents??[]);
   prefix(before.evidence?.links??[],after.evidence?.links??[]);
   prefix(before.evidence?.decisions??[],after.evidence?.decisions??[]);
+  const indexed=new Map(after.accounts.map(item=>[item.id,item]));
+  const newlyArchived=[];
   for (const old of before.accounts) {
-    const next=after.accounts.find(item=>item.id===old.id);
+    const next=indexed.get(old.id);
     if (!next || old.currency!==next.currency || old.kind!==next.kind || old.opening!==next.opening) throw new HttpError(409,'append_only');
+    if(!old.archived && next.archived) newlyArchived.push(accountKey(old.id));
+  }
+  if(newlyArchived.length) {
+    const balances=balancesOn(b);
+    if(newlyArchived.some(id=>balances.get(id)!==0n)) throw new HttpError(409,'archive_balance');
   }
   for(const old of before.evidence?.batches??[]) {
     const next=after.evidence?.batches.find(item=>item.id===old.id);

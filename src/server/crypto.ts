@@ -20,11 +20,13 @@ const envelopeSchema=z.strictObject({
 });
 export class Encryption {
   private keys:Record<string,string>;
-  constructor(private readonly purpose:'file'|'backup',private readonly active:string|undefined,raw:string|undefined) {
+  private readonly purpose:'file'|'backup';
+  private readonly active:string;
+  constructor(purpose:'file'|'backup',active:string|undefined,raw:string|undefined) {
     try {
       const keymap=z.record(z.string().regex(/^[a-zA-Z0-9_-]{1,40}$/),z.string()).parse(JSON.parse(raw??'{}'));
       if(!active || !Object.hasOwn(keymap,active) || Object.values(keymap).some(value=>decode(value).length!==32)) throw new Error();
-      this.keys=keymap;
+      this.keys=keymap;this.purpose=purpose;this.active=active;
     } catch {throw new HttpError(503,'encryption_unavailable');}
   }
   private key(kid:string,usage:'encrypt'|'decrypt') {
@@ -33,7 +35,7 @@ export class Encryption {
   }
   private binding(kid:string,id:string) {return utf8.encode(JSON.stringify(['aurum',1,this.purpose,kid,id]));}
   async seal(plain:Uint8Array<ArrayBuffer>,id:string) {
-    const kid=this.active!;
+    const kid=this.active;
     const nonce=crypto.getRandomValues(new Uint8Array(12));
     const bytes=await crypto.subtle.encrypt({name:'AES-GCM',iv:nonce,additionalData:this.binding(kid,id)},await this.key(kid,'encrypt'),plain);
     return JSON.stringify({version:1,kid,nonce:base64(nonce),ciphertext:base64(new Uint8Array(bytes))});
