@@ -7,7 +7,7 @@ export default defineConfig({
   plugins: [{
     name: 'aurum-offline-shell',
     generateBundle(_options, bundle) {
-      const files = ['/', '/manifest.webmanifest', '/icon-180.png', '/icon-192.png', '/icon-512.png', '/brand/meridian.png', '/brand/hallmark.png', '/brand/bearing.png', '/statement-template.csv', ...Object.keys(bundle).map(file => '/' + file)];
+      const files = ['/', '/manifest.webmanifest', '/icon-180.png', '/icon-192.png', '/icon-512.png', '/brand/meridian.png', '/brand/hallmark.png', '/brand/bearing.png', '/statement-template.csv', '/samples/round3-bank.csv', '/samples/round3-payroll.json', '/samples/round3-balance.json', ...Object.keys(bundle).map(file => '/' + file)];
       const version = createHash('sha256').update(files.join('|')).digest('hex').slice(0,12);
       this.emitFile({type:'asset', fileName:'sw.js', source:`
 const cacheName = 'aurum-shell-${version}';

@@ -10,10 +10,11 @@ const file = (path:string,name=path) => new File([readFileSync(new URL('./fixtur
 test('stage batch with partial parse failures, retry and renamed PDF deduplication', async () => {
   const log:FileResult[] = [];
   const first = await stageBatch(emptyEvidence(),[
-    file('bank.csv'), file('statement.pdf'), file('statement.pdf','different.pdf'), new File(['garbage'],'broken.csv')
+    file('bank.csv'), file('statement.pdf'), file('statement.pdf','different.pdf'), file('statement.png'), new File(['garbage'],'broken.csv')
   ],'batch-a',time,item => log.push(item));
-  assert.deepEqual(log.map(item => item.state),['parsed','unsupported','duplicate','failed']);
-  assert.equal(first.documents.length,2);
+  assert.deepEqual(log.map(item => item.state),['parsed','unsupported','duplicate','unsupported','failed']);
+  assert.equal(first.documents.length,3);
+  assert.equal(first.documents[2].format,'image');
   assert.equal(first.batches[0].status,'pending');
   const same = await stageBatch(first,[file('bank.csv','copy.csv')],'batch-b',time,() => {});
   assert.equal(same,first);

@@ -47,3 +47,7 @@ Replace the diamond with an original coin or monogram. Present Meridian, Hallmar
 Overview prioritizes net worth, asset/liability totals, available cash and a single long-term chart. Separate cash savings, sample market movement and transfers. Assets prioritizes categories, original currency, balance updates and dated history. Capture prioritizes common income/expense, transfers, loans and repayment, then predictable import with explicit review. Market fixtures label costs, unrealized gains, index moves and stale status. Settings groups preferences, connections, backup, restore, feedback and version.
 
 V0.2 can ship in independent slices. Alpha.1 implements local synthetic ledger improvements, bounded CSV review and schema-checked restoration. Real authentication, private database, reliable wider import, encrypted backup and operational deployment remain separate milestones with independent tests and review.
+
+## Round 3 product direction
+
+Evidence first, ledger first, automation first, exceptions only, and selection over input. The default workflow is upload, process, review the exceptions and confirm, then inspect reconciled results. Round 3 keeps the same brand and navigation. The ledger distinguishes beneficial ownership from registration, captures dates and original currencies, and preserves correction and evidence ancestry. The default automation level is Level 1. No new access to real records, institution accounts or paid services is authorized.

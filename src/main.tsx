@@ -5,9 +5,13 @@ import {asOf, balance, convert, currencies, expenseCategories, fixtureFx, income
 import {accountNames, holdings, indexFixtures} from './fixtures.ts';
 import {copy, type Key} from './labels.ts';
 import {accountKey, balancesOn} from './finance/journal.ts';
-import {extraDeltas, importLegacy, migrateLegacy} from './finance/migration.ts';
+import {extraDeltas, importLegacy, journalMonthlyFlows, migrateLegacy} from './finance/migration.ts';
+import {valueOn} from './finance/operations.ts';
+import {emptyEvidence, type Evidence} from './finance/evidence.ts';
+import {reconcileBalance} from './finance/reconciliation.ts';
+import {EvidenceCapture,AccountEvidence} from './FinancePanel.tsx';
 import {initial, maxBackupSize, parseBackup, save, storageKey, type State} from './store.ts';
-import {assertPosting, balanceAt, captureAccounts, captureDestinations, captureTypes, draftEntries, monthlyFlows, reversePosting, takeSnapshot, type CaptureType} from './ledger.ts';
+import {assertPosting, balanceAt, captureAccounts, captureDestinations, captureTypes, draftEntries, reversePosting, takeSnapshot, type CaptureType} from './ledger.ts';
 import {maxCsvSize, parseStatement} from './import.ts';
 import {Trend, type Range} from './Trend.tsx';
 import {BrandIcon, HomeScreenStudy, isHomeScreenStudy} from './Brand.tsx';
@@ -53,6 +57,7 @@ function Row({icon, title, subtitle, value, action}: {icon?:ReactNode;title:stri
 function App() {
   const [boot] = useState(readState);
   const [state, setState] = useState(boot.state);
+  const latestState = useRef<State>(state);
   const [loadFailed, setLoadFailed] = useState(boot.failed);
   const stored = useRef(boot.raw);
   const [backup, setBackup] = useState<State | null>(null);
@@ -102,7 +107,7 @@ function App() {
     const account = accounts.find(item => item.id === id);
     return account ? accountName(account) : id;
   };
-  const {missing, total} = valuation(active.map(account => ({...account,opening:String(confirmedBalance(account))})),prefs.currency);
+
   const money = (minor: bigint, currency = prefs.currency, original = false) => {
     if (prefs.privacy) return '••••';
     const digits = original ? 2 : 0;
@@ -123,7 +128,25 @@ function App() {
   const today = singaporeDate();
   const reportingDate = today < asOf ? asOf : today;
   const monthlyLabel = new Intl.DateTimeFormat(locale,{month:'long',timeZone:'UTC'}).format(new Date(reportingDate));
-  const flows = monthlyFlows(accounts,entries,reportingDate.slice(0,7),prefs.currency);
+  const evidence = state.evidence ?? emptyEvidence();
+  const confirmedEvidence = new Set(evidence.batches.filter(batch => batch.status === 'confirmed').flatMap(batch => batch.documents));
+  const importedHistory = evidence.documents.some(doc => confirmedEvidence.has(doc.id) && doc.status === 'parsed');
+  const reportGap = evidence.documents.some(doc => confirmedEvidence.has(doc.id) && doc.report &&
+    reconcileBalance(journal,doc.report)?.status !== 'verified');
+  const excluded = new Set(accounts.filter(account => account.archived).map(account => accountKey(account.id)));
+  const wealthBook = {...journal,accounts:journal.accounts.map(account => account.ownership && excluded.has(account.id)
+    ? {...account,ownership:{...account.ownership,scope:'excluded' as const}} : account)};
+  const totalValue = valueOn(wealthBook,reportingDate,prefs.currency,{quote(from,to,date) {
+    if (date !== reportingDate) return undefined;
+    const first = fixtureFx[from]!;
+    const second = fixtureFx[to]!;
+    return {from,to,numerator:first,denominator:second,asOf:date,source:'synthetic reporting quote',type:'market'};
+  }});
+  const transit = journal.accounts.filter(account => account.role === 'transit').reduce((sum,account) =>
+    sum+(convert(balances.get(account.id) ?? 0n,account.currency,prefs.currency) ?? 0n),0n);
+  const uncertain = totalValue.total === null || reportGap;
+  const total = totalValue.total ?? 0n;
+  const flows = journalMonthlyFlows(journal,accounts,reportingDate.slice(0,7),prefs.currency);
   useEffect(() => {
     document.documentElement.lang = lang;
     document.documentElement.dataset.theme = prefs.theme;
@@ -146,6 +169,7 @@ function App() {
     };
   },[loadFailed]);
   function commit(next: State, restoring = false) {
+    if (latestState.current !== state) {setError('storageChanged');return false;}
     if (loadFailed && !restoring) {setError('unreadable');return false;}
     try {
       if (localStorage.getItem(storageKey) !== stored.current) {setError('storageChanged');return false;}
@@ -153,6 +177,7 @@ function App() {
         ? importLegacy(next.journal,next.accounts,next.entries,new Date().toISOString())
         : migrateLegacy(next.accounts,next.entries)};
       stored.current = save(localStorage,updated);
+      latestState.current = updated;
       setState(updated);
       if (restoring) setLoadFailed(false);
       setError(null);
@@ -282,7 +307,7 @@ function App() {
   const captureLabel = (type: CaptureType): Key => type === 'adjustment' ? 'updateBalance' : type;
   const updatesBalance = draftType === 'adjustment';
   const needsDestination = ['transfer','repayment','loan','investmentMove'].includes(draftType);
-  const netLabel = missing.length ? t('noRate') : money(total);
+  const netLabel = uncertain ? t('uncertainty') : money(total);
   const trend = {t,total,endDate:reportingDate,currency:prefs.currency,locale,hidden:prefs.privacy,format:money,range,setRange,saved:state.snapshots};
   const errorBox = error && <p className="message error" role="alert">{t(error)}</p>;
   const entryLabel = (entry: Entry) => entry.source === 'fixture' && ['salary','rent','living'].includes(entry.id) ? t(entry.id as Key) :
@@ -321,17 +346,19 @@ function App() {
           <section className="hero" aria-label={t('net')}>
             <div className="hero-amount"><p className="eyebrow">{t('net')}</p><div className={'net-number'+(netLabel.length > 16 ? ' wide-amount' : '')}>{netLabel}</div></div>
             <dl className="hero-metrics">
-              <div><dt>{t('grossAssets')}</dt><dd>{money(groupValue(active.filter(account => account.kind !== 'liability')))}</dd></div>
+              <div><dt>{t(uncertain ? 'knownAssets' : 'grossAssets')}</dt><dd>{money(groupValue(active.filter(account => account.kind !== 'liability'))+transit)}</dd></div>
               <div><dt>{t('liability')}</dt><dd>{money(-groupValue(active.filter(account => account.kind === 'liability')))}</dd></div>
               <div className="hero-side"><dt>{t('available')}</dt><dd>{money(groupValue(cash))}</dd></div>
             </dl>
           </section>
-          <Trend {...trend} expand={() => setExpanded(true)}/>
+          {uncertain && <p className="message">{t('uncertaintyHelp')} <a href="#capture">{t('reviewInbox')}</a></p>}
+          {importedHistory || uncertain ? <section className="panel trend"><h2>{t('trend')}</h2><p className="muted">{t('historyGap')}</p></section> :
+            <Trend {...trend} expand={() => setExpanded(true)}/>}
           <div className="columns overview-columns">
             {section('allocation',kinds.map((kind,i) => {
               const value = valuation(active.filter(account => account.kind === kind).map(account => ({...account,opening:String(confirmedBalance(account))})),prefs.currency).total;
               return <Row key={kind} icon={<span className="dot" style={{background:palette[i]}}/>} title={t(kind)} value={money(value)} action={() => {setFilter(kind);location.hash = 'assets';}}/>;
-            }))}
+            }).concat(transit !== 0n ? [<Row key="transit" title={t('inTransit')} value={money(transit)}/>] : []))}
             {section('monthly',<>
               <Row icon={<ArrowDownLeft size={17}/>} title={t('income')} value={money(flows.income)}/>
               <Row icon={<ArrowUpRight size={17}/>} title={t('expense')} value={money(flows.expense)}/>
@@ -342,7 +369,7 @@ function App() {
           <p className="muted footnote">{t('fixtureRates')} · {t('actualValue')}</p>
         </>}
         {page === 'assets' && <>
-          <div className="assets-summary"><div><p className="eyebrow">{t('grossAssets')}</p><div className="assets-number">{money(groupValue(active.filter(account => account.kind !== 'liability')))}</div></div><button className="secondary compact" onClick={snapshotNow}>{t('saveSnapshot')}</button></div>
+          <div className="assets-summary"><div><p className="eyebrow">{t(uncertain ? 'knownAssets' : 'grossAssets')}</p><div className="assets-number">{money(groupValue(active.filter(account => account.kind !== 'liability'))+transit)}</div></div><button className="secondary compact" onClick={snapshotNow}>{t('saveSnapshot')}</button></div>
           <div className="toolbar"><div className="search-field"><Search size={18}/><input aria-label={t('search')} placeholder={t('search')} value={search} onChange={event => setSearch(event.target.value)}/></div><select aria-label={t('kind')} value={filter} onChange={event => setFilter(event.target.value as Kind | '')}><option value="">{t('all')}</option>{kinds.map(kind => <option key={kind} value={kind}>{t(kind)}</option>)}</select></div>
           <div className="asset-groups">
           {kinds.filter(kind => !filter || kind === filter).map(kind => {
@@ -364,7 +391,10 @@ function App() {
           {state.history.some(item => item.action === 'save' || item.action === 'archive') && section('corrections',state.history.filter(item => item.action === 'save' || item.action === 'archive').slice().reverse().map((item,index) =>
             <Row key={item.at+index} title={nameOf(item.id)} subtitle={t(item.action === 'save' ? 'correctionSave' : 'correctionArchive')+' · '+dateLabel(item.at)}/>))}
         </>}
-        {page === 'capture' && <div className="columns capture-columns">
+        {page === 'capture' && <>
+          <EvidenceCapture book={journal} evidence={evidence} t={t} money={money} accounts={active} accountName={nameOf}
+            commit={(book,updated:Evidence) => commit({...state,journal:book,evidence:updated})}/>
+          <div className="columns capture-columns legacy-capture">
           {section('manual',<form onSubmit={review} className="form">
             <div className="quick-choices" role="group" aria-label={t('quick')}>{quickTypes.map(type =>
               <button key={type} type="button" className="choice" aria-pressed={draftType === type} onClick={() => chooseDraft(type)}>{t(type)}</button>)}</div>
@@ -390,7 +420,7 @@ function App() {
             </div>)}
             {lastPost.length > 0 && notice !== 'posted' && section('activity',<Row title={t('undoLast')} action={undo}/>)}
           </div>
-        </div>}
+        </div></>}
         {page === 'markets' && <>
           <div className="message market-status"><Building2 size={19}/><div><strong>{t('noMarket')}</strong><small>{t('outdated')} · {dateLabel(asOf)}</small></div></div>
           <div className="assets-summary markets-summary"><div><p className="eyebrow">{t('ownerEquity')}</p><div className="assets-number">{money(groupValue(active.filter(account => account.kind === 'investment')))}</div></div>
@@ -439,6 +469,7 @@ function App() {
     {selected && !editor && <Modal title={accountName(selected)} close={() => {setSelected(null);setArchive(false);}}>
       {archive ? <div className="form"><p>{t('archiveQuestion')}</p>{errorBox}<button className="danger" onClick={() => archiveAccount(selected)}>{t('archive')}</button><button className="secondary" onClick={() => setArchive(false)}>{t('cancel')}</button></div> :
       <><Row title={t('balance')} value={formatAccount(selected)}/>{selected.due && <Row title={t('due')} value={dateLabel(selected.due)}/>}
+      <AccountEvidence book={journal} evidence={evidence} t={t} money={money} account={selected} accountName={nameOf}/>
       <h3 className="section-title">{t('activity')}</h3>
       {entries.filter(entry => entry.account === selected.id).slice().reverse().map(entry => <Row key={entry.id} title={entryLabel(entry)} subtitle={entryDetail(entry)} value={money(BigInt(entry.amount),selected.currency,true)}/>)}
       {!entries.some(entry => entry.account === selected.id) && <p className="muted section-title">{t('noEntries')}</p>}

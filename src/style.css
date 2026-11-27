@@ -235,3 +235,22 @@ dialog > .message {margin:.65rem}
 @media (max-width:720px) {
   .content {padding-inline:max(.9rem,env(safe-area-inset-left)) max(.9rem,env(safe-area-inset-right))}
 }
+.evidence-workspace {display:grid;gap:1rem;grid-template-columns:repeat(2,minmax(0,1fr));align-items:start;margin-bottom:1rem}
+.evidence-workspace .file-trigger {justify-self:start}
+.evidence-block {border-top:1px solid var(--line);padding:.85rem 1rem;display:grid;gap:.5rem;font-size:.9rem;overflow-wrap:anywhere}
+.evidence-heading {display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:.55rem}
+.evidence-block summary {min-height:44px;cursor:pointer;padding:.65rem 0}
+.evidence-block ul,.evidence-progress ul {padding-inline-start:1.15rem;margin:.3rem 0}
+.evidence-block li,.evidence-progress li {margin:.3rem 0}
+.evidence-file {padding-left:.65rem;border-left:1px solid var(--line)}
+.evidence-progress progress {width:100%;accent-color:var(--accent)}
+.evidence-values {display:grid;gap:.35rem;margin:0}
+.evidence-values > div {display:flex;flex-wrap:wrap;gap:.4rem;justify-content:space-between}
+.evidence-values dd {margin:0;font-variant-numeric:tabular-nums}
+.exception-loan {display:flex;flex-wrap:wrap;align-items:center;gap:.3rem;font-size:.82rem;color:var(--muted)}
+.exception-loan select {max-width:100%}
+@media (max-width:720px) {.evidence-workspace {grid-template-columns:minmax(0,1fr)}}
+.evidence-block summary {list-style:none}
+.evidence-block summary::-webkit-details-marker {display:none}
+.evidence-block summary::before {content:"";display:inline-block;width:.42em;height:.42em;margin-inline:.12em .65em;border-right:1.5px solid var(--muted);border-bottom:1.5px solid var(--muted);transform:rotate(-45deg);vertical-align:.1em}
+.evidence-block details[open] > summary::before,.evidence-block[open] > summary::before {transform:rotate(45deg);vertical-align:.2em}

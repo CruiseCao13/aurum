@@ -45,6 +45,9 @@ test('confirmed bank and payroll share income, transfers settle next month and i
   const debit = exceptions(next.book,next.evidence)[0];
   const decided = decide(next.book,next.evidence,debit.id,'expense','resolution',at);
   assert.equal(exceptions(decided.book,decided.evidence).length,0);
+  const restoredDecision = parseBackup(JSON.stringify({...state,journal:decided.book,evidence:decided.evidence}));
+  assert.deepEqual(restoredDecision.evidence?.decisions,decided.evidence.decisions);
+  assert.equal(exceptions(restoredDecision.journal!,restoredDecision.evidence!).length,0);
   assert.equal(balancesOn(decided.book).get(accountKey('everyday')),balancesOn(next.book).get(accountKey('everyday')));
   assert.throws(() => undoBatch(decided.book,decided.evidence,'first',at),/undoClassificationFirst/);
   const undone = undoDecision(decided.book,decided.evidence,debit.id,'decision-reversal',at);

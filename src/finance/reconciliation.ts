@@ -164,7 +164,7 @@ export function exceptions(book:Book,evidence:Evidence):Exception[] {
     const event = active.get(links.get(locatorId(item)) ?? '');
     const reason = conflicts.has(key) ? 'duplicate' : !accountFor(book,item.row) ? 'account' :
       event?.kind === 'unknown' ? (item.row.type === 'transfer' ? 'transfer' : 'unknown') : !event ? 'unposted' : undefined;
-    if (reason && !latestDecision(evidence,key)?.event) {
+    if (reason && (reason === 'duplicate' || !latestDecision(evidence,key)?.event)) {
       result.push({id:key,reason,document:item.document,locator:item.locator,row:item.row,event:event?.id});
     }
   }

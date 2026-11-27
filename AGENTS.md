@@ -27,3 +27,7 @@ Actual code runs, relevant tests pass, visual evidence reviewed, docs updated, n
 ## V0.1.1 / V0.2 delivery
 
 Preserve PR #1. Commit preview feasibility, brand/Overview/Assets, remaining UI, and financial core as reversible review points. Verify actual production builds in Chromium and WebKit when available. Provide owner-accessible HTTPS only through a verified private route. An external service authorization or paid deployment needs explicit owner approval. Continue independent synthetic work while awaiting that decision. Record any preview or real-device limitation with the actual cause in the verification report.
+
+## Round 3 engineering
+
+Preserve the PR #2 branch and commit the audit, journal, import, reconciliation and UI independently. Use original synthetic inputs only. Financial regressions include balance invariants, idempotency, source ancestry, opposite movements at different dates, exact FX and report differences. Evidence unsupported by a parser remains explicitly marked. No AI or browser route can bypass the deterministic posting validator.

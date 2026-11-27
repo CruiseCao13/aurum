@@ -26,3 +26,14 @@ Consider this only after the owner authorizes the service. A Workers Free static
 Configure the owner-only Access application and disable alternate version-preview URLs before assets become externally reachable. Use direct upload with a narrowly scoped credential in the owner's Cloudflare session. Verify that signed-out requests for HTML, JS, manifest and icons are rejected, then verify the signed-in install flow. If the account cannot enforce Access before exposing every URL, keep the deployment disabled. The account, identity allowlist and authorization are currently outstanding.
 
 [Access on workers.dev](https://developers.cloudflare.com/workers/configuration/cloudflare-access/) · [Static asset pricing](https://developers.cloudflare.com/workers/static-assets/billing-and-limitations/) · [Access plans](https://www.cloudflare.com/plans/zero-trust-services/)
+
+## Round 3 handoff
+
+The packaged static PWA includes the sample normalized bank, payroll and balance files plus offline routing. Use an owner-approved Cloudflare account on the Free plan. Complete account authorization in the Cloudflare UI or its local OAuth flow. No secrets are needed in chat.
+
+1. Create the owner-only Access policy in the authorized Cloudflare account. Specify your own approved sign-in identity and keep alternate version preview URLs disabled.
+2. Upload only the contents of the packaged demo build as Workers Static Assets. Do not connect the GitHub repository. Keep the URL disabled until the Access policy is verified to cover the route and its assets.
+3. In a signed-out browser verify denial for HTML, JS, manifest and every asset. Then open the HTTPS URL in iPhone Safari while signed in, use Share → Add to Home Screen, and verify the standalone launch and Access session.
+4. In Capture, choose the synthetic CSV, payroll JSON and balance JSON together. Review and confirm the batch, classify the exception, and open Savings reserve in Assets to inspect the statement and linked entries.
+
+The reported Cloud port has no external HTTPS URL. This handoff is a deployment recipe and bundle. No external account or service has been created.

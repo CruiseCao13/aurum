@@ -68,7 +68,8 @@ export function movementEdges(book: Book,flow: string) {
   }));
 }
 
-export type RateQuote = {from:Currency;to:Currency;ratio:string;asOf: string;source:string;type:'historical'|'market'|'confirmed'};
+export type RateQuote = {from:Currency;to:Currency;asOf:string;source:string;type:'historical'|'market'|'confirmed'} &
+  ({ratio:string} | {numerator:bigint;denominator:bigint});
 export interface RateProvider {quote(from:Currency,to:Currency,date:string):RateQuote | undefined;}
 export function valueOn(book: Book,date:string,currency:Currency,fx:RateProvider) {
   const balances = balancesOn(book,date);
@@ -88,8 +89,8 @@ export function valueOn(book: Book,date:string,currency:Currency,fx:RateProvider
     if (!quote || quote.from !== account.currency || quote.to !== currency || quote.asOf !== date) {
       issues.add('fx:'+account.currency);continue;
     }
-    const ratio = exactDecimal(quote.ratio);
-    if (ratio.coefficient <= 0n) {issues.add('fx:'+account.currency);continue;}
+    const ratio = 'ratio' in quote ? exactDecimal(quote.ratio) : {coefficient:quote.numerator,scale:quote.denominator};
+    if (ratio.coefficient <= 0n || ratio.scale <= 0n) {issues.add('fx:'+account.currency);continue;}
     known += roundRatio(amount*ratio.coefficient,ratio.scale);
   }
   return {known,total:issues.size ? null : known,issues:[...issues]};

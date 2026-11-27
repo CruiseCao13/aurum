@@ -151,3 +151,19 @@ test('SQLite batch rollback, replay, reopen and legacy backup preserve durable b
     second.close();
   } finally {rmSync(path,{recursive:true,force:true});}
 });
+
+test('lending and borrowing principal can be partially repaid and fully closed without profit', () => {
+  const debtor = cash('synthetic-receivable');
+  const debt = {...cash('synthetic-liability'),role:'liability' as const};
+  const book = append(baseline(),[debtor,debt],[
+    pair(head('lend'),'loan',debtor,a,6000n),
+    pair(head('borrow'),'loan',a,debt,4500n),
+    pair(head('collection','2026-11-28'),'loan',a,debtor,2500n),
+    pair(head('finish','2026-11-29'),'loan',a,debtor,3500n),
+    pair(head('repay','2026-11-29'),'loan',debt,a,4500n)
+  ]);
+  assert.equal(balancesOn(book,'2026-11-28').get(debtor.id),3500n);
+  assert.equal(balancesOn(book).get(debtor.id),0n);
+  assert.equal(balancesOn(book).get(debt.id),0n);
+  assert.equal(valueOn(book,'2026-11-29','SGD',noFx).total,300000n);
+});
