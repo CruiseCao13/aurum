@@ -1,7 +1,7 @@
 import Papa from 'papaparse';
 import {z} from 'zod';
 import {currencies, isDate, parseAmount} from '../core.ts';
-import {moment,type Book} from './journal.ts';
+import {decimal,exactDecimal,moment,type Book} from './journal.ts';
 import {payroll,payrollTotals} from './payroll.ts';
 
 const identifier = z.string().min(1).max(100);
@@ -15,9 +15,10 @@ const row = z.strictObject({
   posted:date, value:date.optional(), currency:accountCurrency, amount:minor.refine(value => BigInt(value) !== 0n),
   type:z.enum(['salary','interest','income','expense','transfer','unknown','refund','dividend','fee','tax']),
   balance:minor.optional(),
+  fx:z.strictObject({rate:decimal.refine(value => exactDecimal(value).coefficient > 0n),source:identifier}).optional(),
   location:z.strictObject({page:z.number().int().positive().max(24),row:z.number().int().positive().max(250),y:z.number().int()}).optional(),
   description:z.string().max(180), counterparty:identifier.optional(), transferRef:identifier.optional()
-}).refine(item => (['salary','interest','income','refund','dividend'].includes(item.type) ? BigInt(item.amount) > 0n :
+}).refine(item => (!item.fx || (item.type === 'transfer' && BigInt(item.amount) < 0n)) && (['salary','interest','income','refund','dividend'].includes(item.type) ? BigInt(item.amount) > 0n :
   ['expense','fee','tax'].includes(item.type) ? BigInt(item.amount) < 0n : true));
 const payrollForm = z.strictObject({format:z.literal('aurum-payroll-v1'),institution:identifier,account:identifier,slip:payroll});
 const reportForm = z.strictObject({
@@ -69,12 +70,14 @@ export const bankSource = (item:Pick<BankRow,'institution'|'account'|'reference'
 
 export function bankRows(csv:string): BankRow[] {
   const {data,errors} = Papa.parse<string[]>(csv,{delimiter:',',skipEmptyLines:'greedy'});
-  if (errors.length || data.shift()?.join(',') !== bankHeader || !data.length || data.length > 250) throw new Error('invalidEvidence');
+  const header=data.shift()?.join(',');
+  const extended=header === bankHeader+',fx_rate,fx_source';
+  if (errors.length || (!extended && header !== bankHeader) || !data.length || data.length > 250) throw new Error('invalidEvidence');
   const rows = data.map(item => {
-    if (item.length !== 12) throw new Error('invalidEvidence');
-    const [institution,account,reference,activity,posted,value,currency,amount,type,description,counterparty,transferRef] = item;
+    if (item.length !== (extended ? 14 : 12)) throw new Error('invalidEvidence');
+    const [institution,account,reference,activity,posted,value,currency,amount,type,description,counterparty,transferRef,rate,source] = item;
     return row.parse({institution,account,reference,activity:{date:activity},posted,value:value || undefined,
-      currency,amount:String(parseAmount(amount)),type,description,counterparty:counterparty || undefined,transferRef:transferRef || undefined});
+      currency,amount:String(parseAmount(amount)),type,description,fx:rate || source ? {rate,source} : undefined,counterparty:counterparty || undefined,transferRef:transferRef || undefined});
   });
   if (new Set(rows.map(bankSource)).size !== rows.length) throw new Error('invalidEvidence');
   return rows;
