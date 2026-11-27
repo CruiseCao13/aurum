@@ -71,8 +71,7 @@ export function movementEdges(book: Book,flow: string) {
 export type RateQuote = {from:Currency;to:Currency;asOf:string;source:string;type:'historical'|'market'|'confirmed'} &
   ({ratio:string} | {numerator:bigint;denominator:bigint});
 export interface RateProvider {quote(from:Currency,to:Currency,date:string):RateQuote | undefined;}
-export function valueOn(book: Book,date:string,currency:Currency,fx:RateProvider) {
-  const balances = balancesOn(book,date);
+export function valueOn(book: Book,date:string,currency:Currency,fx:RateProvider,balances = balancesOn(book,date)) {
   const issues = new Set<string>();
   let known = 0n;
   for (const account of book.accounts) {

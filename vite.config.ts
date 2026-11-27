@@ -7,7 +7,11 @@ export default defineConfig({
   define:{__APP_VERSION__: JSON.stringify(metadata.version)},
   plugins: [{
     name: 'aurum-offline-shell',
+    transformIndexHtml(html) {
+      if (process.env.VITE_AURUM_PRIVATE === 'true') return html.replace(/<script>\s*try \{[\s\S]+?<\/script>/,'');
+    },
     generateBundle(_options, bundle) {
+      if (process.env.VITE_AURUM_PRIVATE === 'true') return;
       const files = ['/', '/manifest.webmanifest', '/icon-180.png', '/icon-192.png', '/icon-512.png', '/brand/meridian.png', '/brand/hallmark.png', '/brand/bearing.png', '/statement-template.csv', '/samples/round3-bank.csv', '/samples/round3-payroll.json', '/samples/round3-balance.json', ...Object.keys(bundle).map(file => '/' + file)];
       const version = createHash('sha256').update(files.join('|')).digest('hex').slice(0,12);
       this.emitFile({type:'asset', fileName:'sw.js', source:`
@@ -23,7 +27,7 @@ self.addEventListener('activate', event => {
 });
 self.addEventListener('fetch', event => {
   const url = new URL(event.request.url);
-  if (event.request.method !== 'GET' || url.origin !== self.location.origin) return;
+  if (event.request.method !== 'GET' || url.origin !== self.location.origin || url.pathname.startsWith('/api/') || url.pathname === '/api' || url.pathname.startsWith('/cdn-cgi/')) return;
   if (event.request.mode === 'navigate') {
     event.respondWith(fetch(event.request).catch(() => caches.open(cacheName).then(cache => cache.match('/'))));
   } else if (files.includes(url.pathname)) {

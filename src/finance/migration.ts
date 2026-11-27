@@ -1,4 +1,4 @@
-import {convert,type Account,type Entry} from '../core.ts';
+import {fixtureFx,convert,type Account,type Entry} from '../core.ts';
 import {accountKey, append, balancesOn, emptyBook, reversal, systemAccount, type Book, type JournalAccount, type JournalEvent} from './journal.ts';
 
 const migrationTime = '2026-11-27T00:00:00Z';
@@ -84,11 +84,12 @@ export function extraDeltas(book:Book, accounts:Account[]): Entry[] {
     }));
 }
 
-export function journalMonthlyFlows(book:Book,accounts:Account[],month:string,currency:Account['currency']) {
+export function journalMonthlyFlows(book:Book,accounts:Account[],month:string,currency:Account['currency'],fx=fixtureFx) {
   const chart = new Map(book.accounts.map(account => [account.id,account]));
   const investments = new Set(accounts.filter(account => account.kind === 'investment').map(account => accountKey(account.id)));
   const byId = new Map(book.events.map(event => [event.id,event]));
   let income = 0n, expense = 0n, investment = 0n;
+  const missing=new Set<Account['currency']>();
   for (const event of book.events) {
     if (!event.posted?.startsWith(month)) continue;
     const original = event.reverses ? byId.get(event.reverses) : event;
@@ -97,12 +98,12 @@ export function journalMonthlyFlows(book:Book,accounts:Account[],month:string,cu
     for (const line of event.postings) {
       const account = chart.get(line.account)!;
       if (account.role !== 'income' && account.role !== 'expense') continue;
-      const value = convert(-BigInt(line.units),account.currency,currency);
-      if (value === null) continue;
+      const value = convert(-BigInt(line.units),account.currency,currency,fx);
+      if (value === null) {missing.add(account.currency);continue;}
       if (invested || line.account.endsWith('/income/dividend')) investment += value;
       else if (account.role === 'income') income += value;
       else expense += value;
     }
   }
-  return {income,expense,investment};
+  return {income,expense,investment,missing:[...missing]};
 }

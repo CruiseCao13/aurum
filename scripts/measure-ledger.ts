@@ -18,10 +18,16 @@ for(const count of [1000,10000,100000]) {
     postings:[{account:'account/synthetic',units:'1299'},{account:'income',units:'-1299'}]
   }))};
   const run=()=>{
-    balancesOn(book);
-    valueOn(book,'2026-11-27','SGD',{quote:()=>undefined});
+    const current=balancesOn(book,'2026-11-27');
+    valueOn(book,'2026-11-27','SGD',{quote:()=>undefined},current);
     journalMonthlyFlows(book,accounts,'2026-11','SGD');
   };
-  console.log(JSON.stringify({count,analytics:times(run),history:times(()=>{balancesOn(book,'2026-10-31');}),
+  const current=balancesOn(book,'2026-11-27');
+  const total=valueOn(book,'2026-11-27','SGD',{quote:()=>undefined},current);
+  const flows=journalMonthlyFlows(book,accounts,'2026-11','SGD');
+  const readDerived=times(()=>{
+    if(current.get('account/synthetic')!==total.total || flows.income<=0n) throw new Error('Invalid projection');
+  });
+  console.log(JSON.stringify({count,analytics:times(run),cachedProjection:readDerived,history:times(()=>{balancesOn(book,'2026-10-31');}),
     rssMB:+(process.memoryUsage().rss/1024/1024).toFixed(1)}));
 }
