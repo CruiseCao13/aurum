@@ -42,3 +42,10 @@
 - Added an isolated private Worker API, Access JWT verification, D1 migrations and atomic/idempotent revision commits. Added private R2 document encryption and independently verifiable portable archives.
 - Added an online private UI, empty initial workspace, explicit pending and conflict states, refined type and reusable journal projections, and a waiting update notice for the synthetic PWA.
 - Added a dormant quote-only Moomoo adapter validated with synthetic replies and an iOS client roadmap. See [Round 5 verification](docs/ROUND5-VERIFICATION.md) for acceptance boundaries.
+
+## V0.4.0-alpha.1
+
+- Added narrowly scoped financial append, indexed projections, pagination, statement-difference reconciliation and an opt-in private browser build.
+- Added segmented encrypted V2 archives, independent SQLite restore and bounded daily backup execution.
+- Added optional Moomoo quote-only consent and an encrypted token store. Live verification remains pending. Hardened existing synthetic PDF text extraction.
+- Added isolated Cloudflare steps and SwiftUI/Android storage and API boundaries.
