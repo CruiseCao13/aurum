@@ -85,11 +85,11 @@ test('capture preview, accounting, duplicate guard and undo', async ({page}) => 
   const review = page.getByRole('dialog');
   await expect(review).toContainText('123.45');
   await review.getByRole('button',{name:'Confirm and post'}).click();
-  await expect(page.getByRole('status')).toContainText('Entry posted');
+  await expect(page.getByRole('status').filter({hasText:'Entry posted'})).toBeVisible();
   await page.getByRole('button',{name:'Review entry'}).click();
   await expect(page.getByRole('alert')).toContainText('matching entry');
   await page.getByRole('button',{name:'Undo',exact:true}).click();
-  await expect(page.getByRole('status')).toContainText('Entry reversed');
+  await expect(page.getByRole('status').filter({hasText:'Entry reversed'})).toBeVisible();
   await go(page,'Overview');
   await expect(page.locator('.net-number')).toHaveText(/SGD\s+132,460/);
 });
@@ -100,7 +100,7 @@ test('PWA caches the production shell for offline reload', async ({page,context}
   await expect.poll(() => page.evaluate(() => !!navigator.serviceWorker.controller)).toBe(true);
   await context.setOffline(true);
   await page.reload();
-  await expect(page.getByRole('status')).toContainText('Offline');
+  await expect(page.getByRole('status').filter({hasText:'Offline'})).toBeVisible();
   await go(page,'Assets');
   await expect(page.getByRole('button',{name:/Everyday account/})).toBeVisible();
 });

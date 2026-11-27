@@ -24,6 +24,8 @@ for(const sample of examples) test('Published PDF deposit table: '+sample.file,{
   const {document}=await prepareEvidenceFile(new File([readFileSync(join(folder,sample.file))],sample.file),checkedAt);
   assert.deepEqual(document.rows.map(row=>[row.posted,row.currency,row.amount,row.observedBalance??null]),sample.rows);
   assert.deepEqual([document.report.opening,document.report.closing],[sample.opening,sample.closing]);
+  // Both publishers' examples print DBS Autosave for the extracted account.
+  assert.equal(document.report.institution,'DBS');
   assert.deepEqual(document.statementCheck,{discrepancy:'0',mismatch:sample.mismatch});
   assert.equal(cleanStatement(document),!sample.mismatch.length);
 });

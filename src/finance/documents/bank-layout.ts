@@ -101,7 +101,7 @@ function printedDate(value:string,range?:Range):string {
 }
 
 function statementRange(lines:TextLine[]):Range {
-  const content=lines.map(lineText);
+  const content=lines.map(line=>lineText(line).replace(/\s+/g,' '));
   const explicit=content.flatMap(line=>{
     const match=new RegExp('('+dateToken+')\\s*(?:to|through|[–—])\\s*('+dateToken+')','i').exec(line);
     return match?[{from:printedDate(match[1]),to:printedDate(match[2])}]:[];
@@ -142,7 +142,11 @@ export function geometryBankStatement(lines:TextLine[]):ExtractedDocument {
   if(!headerIndices.length) throw new UnsupportedLayout();
   const range=statementRange(lines);
   const activityRange=adjacentRange(range);
-  const institution=ocbc?'OCBC':imprint.some(text=>/^POSB(?:$|[ \u2013\u2014-])/i.test(text))?'POSB':'DBS';
+  const firstHeader=headerIndices[0];
+  const accountBrand=lines.slice(Math.max(0,firstHeader-8),firstHeader)
+    .filter(line=>line.page===lines[firstHeader].page&&accountPattern.test(lineText(line)))
+    .map(line=>/^(DBS|POSB)\s/i.exec(lineText(line))?.[1].toUpperCase()).filter(Boolean).at(-1);
+  const institution=ocbc?'OCBC':accountBrand??(imprint.some(text=>/^POSB(?:$|[ \u2013\u2014-])/i.test(text))?'POSB':'DBS');
   const accountCodes=new Set<string>();
   const rows:BankRow[]=[];
   const mismatch:string[]=[];
