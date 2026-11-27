@@ -58,10 +58,11 @@ export function UnifiedImportPanel({revision,refresh,zh,masked,chart}:{revision:
             bytes:encode(new Uint8Array(await file.arrayBuffer()))});
           nextRevision=result.revision;saved++;
         } catch(error) {
+          if(error instanceof LedgerHttpError&&error.code==='duplicate_original') {skipped++;continue;}
           if(error instanceof LedgerHttpError && error.status===409) {
             await synchronize();
-            setMessage(tr('Stopped after '+saved+' files. A duplicate or another change needs review.',
-              '已保存 '+saved+' 份文件。请检查重复文件或其他会话的变更。'));
+            setMessage(tr('Stopped after '+saved+' files. Another session changed your data.',
+              '已保存 '+saved+' 份文件。其他会话变更了数据，请刷新后继续。'));
             return;
           }
           await synchronize();
@@ -101,7 +102,7 @@ export function UnifiedImportPanel({revision,refresh,zh,masked,chart}:{revision:
             return <div key={doc.id}>
               {context.originals.includes(doc.id)?<a className="secondary compact" href={'/api/v2/evidence/originals/'+doc.id} download={doc.name}>{tr('Download original','下载原件')}</a>:
                 <p className="muted">{tr('Original unavailable','原件缺失')}</p>}
-              <p>{doc.status==='parsed'?tr((doc.rows?.length??0)+' extracted transaction rows','提取 '+(doc.rows?.length??0)+' 笔交易'):tr('Needs manual review','需人工核对')}</p>
+              <p>{doc.status==='parsed'?doc.brokerage?tr(doc.brokerage.broker+' · '+doc.brokerage.fills.length+' executions',doc.brokerage.broker+' · '+doc.brokerage.fills.length+' 笔成交'):tr((doc.rows?.length??0)+' extracted transaction rows','提取 '+(doc.rows?.length??0)+' 笔交易'):tr('Needs manual review','需人工核对')}</p>
               {error&&<p className="message error">{tr('Statement has an unreconciled difference.','账单存在未对平差额。')}</p>}
               {report?.canAnchor&&<button className="secondary compact" disabled={busy} onClick={()=>action({action:'anchor',id:doc.id})}>
                 {tr('Use verified opening balance','采用已核对期初余额')}</button>}

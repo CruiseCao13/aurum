@@ -1,12 +1,12 @@
 import type {BankRow,EvidenceDocument} from '../evidence.ts';
-import {amount,calendar,cellsFor,columns,field,lineText,period} from './layout.ts';
+import {amount,calendar,cellsFor,columns,documentMoment,field,lineText,period,timeZone} from './layout.ts';
 import {UnsupportedLayout,type TextLine} from './pdf-text.ts';
 import {currencies, type Currency} from '../../core.ts';
 
 const header = ['Transaction Date','Posting Date','Value Date','Transaction Reference','Description','Withdrawal','Deposit','Balance'];
 const accountId = /^[a-zA-Z0-9_.:-]{1,80}$/;
 
-export type ExtractedDocument = Pick<EvidenceDocument,'parser'|'rows'|'report'|'payroll'|'wealth'|'statementCheck'|'reportLocator'>;
+export type ExtractedDocument = Pick<EvidenceDocument,'parser'|'rows'|'report'|'payroll'|'wealth'|'statementCheck'|'reportLocator'|'brokerage'>;
 
 export function bankStatement(lines:TextLine[]):ExtractedDocument {
   const posb = lines.some(line => /^POSB (?:Bank )?Statement of Account$/i.test(lineText(line)));
@@ -18,6 +18,7 @@ export function bankStatement(lines:TextLine[]):ExtractedDocument {
   const currency = field(lines,'Currency:') as Currency;
   if (!accountId.test(account) || !currencies.includes(currency)) throw new Error('invalidStatementAccount');
   const range = period(field(lines,'Statement Period:'));
+  const zone = timeZone(lines);
   const opening = amount(field(lines,'Balance Brought Forward:'));
   const closing = amount(field(lines,'Balance Carried Forward:'));
   const report = {format:'aurum-balance-v1' as const,institution,account,currency,...range,opening:String(opening),closing:String(closing)};
@@ -42,8 +43,9 @@ export function bankStatement(lines:TextLine[]):ExtractedDocument {
       continue;
     }
     if (!accountId.test(reference) || Boolean(withdrawal) === Boolean(deposit)) throw new Error('malformedStatementRow');
-    const activity = calendar(trade);
-    const booking = calendar(posted);
+    const activity = documentMoment(trade,zone);
+    const booked = documentMoment(posted,zone);
+    const booking = booked.date;
     if (booking < range.from || booking > range.to || booking < lastDay) throw new Error('invalidStatementBookingDate');
     lastDay = booking;
     const delta = amount(withdrawal || deposit);
@@ -53,11 +55,14 @@ export function bankStatement(lines:TextLine[]):ExtractedDocument {
     const locator = `P${page}:R${++row}`;
     if (previous+signed !== running) mismatch.push(locator);
     previous = running;
-    const type = /^SALARY\b/i.test(description) && signed > 0n ? 'salary' :
+    const explicit=/^INTERNAL TRANSFER (TO|FROM) ([A-Za-z0-9_.:-]+) REF ([A-Za-z0-9_.:-]+)$/i.exec(description);
+    const transfer=explicit&&((explicit[1].toUpperCase()==='TO')===(signed<0n));
+    const type = transfer?'transfer':/^(?:GIRO )?SALARY\b/i.test(description) && signed > 0n ? 'salary' :
       /^INTEREST\b/i.test(description) && signed > 0n ? 'interest' :
-      /^CARD PURCHASE\b/i.test(description) && signed < 0n ? 'expense' : 'unknown';
-    rows.push({institution,account,reference,activity:{date:activity},posted:booking,value:value ? calendar(value) : undefined,
-      currency,amount:String(signed),balance:String(running),type,description,location:{page,row,y:Math.round(line.y)}});
+      /^(?:CARD PURCHASE|DEBIT CARD PURCHASE)\b/i.test(description) && signed < 0n ? 'expense' : 'unknown';
+    rows.push({institution,account,reference,activity,posted:booking,booking:'instant' in booked?booked:undefined,value:value ? calendar(value) : undefined,
+      currency,amount:String(signed),balance:String(running),type,description,
+      counterparty:transfer?explicit[2]:undefined,transferRef:transfer?explicit[3]:undefined,location:{page,row,y:Math.round(line.y)}});
   }
   if (!headers || rows.length > 250 || new Set(rows.map(row => row.reference)).size !== rows.length) throw new Error('invalidStatementTable');
   const discrepancy = closing-opening-rows.reduce((sum,row) => sum+BigInt(row.amount),0n);

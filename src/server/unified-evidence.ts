@@ -5,7 +5,7 @@ import {Files,maxUnifiedFileBytes,supportedFile} from './archive.ts';
 import {decode,sha256} from './crypto.ts';
 import {HttpError} from './state.ts';
 import {bankRows,documentSchema,emptyEvidence,evidenceSchema,rowLocator,stageBatch,validateEvidence,type Evidence} from '../finance/evidence.ts';
-import {confirmBatch,decide,exceptions,reconcileBalance,undoBatch,undoDecision} from '../finance/reconciliation.ts';
+import {confirmBatch,decide,exceptions,undoBatch,undoDecision} from '../finance/reconciliation.ts';
 import {acceptAnchor,canAnchor} from '../finance/history.ts';
 import type {Book} from '../finance/journal.ts';
 import {singaporeDate} from '../core.ts';
@@ -42,14 +42,19 @@ export class UnifiedEvidence {
     return (await this.db.prepare('SELECT id FROM ledger_original').all<{id:string}>()).results.map(row=>row.id);
   }
   async workspace() {
-    const book=await this.ledger.matchingBook();
     const evidence=await this.evidence();
+    const book=await this.ledger.matchingBook(evidence);
+    const verified=await this.ledger.evidenceBalances(evidence.documents);
     const reports=evidence.documents.flatMap(doc=>{
       if(!doc.report) return [];
-      const balance=reconcileBalance(book,doc.report);
-      return [{id:doc.id,canAnchor:canAnchor(book,evidence,doc,singaporeDate()),result:balance?{
-        status:balance.status,difference:String(balance.difference),openingDifference:String(balance.openingDifference)
-      }:null}];
+      const balance=verified.get(doc.id);
+      const difference=balance?.available?BigInt(doc.report.closing)-BigInt(doc.report.opening)-balance.movement:null;
+      const openingDifference=balance?.available?BigInt(doc.report.opening)-balance.opening:null;
+      return [{id:doc.id,canAnchor:!!balance&&!balance.hasEarlier&&canAnchor(book,evidence,doc,singaporeDate()),
+        result:difference===null||openingDifference===null?null:{
+          status:!difference&&!openingDifference?'verified':'unresolved',
+          difference:String(difference),openingDifference:String(openingDifference)
+        }}];
     });
     return {evidence,exceptions:exceptions(book,evidence),reports,originals:await this.originalIds()};
   }
@@ -118,7 +123,7 @@ export class UnifiedEvidence {
     if(!existing&&evidence.batches.some(item=>item.id===batch)) throw new HttpError(409,'duplicate_batch');
     const next:Evidence=existing?evidence:{...evidence,documents:[...evidence.documents,document],
       batches:[...evidence.batches,{id:batch,at,documents:[document.id],status:'pending',events:[]}]};
-    const validated=this.checked(next,await this.ledger.matchingBook());
+    const validated=this.checked(next,await this.ledger.matchingBook(next));
     const record={id:document.id,mime,size:bytes.length,stored_at:at};
     await files.save(record,bytes);
     const result=await this.ledger.commit(move,{},undefined,{writes:[this.metadataWrite(validated),this.fileWrite(record,move.revision+1)]});
@@ -129,8 +134,9 @@ export class UnifiedEvidence {
     if(replay) return replay;
     const input=actionSchema.safeParse(raw);
     if(!input.success) throw new HttpError(422,'invalid_evidence_action');
-    const [book,evidence]=await Promise.all([this.ledger.matchingBook(),this.evidence()]);
+    const evidence=await this.evidence();
     const at=new Date().toISOString(),item=input.data;
+    const book=await this.ledger.matchingBook(evidence,item.action==='anchor'?evidence.documents.find(doc=>doc.id===item.id):undefined);
     let result:{book:Book;evidence:Evidence};
     try {
       if(item.action==='resolve'&&item.choice==='loan') {
@@ -140,11 +146,11 @@ export class UnifiedEvidence {
           throw new Error('invalid_loan_account');
         }
       }
-      if(item.action==='resolve') result=decide(book,evidence,item.id,item.choice,'review/'+crypto.randomUUID(),at,item.counter);
-      else if(item.action==='confirm') result=confirmBatch(book,evidence,item.id,at);
+      if(item.action==='resolve') result=decide(book,evidence,item.id,item.choice,'review/'+crypto.randomUUID(),at,item.counter,false);
+      else if(item.action==='confirm') result=confirmBatch(book,evidence,item.id,at,false);
       else if(item.action==='anchor') result=acceptAnchor(book,evidence,item.id,at);
-      else if(item.action==='reverse') result=undoBatch(book,evidence,item.id,at);
-      else result=undoDecision(book,evidence,item.id,'undo-review/'+crypto.randomUUID(),at);
+      else if(item.action==='reverse') result=undoBatch(book,evidence,item.id,at,false);
+      else result=undoDecision(book,evidence,item.id,'undo-review/'+crypto.randomUUID(),at,false);
     } catch {throw new HttpError(422,'invalid_evidence_action');}
     return this.ledger.commit(move,{},undefined,{
       writes:[this.metadataWrite(result.evidence)],

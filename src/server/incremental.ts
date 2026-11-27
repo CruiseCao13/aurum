@@ -2,8 +2,9 @@ import type {LedgerSession,LedgerStatement,LedgerStorage} from './ledger-storage
 import {singaporeDate} from '../core.ts';
 import {append,type Book,type JournalAccount,type JournalEvent} from '../finance/journal.ts';
 import {commandSchema,pageLimit,type FlowKind,type LedgerCommand,type LedgerPage,type LedgerView} from '../finance/incremental.ts';
-import {validateEvidence,type Evidence} from '../finance/evidence.ts';
+import {bankSource,validateEvidence,type Evidence,type EvidenceDocument} from '../finance/evidence.ts';
 import type {FileRecord} from './repository.ts';
+import {flowValues} from '../finance/report.ts';
 import {HttpError} from './state.ts';
 
 type Head={revision:number;sequence:number;mode:'empty'|'active'|'restoring';restore_id:string|null;restore_part:number;restore_hash:string|null;restore_through:number|null;restore_chart_parts:number|null;restore_metadata:string};
@@ -133,7 +134,7 @@ export class IncrementalLedger {
     const head=header.results[0] as unknown as Head;
     if(head.mode==='restoring'||Number(legacy.results[0].revision)>0) throw new HttpError(409,'workspace_unavailable');
     const proof=parseRows<Evidence>(evidence.results as Row[])[0];
-    return {through:head.sequence,accounts:parseRows<JournalAccount>(chart.results as Row[]).sort((a,b)=>Number(Boolean(a.componentOf))-Number(Boolean(b.componentOf))),
+    return {through:head.sequence,revision:head.revision,accounts:parseRows<JournalAccount>(chart.results as Row[]).sort((a,b)=>Number(Boolean(a.componentOf))-Number(Boolean(b.componentOf))),
       evidence:proof.documents.length?proof:undefined,legacy:parseRows<unknown>(metadata.results as Row[])[0],
       originals:files.results.length?files.results as unknown as FileRecord[]:undefined};
   }
@@ -168,18 +169,53 @@ export class IncrementalLedger {
     }
     return this.head();
   }
-  async matchingBook():Promise<Book> {
-    const head=await this.assertReadable();
-    if(head.sequence>5000) throw new HttpError(413,'matching_history_limit');
-    return this.bookAt(head.sequence);
-  }
-  async bookAt(through:number):Promise<Book> {
-    if(through>5000) throw new HttpError(413,'matching_history_limit');
-    const [chart,events]=await this.db.batch<Row>([
-      this.db.prepare('SELECT payload FROM ledger_chart ORDER BY id'),
-      this.db.prepare('SELECT payload FROM ledger_event WHERE seq<=? ORDER BY seq').bind(through)
+  async matchingBook(evidence:Evidence,anchor?:EvidenceDocument):Promise<Book> {
+    await this.assertReadable();
+    const keys=distinct(evidence.documents.flatMap(doc=>doc.rows?.map(bankSource)??[]));
+    const identities=distinct([...evidence.links.map(link=>link.event),
+      ...evidence.batches.flatMap(batch=>batch.events),
+      ...evidence.decisions.flatMap(item=>item.event?[item.event]:[])]);
+    const selected=this.db.prepare(`WITH picked AS (
+      SELECT value AS id FROM json_each(?)
+      UNION SELECT s.event_id AS id FROM json_each(?) k JOIN ledger_source s ON s.id=k.value
+    ), context AS (
+      SELECT id FROM picked
+      UNION SELECT e.id FROM picked JOIN ledger_event e ON e.reverses=picked.id
+      UNION SELECT e.reverses FROM picked JOIN ledger_event e ON e.id=picked.id WHERE e.reverses IS NOT NULL
+    )
+    SELECT e.seq,e.payload FROM context JOIN ledger_event e ON e.id=context.id ORDER BY e.seq`)
+      .bind(json(identities),json(keys));
+    const [chart,matching]=await this.db.batch<Row&{seq?:number}>([
+      this.db.prepare('SELECT payload FROM ledger_chart ORDER BY id'),selected
     ]);
-    return {version:2,accounts:parseRows<JournalAccount>(chart.results),events:parseRows<JournalEvent>(events.results)};
+    const events=new Map(matching.results.map(row=>[row.seq!,row.payload]));
+    if(anchor?.report) {
+      // An opening anchor must see existing account history, including any unrelated manual postings.
+      const rows=await this.db.prepare(`SELECT e.seq,e.payload FROM ledger_line l JOIN ledger_event e ON e.seq=l.seq
+        WHERE l.account=? AND (e.posted IS NULL OR e.posted<=?) ORDER BY l.seq LIMIT ?`)
+        .bind('account/'+anchor.report.account,anchor.report.to,(anchor.rows?.length??0)+1).all<Row&{seq:number}>();
+      for(const row of rows.results) events.set(row.seq,row.payload);
+    }
+    return {version:2,accounts:parseRows<JournalAccount>(chart.results),
+      events:[...events].sort(([a],[b])=>a-b).map(([,payload])=>JSON.parse(payload) as JournalEvent)};
+  }
+  async evidenceBalances(documents:EvidenceDocument[]) {
+    const ranges=documents.flatMap(doc=>doc.report?[{id:doc.id,account:'account/'+doc.report.account,
+      currency:doc.report.currency,from:doc.report.from,to:doc.report.to}]:[]);
+    const balances=new Map(ranges.map(item=>[item.id,{opening:0n,movement:0n,available:false,hasEarlier:false}]));
+    if(!ranges.length) return balances;
+    const rows=await this.db.prepare(`SELECT r.value->>'$.id' AS id,d.day,d.units FROM json_each(?) r
+      JOIN ledger_chart c ON c.id=r.value->>'$.account' AND c.payload->>'$.currency'=r.value->>'$.currency'
+      LEFT JOIN ledger_day d ON d.account=c.id AND d.day<=r.value->>'$.to' ORDER BY id,d.day`)
+      .bind(json(ranges)).all<{id:string;day:string|null;units:string|null}>();
+    const starts=new Map(ranges.map(item=>[item.id,item.from]));
+    for(const row of rows.results) {
+      const item=balances.get(row.id)!;item.available=true;
+      if(row.day===null||row.units===null) continue;
+      if(row.day<starts.get(row.id)!) {item.opening+=BigInt(row.units);item.hasEarlier=true;}
+      else item.movement+=BigInt(row.units);
+    }
+    return balances;
   }
   private async transitDays(ids:string[]) {
     const rows=(await this.db.prepare('SELECT account,day,units FROM ledger_day WHERE account IN (SELECT value FROM json_each(?)) ORDER BY account,day LIMIT 10001')
@@ -254,11 +290,20 @@ export class IncrementalLedger {
         add(months,key(event.posted.slice(0,7),account.currency,kind),-units);
       }
     }
-    const [oldTotals,oldDays,oldMonths]=await this.db.batch<Record<string,unknown>>([
+    const entries=rows.map(row=>row.event);
+    const financial=flowValues(book.accounts,entries,book.events);
+    const financialKeys=financial.map(row=>[row.day,row.currency,row.kind,row.category]);
+    const [oldTotals,oldDays,oldMonths,oldFinancial]=await this.db.batch<Record<string,unknown>>([
       this.db.prepare('SELECT account,units FROM ledger_total WHERE account IN (SELECT value FROM json_each(?))').bind(json([...totals.keys()])),
       this.db.prepare("SELECT t.account,t.day,t.units FROM json_each(?) j JOIN ledger_day t ON t.account=j.value->>0 AND t.day=j.value->>1").bind(json([...days.keys()].map(value=>JSON.parse(value)))),
-      this.db.prepare("SELECT t.month,t.currency,t.kind,t.units FROM json_each(?) j JOIN ledger_month t ON t.month=j.value->>0 AND t.currency=j.value->>1 AND t.kind=j.value->>2").bind(json([...months.keys()].map(value=>JSON.parse(value))))
+      this.db.prepare("SELECT t.month,t.currency,t.kind,t.units FROM json_each(?) j JOIN ledger_month t ON t.month=j.value->>0 AND t.currency=j.value->>1 AND t.kind=j.value->>2").bind(json([...months.keys()].map(value=>JSON.parse(value)))),
+      this.db.prepare("SELECT t.* FROM json_each(?) j JOIN ledger_report_day t ON (t.day,t.currency,t.kind,t.category)=(j.value->>0,j.value->>1,j.value->>2,j.value->>3)").bind(json(financialKeys))
     ]);
+    const existingFinancial=new Map(oldFinancial.results.map(row=>[key(String(row.day),String(row.currency),String(row.kind),String(row.category)),BigInt(String(row.units))]));
+    if(financial.length) output.push(this.db.prepare("INSERT INTO ledger_report_day SELECT value->>0,value->>1,value->>2,value->>3,value->>4 FROM json_each(?) WHERE true ON CONFLICT(day,currency,kind,category) DO UPDATE SET units=excluded.units")
+      .bind(json(financial.map((row,index)=>[...financialKeys[index],
+        String(BigInt(row.units)+(existingFinancial.get(json(financialKeys[index]))??0n))]))));
+
     for(const item of oldTotals.results) add(totals,String(item.account),BigInt(String(item.units)));
     for(const item of oldDays.results) add(days,key(String(item.account),String(item.day)),BigInt(String(item.units)));
     for(const item of oldMonths.results) add(months,key(String(item.month),String(item.currency),String(item.kind)),BigInt(String(item.units)));

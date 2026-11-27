@@ -2,6 +2,7 @@ import Papa from 'papaparse';
 import {z} from 'zod';
 import {currencies, isDate, parseAmount} from '../core.ts';
 import {decimal,exactDecimal,moment,type Book} from './journal.ts';
+import {brokerageSchema} from './broker.ts';
 import {payroll,payrollTotals} from './payroll.ts';
 
 const identifier = z.string().min(1).max(100);
@@ -34,6 +35,7 @@ const fileName = z.string().min(1).max(200);
 export const documentSchema = z.strictObject({
   id:hash, name:fileName, importedAt:timestamp,
   format:z.enum(['csv','payroll','balance','pdf','image','image-note','unsupported']),
+  brokerage:brokerageSchema.optional(),
   parser:identifier, status:z.enum(['parsed','unsupported']),
   wealth:z.strictObject({asOf:date,positions:z.array(z.strictObject({
     account:identifier,product:identifier,currency:accountCurrency,balance:minor,locator:identifier})).min(1).max(250)}).optional(),
@@ -184,7 +186,7 @@ export function validateEvidence(raw:unknown,book:Book): Evidence {
     throw new Error('invalidEvidence');
   }
   for (const document of data.documents) {
-    const matched = document.format === 'pdf' ? Boolean(document.report || document.payroll || document.wealth) :
+    const matched = document.format === 'pdf' ? Boolean(document.report || document.payroll || document.wealth || document.brokerage) :
       document.format === 'csv' ? Boolean(document.rows?.length) :
       document.format === 'payroll' ? Boolean(document.payroll) :
       document.format === 'balance' ? Boolean(document.report) :

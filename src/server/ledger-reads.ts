@@ -2,7 +2,7 @@ import {z} from 'zod';
 import {currencies,valuation,type Currency,type Fx} from '../core.ts';
 import {eventSchema,type JournalAccount,type JournalEvent} from '../finance/journal.ts';
 import {day,eventId} from '../finance/incremental.ts';
-import {ledgerReport} from '../finance/report.ts';
+import {flowValues,summarizedReport,type ReportFlow} from '../finance/report.ts';
 import type {LedgerStorage} from './ledger-storage.ts';
 import type {IncrementalLedger} from './incremental.ts';
 import {legacySchema} from './unified-evidence.ts';
@@ -67,24 +67,60 @@ export class LedgerReads {
   async report(from:string,to:string) {
     if(!day.safeParse(from).success||!day.safeParse(to).success||from>to) throw new HttpError(400,'invalid_range');
     const session=this.storage.withSession('first-primary');
-    const [head,legacy,chart,daily,range,originals]=await session.batch<Record<string,unknown>>([
-      session.prepare('SELECT revision,mode FROM ledger_head'),
-      session.prepare('SELECT revision FROM workspace'),
+    const before=await this.ledger.assertReadable();
+    const [chart,baseline]=await session.batch<Record<string,unknown>>([
       session.prepare('SELECT payload FROM ledger_chart ORDER BY id'),
-      session.prepare('SELECT account,units FROM ledger_day WHERE day<=? LIMIT 100001').bind(to),
-      session.prepare('SELECT payload FROM ledger_event WHERE posted BETWEEN ? AND ? ORDER BY posted,seq LIMIT 10001').bind(from,to),
-      session.prepare('SELECT src.payload FROM ledger_event reversal JOIN ledger_event src ON src.id=reversal.reverses WHERE reversal.posted BETWEEN ? AND ? LIMIT 10001').bind(from,to)
+      session.prepare('SELECT through FROM ledger_report_baseline')
     ]);
-    if(head.results[0].mode==='restoring'||Number(legacy.results[0].revision)>0) throw new HttpError(409,'workspace_unavailable');
-    if(daily.results.length>100000||range.results.length>10000) throw new HttpError(413,'report_window_limit');
-    const balances=new Map<string,bigint>();
-    for(const row of daily.results) {
-      const account=String(row.account);
-      balances.set(account,(balances.get(account)??0n)+BigInt(String(row.units)));
+    const accounts=chart.results.map(row=>JSON.parse(String(row.payload)) as JournalAccount);
+    const balances=new Map<string,bigint>(),opening=new Map<string,bigint>();
+    // Walk aggregates by key. Never use SQLite REAL or floating-point SUM for money.
+    let account='',date='';
+    for(;;) {
+      const page=(await session.prepare(`SELECT account,day,units FROM ledger_day WHERE (account,day)>(?,?)
+        AND day<=? ORDER BY account,day LIMIT 1000`).bind(account,date,to)
+        .all<{account:string;day:string;units:string}>()).results;
+      for(const row of page) {
+        const units=BigInt(row.units);
+        balances.set(row.account,(balances.get(row.account)??0n)+units);
+        if(row.day<from) opening.set(row.account,(opening.get(row.account)??0n)+units);
+      }
+      if(page.length<1000) break;
+      ({account,day:date}=page.at(-1)!);
     }
-    return {revision:Number(head.results[0].revision),...ledgerReport(
-      chart.results.map(row=>JSON.parse(String(row.payload)) as JournalAccount),balances,
-      range.results.map(row=>JSON.parse(String(row.payload)) as JournalEvent),
-      originals.results.map(row=>JSON.parse(String(row.payload)) as JournalEvent),from,to)};
+    const flows:ReportFlow[]=[];
+    let flowKey:[string,string,string,string]=['','','',''];
+    for(;;) {
+      const page=(await session.prepare(`SELECT day,currency,kind,category,units FROM ledger_report_day
+        WHERE day BETWEEN ? AND ? AND (day,currency,kind,category)>(?,?,?,?) ORDER BY day,currency,kind,category LIMIT 1000`)
+        .bind(from,to,...flowKey).all<ReportFlow>()).results;
+      flows.push(...page);
+      if(page.length<1000) break;
+      const last=page.at(-1)!;flowKey=[last.day,last.currency,last.kind,last.category];
+    }
+    // The bounded pages below apply only to the pre-upgrade immutable prefix.
+    const oldThrough=Number(baseline.results[0].through);
+    let posted=from,seq=0;
+    while(oldThrough>0) {
+      const page=(await session.prepare(`SELECT e.seq,e.posted,e.payload,src.payload AS original FROM ledger_event e
+        LEFT JOIN ledger_event src ON src.id=e.reverses WHERE e.seq<=? AND e.posted BETWEEN ? AND ?
+        AND (e.posted,e.seq)>(?,?) ORDER BY e.posted,e.seq LIMIT 512`)
+        .bind(oldThrough,from,to,posted,seq).all<{seq:number;posted:string;payload:string;original:string|null}>()).results;
+      flows.push(...flowValues(accounts,page.map(row=>JSON.parse(row.payload) as JournalEvent),
+        page.flatMap(row=>row.original?[JSON.parse(row.original) as JournalEvent]:[])));
+      if(page.length<512) break;
+      ({seq,posted}=page.at(-1)!);
+    }
+    if((await this.ledger.assertReadable()).revision!==before.revision) throw new HttpError(409,'revision_conflict');
+    const previous=summarizedReport(accounts,opening,[],from,from);
+    const current=summarizedReport(accounts,balances,flows,from,to,previous.currencies.map(row=>row.currency));
+    const byCurrency=new Map(previous.currencies.map(row=>[row.currency,row.net]));
+    return {revision:before.revision,...current,wealth:current.currencies.map(row=>{
+      const opening=byCurrency.get(row.currency)??'0';
+      const change=BigInt(row.net)-BigInt(opening);
+      const uncertain=Boolean(current.unclassified||previous.unclassified);
+      return {currency:row.currency,opening,change:uncertain?null:String(change),
+        other:uncertain?null:String(change-BigInt(row.savings)-BigInt(row.realized)-BigInt(row.investmentCash))};
+    })};
   }
 }

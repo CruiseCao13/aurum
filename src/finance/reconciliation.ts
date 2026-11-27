@@ -70,7 +70,7 @@ function bankEvent(header:Header,account:JournalAccount,row:BankRow):Batch {
   return {accounts:[offset],events:[pair(header,kind,amount > 0n ? account : offset,amount > 0n ? offset : account,amount > 0n ? amount : -amount)]};
 }
 
-export function confirmBatch(book:Book,evidence:Evidence,id:string,at:string) {
+export function confirmBatch(book:Book,evidence:Evidence,id:string,at:string, checkTransit=true) {
   const batch = evidence.batches.find(item => item.id === id);
   if (!batch || batch.status === 'reversed') throw new Error('invalidEvidence');
   if (batch.status === 'confirmed') return {book,evidence};
@@ -177,7 +177,7 @@ export function confirmBatch(book:Book,evidence:Evidence,id:string,at:string) {
       }
     }
   }
-  const posted = append(book,accounts,events);
+  const posted = append(book,accounts,events,checkTransit);
   const next:Evidence = {...evidence,links,batches:evidence.batches.map(item => item.id === id
     ? {...item,status:'confirmed',events:events.map(event => event.id)} : item)};
   return {book:posted,evidence:validateEvidence(next,posted)};
@@ -209,7 +209,7 @@ export function exceptions(book:Book,evidence:Evidence):Exception[] {
   return result;
 }
 
-export function decide(book:Book,evidence:Evidence,itemId:string,action:Choice,id:string,at:string,counterAccount?:string) {
+export function decide(book:Book,evidence:Evidence,itemId:string,action:Choice,id:string,at:string,counterAccount?:string, checkTransit=true) {
   const item = exceptions(book,evidence).find(candidate => candidate.id === itemId);
   if (!item || (action !== 'defer' && item.reason !== 'unknown' && item.reason !== 'transfer') || evidence.decisions.some(decision => decision.id === id)) throw new Error('invalidEvidence');
   const original = book.events.find(event => event.id === item.event);
@@ -228,30 +228,30 @@ export function decide(book:Book,evidence:Evidence,itemId:string,action:Choice,i
         action !== (debit ? 'expense' : 'income'))) throw new Error('invalidEvidence');
     event = pair({id,posted:original.posted!,recordedAt:at,sourceKeys:[],memo:original.memo},
       'classify',debit ? other : suspense,debit ? suspense : other,debit ? -BigInt(item.row.amount) : BigInt(item.row.amount));
-    next = append(book,[other],[event]);
+    next = append(book,[other],[event],checkTransit);
   }
   const decision:Decision = {id,item:itemId,at,action,event:event?.id};
   const links = event ? [...evidence.links,{document:item.document,locator:item.locator,event:event.id}] : evidence.links;
   return {book:next,evidence:validateEvidence({...evidence,links,decisions:[...evidence.decisions,decision]},next)};
 }
 
-export function undoDecision(book:Book,evidence:Evidence,itemId:string,id:string,at:string) {
+export function undoDecision(book:Book,evidence:Evidence,itemId:string,id:string,at:string, checkTransit=true) {
   const previous = latestDecision(evidence,itemId);
   if (!previous) throw new Error('invalidEvidence');
   const original = book.events.find(event => event.id === previous.event);
   const event = original ? reversal(original,id,original.posted!,at) : undefined;
-  const next = event ? append(book,[],[event]) : book;
+  const next = event ? append(book,[],[event],checkTransit) : book;
   const decision:Decision = {id,item:itemId,at,action:'undo',event:event?.id,reverses:previous.id};
   return {book:next,evidence:validateEvidence({...evidence,decisions:[...evidence.decisions,decision]},next)};
 }
 
-export function undoBatch(book:Book,evidence:Evidence,id:string,at:string) {
+export function undoBatch(book:Book,evidence:Evidence,id:string,at:string, checkTransit=true) {
   const batch = evidence.batches.find(item => item.id === id);
   if (!batch || batch.status !== 'confirmed') throw new Error('invalidEvidence');
   const batchRows = locatedRows(evidence.documents.filter(doc => batch.documents.includes(doc.id)));
   if (batchRows.some(item => latestDecision(evidence,bankSource(item.row))?.event)) throw new Error('undoClassificationFirst');
   const events = book.events.filter(event => batch.events.includes(event.id));
-  const next = append(book,[],events.map((event,index) => reversal(event,'revoke/'+id+'/'+index,event.posted!,at)));
+  const next = append(book,[],events.map((event,index) => reversal(event,'revoke/'+id+'/'+index,event.posted!,at)),checkTransit);
   return {book:next,evidence:validateEvidence({...evidence,batches:evidence.batches.map(item => item.id === id
     ? {...item,status:'reversed',reversedAt:at} : item)},next)};
 }

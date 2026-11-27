@@ -14,6 +14,9 @@ import {migrateLegacy} from '../src/finance/migration.ts';
 import {bankHeader,stageBatch,emptyEvidence} from '../src/finance/evidence.ts';
 import {confirmBatch,decide,exceptions} from '../src/finance/reconciliation.ts';
 import {exchange,movement,valueOn} from '../src/finance/operations.ts';
+import {SegmentedArchives} from '../src/server/segments.ts';
+import {IncrementalLedger} from '../src/server/incremental.ts';
+import {Encryption} from '../src/server/crypto.ts';
 
 const host='http://127.0.0.1:3195';
 const issuer='https://synthetic.cloudflareaccess.com';
@@ -51,7 +54,7 @@ test('D1 Worker authentication, migration, guarded batches, replay, recovery and
   const valid=await token(firstKeys.privateKey);
   const fileKey=randomBytes(32).toString('base64');
   const backupKey=randomBytes(32).toString('base64');
-  function boot(location,readingKey=fileKey,filesKeyId='f1',browser=false) {
+  function boot(location,readingKey=fileKey,filesKeyId='f1',browser=false,withoutKeys=false) {
     const root=join(temporary,location);
     const runtime=new Miniflare(convertV4MiniflareOptions({
       resourcePersistencePath:join(root,'v3'),...(browser?{host:'127.0.0.1',port:3195}:{}),workers:[{name:'aurum-test',modules:[{type:'ESModule',path:'worker.mjs',contents:readFileSync(sandbox,'utf8')}],compatibilityDate:'2026-11-01',
@@ -60,8 +63,8 @@ test('D1 Worker authentication, migration, guarded batches, replay, recovery and
       bindings:{
         APP_ORIGIN:host,ACCESS_ISSUER:issuer,ACCESS_AUDIENCE:audience,ACCESS_OWNER_SUB:owner,
         SYNTHETIC_JWKS:JSON.stringify({keys:[publicKey]}),
-        FILE_KEY_ID:filesKeyId,FILE_KEYS:JSON.stringify({[filesKeyId]:readingKey}),
-        BACKUP_KEY_ID:'b1',BACKUP_KEYS:JSON.stringify({b1:backupKey})
+        ...(withoutKeys?{}:{FILE_KEY_ID:filesKeyId,FILE_KEYS:JSON.stringify({[filesKeyId]:readingKey}),
+          BACKUP_KEY_ID:'b1',BACKUP_KEYS:JSON.stringify({b1:backupKey})})
       },
       serviceBindings:{ASSETS:request=>{
         if(!browser) return new Response('<title>Aurum</title>',{headers:{'Content-Type':'text/html'}});
@@ -263,6 +266,21 @@ test('D1 Worker authentication, migration, guarded batches, replay, recovery and
       assert.equal(response.status,status,raw);
       return JSON.parse(raw);
     }
+    migrate('no-keys');
+    const noKeys=boot('no-keys',undefined,undefined,false,true);
+    assert.equal((await get7(noKeys,'overview?month=2026-11')).status,200);
+    await ok(await write7(noKeys,'evidence/stage',0,{}),503).then(body=>assert.equal(body.error,'encryption_unavailable'));
+    await ok(await write7(noKeys,'archives',0,{}),503).then(body=>assert.equal(body.error,'backup_unavailable'));
+    assert.equal((await (await noKeys.getR2Bucket('PRIVATE_FILES')).list()).objects.length,0);
+    const isolatedBucket=await noKeys.getR2Bucket('PRIVATE_FILES');
+    const scheduler=new SegmentedArchives(new IncrementalLedger(await noKeys.getD1Database('LEDGER')),isolatedBucket,
+      new Encryption('backup','b1',JSON.stringify({b1:backupKey})));
+    await scheduler.tick('2026-11-25');
+    await scheduler.tick('2026-11-26');
+    assert.ok(await isolatedBucket.head('segmented/daily-2026-11-25/0.ae1'));
+    assert.equal(await isolatedBucket.head('segmented/daily-2026-11-26/0.ae1'),null);
+
+
     const converted=await ok(await write7(unified,'migrate',0,oldArchive,'POST','application/octet-stream'));
     assert.equal(converted.revision,1);
     assert.equal((await r7(unified,'evidence/originals/'+fileId)).status,401);
@@ -279,6 +297,12 @@ test('D1 Worker authentication, migration, guarded batches, replay, recovery and
     const inTransit=reconciled.book.accounts.find(row=>row.currency==='USD'&&row.role==='transit');
     assert.equal(balancesOn(reconciled.book,'2026-11-16').get(inTransit.id),7400n);
     assert.equal(oldRange.currencies.find(row=>row.currency==='USD').assets,'7400');
+    const legacyDb=await unified.getD1Database('LEDGER');
+    await legacyDb.batch([
+      legacyDb.prepare('UPDATE ledger_report_baseline SET through=?').bind(initial7.sequence),
+      legacyDb.prepare('DELETE FROM ledger_report_day')
+    ]);
+    assert.deepEqual(await ok(await get7(unified,'reports?from=2026-10-01&to=2026-11-16')),oldRange);
     const imported=await ok(await get7(unified,'evidence'));
     assert.deepEqual(imported.evidence.links,legacyUnified.evidence.links);
     assert.equal((await write7(unified,'migrate',1,oldArchive,'POST','application/octet-stream')).status,409);
@@ -389,10 +413,23 @@ test('D1 Worker authentication, migration, guarded batches, replay, recovery and
         await page.getByRole('button',{name:'Confirm statement'}).click();
         await page.getByText('Ledger updated.',{exact:true}).waitFor();
         const postMs=+(performance.now()-accepted).toFixed(1);
+        await page.locator('input[type=file]').setInputFiles([
+          'tests/fixtures/round4/posb-monthly.pdf','tests/fixtures/round8/tiger-sample.pdf'
+        ]);
+        await page.getByText(/Saved 1 files.*1 skipped/).waitFor();
+        await page.locator('summary').filter({hasText:'tiger-sample.pdf'}).click();
+        await page.getByRole('button',{name:'Confirm statement'}).click();
+        await page.getByText('Ledger updated.',{exact:true}).waitFor();
         await page.locator('nav a[href="#overview"]').click();
         assert.equal(await page.locator('.net-number').textContent(),'SGD 351.54');
         await page.getByRole('button',{name:'Personal statement'}).click();
+        await page.getByLabel('Compare').selectOption('month');
         await page.getByRole('button',{name:'Generate statement'}).click();
+        await page.getByText('Broker statement analysis',{exact:true}).waitFor();
+        const tiger=page.locator('details').filter({has:page.locator('summary').filter({hasText:'Tiger · US.TEST'})});
+        await tiger.locator('summary').click();
+        await tiger.getByText('Realized · USD 98.20',{exact:true}).waitFor();
+        await tiger.screenshot({path:join(output,'05-tiger-analysis.png')});
         await page.locator('#financial-report').getByText('SGD 376.40',{exact:true}).waitFor();
         await page.screenshot({path:join(output,'02-personal-statement.png'),fullPage:true});
         await page.locator('nav a[href="#assets"]').click();

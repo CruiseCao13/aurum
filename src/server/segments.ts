@@ -13,7 +13,7 @@ export const archiveId=z.string().regex(/^(?:[a-f0-9-]{36}|daily-\d{4}-\d{2}-\d{
 const index=z.number().int().nonnegative().max(100_000_000);
 const digest=z.string().regex(/^[a-f0-9]{64}$/);
 const header=z.strictObject({
-  format:z.literal('aurum-segmented-1'),createdAt:z.iso.datetime(),through:index,accounts:z.array(chartAccount).max(512),
+  format:z.literal('aurum-segmented-1'),createdAt:z.iso.datetime(),revision:z.number().int().nonnegative().optional(),through:index,accounts:z.array(chartAccount).max(512),
   evidence:evidenceSchema.optional(),legacy:legacySchema.optional(),originals:z.array(originalRecord).max(10000).optional()
 });
 const segment=z.strictObject({
@@ -77,7 +77,7 @@ export class SegmentedArchives {
   async status(id:string) {
     const state=await open(this.crypt,header,id,0,await this.text(id,0));
     const last=counts(state).last;
-    return {id,parts:last+1,through:state.through,complete:Boolean(await this.bucket.head(keyFor(id,last)))};
+    return {id,parts:last+1,through:state.through,revision:state.revision,complete:Boolean(await this.bucket.head(keyFor(id,last)))};
   }
   async writePart(id:string,part:number) {
     const snapshot=await open(this.crypt,header,id,0,await this.text(id,0));
@@ -103,13 +103,36 @@ export class SegmentedArchives {
   restorePart(id:string,part:number,raw:string,revision:number) {return new SegmentedRestorer(this.database,this.crypt,this.originals).restorePart(id,part,raw,revision);}
   async tick(day:string) {
     const id='daily-'+day;
-    const {parts}=await this.start(id);
+    const latest='segmented/last-complete';
+    if(!await this.bucket.head(keyFor(id,0))) {
+      const previous=await this.bucket.get(latest);
+      if(previous) {
+        const known=z.strictObject({id:archiveId,revision:z.number().int().nonnegative()}).safeParse(JSON.parse(await previous.text()));
+        const head=await this.database.assertReadable();
+        if(known.success&&known.data.revision===head.revision) {
+          const status=await this.status(known.data.id).catch(error=>{
+            if(error instanceof HttpError&&error.status===404) return null;
+            throw error;
+          });
+          if(status?.complete&&status.revision===head.revision) return;
+        }
+      }
+    }
+    const {parts,revision}=await this.start(id);
     const pointer='segmented/'+id+'/next';
     const raw=await this.bucket.get(pointer);
     const next=raw?Number(await raw.text()):1;
-    if(next>=parts) return;
-    await this.writePart(id,next);
-    await this.bucket.put(pointer,String(next+1),{onlyIf:raw?{etagMatches:raw.etag}:{etagDoesNotMatch:'*'}});
+    if(next<parts) {
+      const part=await this.writePart(id,next);
+      await this.bucket.put(pointer,String(next+1),{onlyIf:raw?{etagMatches:raw.etag}:{etagDoesNotMatch:'*'}});
+      if(!part.complete) return;
+    }
+    if(revision===undefined) return;
+    const previous=await this.bucket.get(latest);
+    const known=previous?JSON.parse(await previous.text()) as {revision?:number}:null;
+    if((known?.revision??-1)>revision) return;
+    await this.bucket.put(latest,JSON.stringify({id,revision}),
+      {onlyIf:previous?{etagMatches:previous.etag}:{etagDoesNotMatch:'*'}});
   }
 }
 

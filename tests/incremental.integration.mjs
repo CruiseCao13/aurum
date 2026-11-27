@@ -10,6 +10,7 @@ import {exportJWK,generateKeyPair,SignJWT} from 'jose';
 import {IncrementalLedger} from '../src/server/incremental.ts';
 import {SegmentedArchives} from '../src/server/segments.ts';
 import {Encryption,sha256} from '../src/server/crypto.ts';
+import {bankHeader,emptyEvidence,stageBatch} from '../src/finance/evidence.ts';
 import {pageLimit} from '../src/finance/incremental.ts';
 
 const count=Number(process.env.AURUM_SCALE??100000);
@@ -46,6 +47,7 @@ test('incremental Workerd ledger, pinned pages, exact reconciliation, sealed arc
   const identity=await generateKeyPair('RS256',{extractable:true});
   const publicKey={...await exportJWK(identity.publicKey),kid:'synthetic',alg:'RS256'};
   const key=randomBytes(32).toString('base64');
+  const fileKeys=JSON.stringify({testFile:randomBytes(32).toString('base64')});
   const backupKeys=JSON.stringify({testBackup:key,nextBackup:randomBytes(32).toString('base64')});
   const jwt=await new SignJWT({sub:'owner',iss:issuer,aud:'staging'})
     .setIssuedAt().setExpirationTime('30m').setProtectedHeader({alg:'RS256',kid:'synthetic'}).sign(identity.privateKey);
@@ -61,7 +63,7 @@ test('incremental Workerd ledger, pinned pages, exact reconciliation, sealed arc
         name:'aurum-test',modules:[{type:'ESModule',path:'worker.mjs',contents:readFileSync(bundle,'utf8')}],compatibilityDate:'2026-11-01',
         d1Databases:{LEDGER:sql},r2Buckets:{PRIVATE_FILES:'synthetic'},
         bindings:{APP_ORIGIN:origin,ACCESS_ISSUER:issuer,ACCESS_AUDIENCE:'staging',ACCESS_OWNER_SUB:'owner',
-          SYNTHETIC_JWKS:JSON.stringify({keys:[publicKey]}),BACKUP_KEY_ID:'testBackup',BACKUP_KEYS:backupKeys},
+          SYNTHETIC_JWKS:JSON.stringify({keys:[publicKey]}),FILE_KEY_ID:'testFile',FILE_KEYS:fileKeys,BACKUP_KEY_ID:'testBackup',BACKUP_KEYS:backupKeys},
         serviceBindings:{ASSETS:request=>{
           if(!browser) return new Response('test');
           const url=new URL(request.url);
@@ -78,7 +80,7 @@ test('incremental Workerd ledger, pinned pages, exact reconciliation, sealed arc
   }
 
   const req=(runtime,path,init={})=>runtime.dispatchFetch(origin+path,init);
-  const post=(runtime,revision,body,id=randomUUID())=>req(runtime,'/api/v2/commands',{
+  const post=(runtime,revision,body,id=randomUUID(),route='commands')=>req(runtime,'/api/v2/'+route,{
     method:'POST',body:JSON.stringify(body),
     headers:{...auth,'Content-Type':'application/json','X-Aurum-Intent':'write',Origin:origin,'If-Match':`"${revision}"`,'Idempotency-Key':id}
   });
@@ -136,6 +138,15 @@ test('incremental Workerd ledger, pinned pages, exact reconciliation, sealed arc
     assert.equal(view.balances.find(item=>item.account==='cash').units,String(cashTotal));
     assert.equal(view.balances.find(item=>item.account==='reserve').units,String(reserveTotal));
     assert.deepEqual(view.monthly.map(row=>[row.kind,row.units]),[['expense',String(monthExpense)],['income',String(monthIncome)]]);
+    const reportPath='/api/v2/reports?from='+month+'-01&to='+month+'-27';
+    const reportAt=performance.now();
+    const reportResponse=await req(source,reportPath,{headers:auth});
+    assert.equal(reportResponse.status,200);
+    const report=await reportResponse.json();
+    const reportMs=Math.round(performance.now()-reportAt);
+    const reportRow=report.currencies.find(row=>row.currency==='SGD');
+    assert.equal(reportRow.income,String(monthIncome));
+    assert.equal(reportRow.expenses,String(-monthExpense));
     const recSamples=[],pageSamples=[],overviewSamples=[];
     const page=await ledger.activity({account:'cash',limit:50});
     assert.equal(page.events[0].seq,count);
@@ -211,6 +222,13 @@ test('incremental Workerd ledger, pinned pages, exact reconciliation, sealed arc
     assert.equal(await targetDb.prepare('SELECT count(*) AS n FROM ledger_source').first('n'),count);
     const restoredReconciliation=await targetLedger.reconciliation('cash',month+'-05',month+'-12');
     assert.equal(restoredReconciliation.closing,String(opening+interval));
+    const restoredReport=await req(target,reportPath,{headers:auth});
+    assert.equal(restoredReport.status,200);
+    const {revision:restoredRevision,...restoredResults}=await restoredReport.json();
+    const {revision:sourceRevision,...sourceResults}=report;
+    assert.ok(restoredRevision>0&&sourceRevision>0);
+    assert.deepEqual(restoredResults,sourceResults);
+
 
     if(process.env.AURUM_CHECK_PORTABLE) {
       const folder=join(root,'download');
@@ -232,7 +250,22 @@ test('incremental Workerd ledger, pinned pages, exact reconciliation, sealed arc
     await archive.tick('2026-11-27');
     await archive.tick('2026-11-27');
     assert.ok(await bucket.head('segmented/daily-2026-11-27/2.ae1'));
-    console.log(JSON.stringify({count,batchSize:pageLimit,loadMs,writePerBatchMs:summary(writeSamples),
+    const importAt=performance.now();
+    const head=await ledger.head();
+    const created=await post(source,head.revision,{accounts:[{id:'account/large-book',role:'asset',currency:'SGD',
+      ownership:{registration:[],beneficial:'personal',ppm:1000000,scope:'included',purpose:'cash'}}],events:[]});
+    assert.equal(created.status,200,await created.clone().text());
+    const raw=Buffer.from(bankHeader+'\nPOSB,large-book,PROOF-LARGE,'+month+'-26,'+month+'-27,,SGD,24.01,interest,Synthetic interest,,');
+    const parsed=await stageBatch(emptyEvidence(),[new File([raw],'large-book.csv')],'large-batch',clock,()=>{});
+    assert.equal(parsed.documents.length,1);
+    assert.equal((await req(source,'/api/v2/evidence',{headers:auth})).status,200);
+    const staged=await post(source,(await created.json()).revision,{batch:'large-batch',mime:'text/csv',bytes:raw.toString('base64'),document:parsed.documents[0]},randomUUID(),'evidence/stage');
+    assert.equal(staged.status,200,await staged.clone().text());
+    const confirmed=await post(source,(await staged.json()).revision,{action:'confirm',id:'large-batch'},randomUUID(),'evidence/action');
+    assert.equal(confirmed.status,200,await confirmed.clone().text());
+    assert.equal((await ledger.overview(month)).balances.find(row=>row.account==='account/large-book').units,'2401');
+    const importMs=Math.round(performance.now()-importAt);
+    console.log(JSON.stringify({count,reportMs,importMs,batchSize:pageLimit,loadMs,writePerBatchMs:summary(writeSamples),
       competingSingleWriteHTTPMs:ordinaryMs,activity50Ms:summary(pageSamples),overviewMs:summary(overviewSamples),
       reconciliation8DaysMs:summary(recSamples),archive:{parts:snapshot.parts,bytes:encryptedBytes,ms:encryptedMs},
       restoreMs,rssMiB:Math.round(process.memoryUsage().rss/1024/1024)}));
