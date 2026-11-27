@@ -49,3 +49,10 @@
 - Added segmented encrypted V2 archives, independent SQLite restore and bounded daily backup execution.
 - Added optional Moomoo quote-only consent and an encrypted token store. Live verification remains pending. Hardened existing synthetic PDF text extraction.
 - Added isolated Cloudflare steps and SwiftUI/Android storage and API boundaries.
+
+## V0.5.0-alpha.1
+
+- Unified private posting and evidence on the incremental journal for fresh or explicitly migrated V2 workspaces.
+- Added authenticated files, timestamp-preserving imports, precise statement reconciliation, transaction filters and private reports.
+- Added whole-workspace evidence and original-file restoration to D1/R2 and independent SQLite.
+- Kept broker access and real-file acceptance pending separate authorization.
