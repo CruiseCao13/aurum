@@ -1,0 +1,18 @@
+# Third-party notices
+
+| Shipped package | License and notice |
+| --- | --- |
+| React 19.3.1 | MIT · [notice](licenses/react.txt) |
+| React DOM 19.3.1 | MIT · [notice](licenses/react-dom.txt) |
+| Lucide React 1.81.0 | ISC and MIT for Feather-derived portions · [notice](licenses/lucide-react.txt) |
+
+The bundled React DOM scheduler dependency also uses MIT ([notice](licenses/scheduler.txt)). Tooling package versions are recorded in `package-lock.json`. Their licenses ship with their packages. Dependency license notices must accompany redistributed software where required.
+
+Source reviewed for architecture only. No upstream application code or assets were copied. Reuse of any AGPL implementation would require reviewing source distribution and network-use obligations before integration.
+
+- Sure · [AGPL-3.0](https://github.com/we-promise/sure/blob/main/LICENSE)
+- Ghostfolio · [AGPL-3.0](https://github.com/ghostfolio/ghostfolio/blob/main/LICENSE)
+- Actual Budget · [MIT](https://github.com/actualbudget/actual/blob/master/LICENSE.txt)
+- Securo · [AGPL-3.0](https://github.com/securo-finance/securo/blob/main/LICENSE)
+
+Market and FX fixtures are synthetic. Open-source software licenses do not grant access to provider data or rights to redistribute it.
