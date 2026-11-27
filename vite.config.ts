@@ -8,7 +8,11 @@ export default defineConfig({
   plugins: [{
     name: 'aurum-offline-shell',
     transformIndexHtml(html) {
-      if (process.env.VITE_AURUM_PRIVATE === 'true') return html.replace(/<script>\s*try \{[\s\S]+?<\/script>/,'');
+      if (process.env.VITE_AURUM_PRIVATE === 'true') {
+        const stripped=html.replace(/<script>\s*try \{[\s\S]+?<\/script>/,'');
+        return process.env.VITE_AURUM_INCREMENTAL==='true'?
+          stripped.replace('</head>','<meta name="aurum-build" content="incremental-'+metadata.version+'"></head>'):stripped;
+      }
     },
     generateBundle(_options, bundle) {
       if (process.env.VITE_AURUM_PRIVATE === 'true') return;

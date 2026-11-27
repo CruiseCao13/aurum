@@ -1,28 +1,42 @@
-import {readFileSync,writeFileSync} from 'node:fs';
+import {readFileSync,rmSync,writeFileSync} from 'node:fs';
 import {spawnSync} from 'node:child_process';
+import {isDeepStrictEqual} from 'node:util';
 
-const args=process.argv.slice(2);
-const local=args.length===1&&args[0]==='--dry-run';
-if(args.length&&!local) throw new Error('Expected --dry-run or no arguments.');
-if(!local&&(process.env.WORKERS_CI_BRANCH!=='codex/aurum-v0-6-staging'||
-            process.env.AURUM_ENABLE_STAGING_DEPLOY!=='1')) {
+const [flag,...rest]=process.argv.slice(2);
+if(rest.length||(flag!==undefined&&flag!=='--dry-run')) throw new Error('Expected --dry-run or no arguments.');
+const local=flag==='--dry-run';
+const target={
+  name:'aurum-staging',main:'src/server/worker.ts',compatibility_date:'2026-11-01',
+  workers_dev:true,preview_urls:false,keep_vars:true,
+  assets:{directory:'./dist',binding:'ASSETS',run_worker_first:true},
+  d1_databases:[{binding:'LEDGER',database_name:'aurum-staging',database_id:'b214e574-00b5-4d9c-8be8-2c6eb17f75e7',migrations_dir:'migrations'}],
+  r2_buckets:[{binding:'PRIVATE_FILES',bucket_name:'aurum-staging-files'}],
+  observability:{enabled:false}
+};
+if(!local&&(process.env.WORKERS_CI!=='1'||
+  process.env.WORKERS_CI_BRANCH!=='codex/aurum-v0-7-staging'||process.env.AURUM_ENABLE_STAGING_DEPLOY!=='1')) {
   throw new Error('Staging deployment requires the approved Workers Builds branch and enable flag.');
 }
-const placeholder='AURUM_STAGING_D1_ID';
-const id=local?process.env.AURUM_STAGING_D1_ID??'00000000-0000-4000-8000-000000000001':process.env.AURUM_STAGING_D1_ID;
-if(!id||!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id)) throw new Error('Set the existing staging D1 database UUID.');
-const template=readFileSync('wrangler.staging.template.jsonc','utf8');
-const config=JSON.parse(template.replace(placeholder,id));
-if(config.name!=='aurum-staging'||config.keep_vars!==true||config.preview_urls!==false||
-   config.d1_databases.length!==1||config.d1_databases[0].database_name!=='aurum-staging'||
-   config.d1_databases[0].binding!=='LEDGER'||config.r2_buckets.length!==1||
-   config.r2_buckets[0].bucket_name!=='aurum-staging-files'||config.r2_buckets[0].binding!=='PRIVATE_FILES'||
-   config.routes||config.vars||config.env) throw new Error('Unexpected staging deployment configuration.');
+if(process.env.AURUM_STAGING_D1_ID&&process.env.AURUM_STAGING_D1_ID!==target.d1_databases[0].database_id) {
+  throw new Error('Unexpected staging D1 database.');
+}
+const config=JSON.parse(readFileSync('wrangler.staging.template.jsonc','utf8'));
+if(!isDeepStrictEqual(config,target)) throw new Error('Unexpected staging deployment configuration.');
+const {version}=JSON.parse(readFileSync('package.json','utf8'));
+const html=readFileSync('dist/index.html','utf8');
+if(!html.includes('<meta name="aurum-build" content="incremental-'+version+'">')) {
+  throw new Error('Run npm run build:incremental before staging deployment.');
+}
 const path='.wrangler.staging.generated.json';
-writeFileSync(path,JSON.stringify(config,null,2));
 function run(...args) {
   const child=spawnSync('./node_modules/.bin/wrangler',args,{stdio:'inherit'});
-  if(child.status!==0) process.exit(child.status??1);
+  if(child.error||child.status!==0) throw new Error('Wrangler stopped at '+args.slice(0,2).join(' '));
 }
-if(!local) run('d1','migrations','apply','LEDGER','--remote','--config',path);
-run('deploy','--config',path,...(local?['--dry-run']:[]));
+writeFileSync(path,JSON.stringify(config,null,2));
+try {
+  run('deploy','--config',path,'--dry-run');
+  if(!local) {
+    run('d1','migrations','apply','LEDGER','--remote','--config',path);
+    run('deploy','--config',path);
+  }
+} finally {rmSync(path,{force:true});}
