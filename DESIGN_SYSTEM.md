@@ -51,3 +51,7 @@ Keep the five-tab shell, accepted themes, native dates and tabular amounts. Capt
 ## V0.7-alpha.1 私有账本
 
 净资产下增加可展开的六个月账本走势。数据不足、未解决归属或缺有效兑换来源的月份留下空段，不跨缺口画线，缺数据时提示原因。用途与余额的辅助标签采用系统文本层级，无单独颜色编码要求。导入页区分流水、工资、财富报告和图片证据。备份准备、暂停续接及文件就绪给出即时、具体的状态文字。 [Apple 图表](https://developer.apple.com/design/human-interface-guidelines/charts) · [反馈](https://developer.apple.com/design/human-interface-guidelines/feedback)
+
+## V0.8-alpha.1 产品工作区
+
+沿用 Meridian、小眼睛、浅色/深色/Aurum 和五栏导航。总览先呈现净资产，继而显示走势、月度现金流、资产类别和账户。空页引导建立首个账户并提供可操作的替代入口。资产分组与设置使用行列表，独立开户及手动入账使用底部弹窗。银行文件选择、预览、匹配和确认分为可读步骤。投资资料和银行余额按同币种及日期列示；沿用减少动画和键盘可达性。

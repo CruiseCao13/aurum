@@ -27,7 +27,7 @@ function qty(value:string) {
   const ratio=exactDecimal(value);
   return ratio.coefficient*(precision/ratio.scale);
 }
-export type BrokerPerformance={broker:'Tiger'|'Moomoo';account:string;symbol:string;currency:Currency;asOf:string;
+export type BrokerPerformance={broker:'Tiger'|'Moomoo';account:string;symbol:string;currency:Currency;asOf:string;quantity?:string;
   cost:string|null;realized:string|null;unrealized:string|null;marketValue:string|null;source:string;
   status:'verified'|'missing_history'|'conflicting_statements'|'missing_valuation'};
 
@@ -46,7 +46,7 @@ export function brokeragePerformance(evidence:Evidence,from:string,to:string):Br
   for(const documents of groups.values()) {
     const ordered=documents.slice().sort((a,b)=>a.statement.from.localeCompare(b.statement.from)||a.statement.to.localeCompare(b.statement.to));
     const tracker=new Map<string,{symbol:string;currency:Currency;lots:Lot[];gain:bigint;status:BrokerPerformance['status'];
-      asOf:string;value:bigint|null;source:string}>();
+      asOf:string;quantity?:string;value:bigint|null;source:string}>();
     let required=from;
     for(const {statement} of ordered) {
       if(statement.from<=required&&statement.to>=required) required=dayAfter(statement.to);
@@ -70,7 +70,7 @@ export function brokeragePerformance(evidence:Evidence,from:string,to:string):Br
            row.lots.reduce((total,lot)=>total+lot.quantity,0n)!==qty(position.opening)) row.status='missing_history';
         if(!position.locator) row.status='missing_history';
         if(row.status==='missing_valuation') row.status='verified';
-        row.asOf=s.to;row.source=doc;
+        row.asOf=s.to;row.source=doc;row.quantity=position.locator?position.closing:undefined;
         const trades=fills.filter(item=>item.symbol===position.symbol&&item.currency===position.currency);
         // Equal date-only executions cannot establish order when the sides differ.
         if(trades.some((fill,index)=>trades.slice(index+1).some(other=>other.side!==fill.side&&
@@ -115,7 +115,7 @@ export function brokeragePerformance(evidence:Evidence,from:string,to:string):Br
       const cost=row.lots.reduce((total,lot)=>total+lot.cost,0n);
       const marked=row.asOf===to?row.value:null;
       output.push({broker:ordered[0].statement.broker,account:ordered[0].statement.account,
-        symbol:row.symbol,currency:row.currency,asOf:row.asOf,
+        symbol:row.symbol,currency:row.currency,asOf:row.asOf,quantity:row.quantity,
         source:row.source,status:valid&&marked===null?'missing_valuation':row.status,
         cost:valid?String(cost):null,realized:valid&&covered?String(row.gain):null,
         marketValue:marked===null?null:String(marked),unrealized:marked!==null&&valid?String(marked-cost):null});

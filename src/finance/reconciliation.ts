@@ -33,7 +33,7 @@ function richerMoment(first?:Moment,second?:Moment) {
   return first&&('instant' in first||!second)?first:second;
 }
 function sameBankTransaction(first:BankRow,second:BankRow) {
-  return first.amount === second.amount && first.currency === second.currency &&
+  return first.account === second.account && first.amount === second.amount && first.currency === second.currency &&
     first.posted === second.posted && sameMoment(first.activity,second.activity) &&
     sameMoment(first.booking,second.booking)&&sameMoment(first.settled,second.settled)&&
     (!first.value || !second.value || first.value === second.value) &&
@@ -83,7 +83,8 @@ export function confirmBatch(book:Book,evidence:Evidence,id:string,at:string, ch
   const pendingDocs = new Set(batch.documents);
   const today = singaporeDate(new Date(at));
   const ready = (item:Located) => !conflicts.has(bankSource(item.row)) &&
-    item.row.posted <= today && Boolean(accountFor(book,item.row));
+    item.row.posted <= today && Boolean(accountFor(book,item.row)) &&
+    !accountFor(book,item.row)?.profile?.archived;
   const candidates = [...unique.values()].filter(ready);
   const accounts:JournalAccount[] = [];
   const events:JournalEvent[] = [];
@@ -177,7 +178,7 @@ export function confirmBatch(book:Book,evidence:Evidence,id:string,at:string, ch
   for (const doc of docs) {
     const detail = doc.payroll;
     if (!detail) continue;
-    const matches = candidates.filter(({row}) => row.account === detail.account && row.currency === detail.slip.currency &&
+    const matches = candidates.filter(({row}) => (row.account === detail.account||row.sourceAccount === detail.account) && row.currency === detail.slip.currency &&
       row.reference === detail.slip.bankReference && row.type === 'salary' && BigInt(row.amount) === BigInt(detail.slip.net) &&
       Math.abs(difference(detail.slip.paidOn.date,row.posted)) <= 7);
     const event = matches.length === 1 ? sources.get(bankSource(matches[0].row)) : undefined;
@@ -195,7 +196,7 @@ export function confirmBatch(book:Book,evidence:Evidence,id:string,at:string, ch
       const candidate=unique.get(source)?.row;
       if (event && approved.has(event.id) && !conflicts.has(source) && candidate?.posted === item.posted &&
         candidate.currency === item.currency && candidate.amount === item.amount &&
-        event.postings.some(line => line.account === accountKey(item.account) && line.units === item.amount)) {
+        event.postings.some(line => line.account === accountKey(candidate.account) && line.units === item.amount)) {
         linkOnce(link(observation.imageHash,item.locator,event.id));
       }
     }

@@ -5,9 +5,10 @@ import type {Quote} from './server/moomoo.ts';
 const path='markets/moomoo/';
 const write={method:'POST',headers:{'X-Aurum-Intent':'write'}};
 
-export function QuotePanel({zh,masked}:{zh:boolean;masked:boolean}) {
+export function QuotePanel({zh,masked,initialSymbol=''}:{zh:boolean;masked:boolean;initialSymbol?:string}) {
   const [market,setMarket]=useState<{available:boolean;connected:boolean}|null>(null);
   const [quotes,setQuotes]=useState<Quote[]>([]);
+  const [attempt,setAttempt]=useState(0);
   const [pending,setPending]=useState(false);
   const [error,setError]=useState(false);
   const tr=(en:string,han:string)=>zh?han:en;
@@ -16,7 +17,7 @@ export function QuotePanel({zh,masked}:{zh:boolean;masked:boolean}) {
     void requestV2<{available:boolean;connected:boolean}>(path+'status')
       .then(result=>{if(current)setMarket(result);}).catch(()=>{if(current)setError(true);});
     return ()=>{current=false;};
-  },[]);
+  },[attempt]);
   async function perform(action:()=>Promise<void>) {
     if(pending) return;
     setPending(true);setError(false);
@@ -43,7 +44,7 @@ export function QuotePanel({zh,masked}:{zh:boolean;masked:boolean}) {
     {error&&<p className="message error" role="alert">{tr('Quotes unavailable. Check market access or reconnect.','行情暂不可用。请检查行情权限或重新授权。')}</p>}
     {market?.available ? market.connected ?
       <><form className="form" onSubmit={read}>
-        <label>{tr('Symbol','行情代码')}<input name="symbol" placeholder="US.AAPL" autoCapitalize="characters" maxLength={23} required/></label>
+        <label>{tr('Symbol','行情代码')}<input name="symbol" defaultValue={initialSymbol} placeholder="US.AAPL" autoCapitalize="characters" maxLength={23} required/></label>
         <button className="primary" disabled={pending}>{tr('Look up quote','查询行情')}</button>
       </form>
       {quotes.map(item=><div className="row" key={item.symbol}>
@@ -52,6 +53,8 @@ export function QuotePanel({zh,masked}:{zh:boolean;masked:boolean}) {
       </div>)}
       <div className="form"><button className="secondary" disabled={pending} onClick={()=>void perform(disconnect)}>{tr('Disconnect','断开授权')}</button></div></>
       : <div className="form"><button className="secondary" disabled={pending} onClick={()=>void perform(connect)}>{tr('Connect quotes only','仅授权读取行情')}</button></div>
-      : <p className="section-title muted">{market?tr('Quote access is not configured','尚未配置行情授权'):tr('Checking connection','正在检查连接')}</p>}
+      : market?<p className="section-title muted">{tr('Quote access is not configured','尚未配置行情授权')}</p>:
+      error?<div className="form"><button className="secondary" onClick={()=>{setError(false);setAttempt(value=>value+1);}}>{tr('Retry connection check','重新检查连接')}</button></div>:
+      <p className="section-title muted">{tr('Checking connection','正在检查连接')}</p>}
   </section>;
 }

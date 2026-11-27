@@ -115,6 +115,42 @@ async function incremental(request:Request,env:Env,path:string) {
   if(!env.LEDGER) throw new HttpError(503,'storage_unavailable');
   const ledger=new IncrementalLedger(env.LEDGER);
   const query=new URL(request.url).searchParams;
+  if(path==='/readiness'&&request.method==='GET') {
+    await ledger.assertReadable();
+    let originals=false,backup=false;
+    if(env.PRIVATE_FILES) {
+      try {
+        fileStore(env,maxUnifiedFileBytes);
+        await env.PRIVATE_FILES.head('aurum-readiness');
+        originals=true;
+      } catch { /* Keep configuration and binding details private. */ }
+      try {backupKey(env);backup=originals;} catch { /* No key values are returned. */ }
+    }
+    return json({ledger:true,originals,backup});
+  }
+  if(path==='/accounts'&&request.method==='POST') {
+    const op=operation(request,path);
+    requireType(request,'application/json');
+    const raw=await bounded(request,4096);
+    let body:unknown;
+    try {body=JSON.parse(decoder.decode(raw));} catch {throw new HttpError(400,'invalid_json');}
+    return json(await ledger.editAccount({id:op.key,revision:op.base,hash:await sha256(raw)},body));
+  }
+  if(path==='/portfolio'&&request.method==='GET') {
+    await ledger.assertReadable();
+    const evidence=await new UnifiedEvidence(env.LEDGER,ledger).evidence();
+    const approved=new Set(evidence.batches.filter(batch=>batch.status==='confirmed').flatMap(batch=>batch.documents));
+    const groups=new Map<string,{first:string;last:string}>();
+    for(const doc of evidence.documents) {
+      if(!doc.brokerage||!approved.has(doc.id)) continue;
+      const {broker,account,from,to}=doc.brokerage,key=broker+'/'+account;
+      const group=groups.get(key);
+      groups.set(key,{first:group&&group.first<from?group.first:from,last:group&&group.last>to?group.last:to});
+    }
+    const holdings=[...groups.entries()].flatMap(([key,{first,last}])=>
+      brokeragePerformance(evidence,first,last).filter(row=>row.broker+'/'+row.account===key));
+    return json({holdings});
+  }
   if(path.startsWith('/markets/moomoo/')) {
     const vault=market(env);
     if(path==='/markets/moomoo/status'&&request.method==='GET') return json({available:!!vault,connected:vault?await vault.connected():false});
@@ -135,6 +171,11 @@ async function incremental(request:Request,env:Env,path:string) {
   if(path.startsWith('/evidence')||path==='/migrate') {
     const evidence=new UnifiedEvidence(env.LEDGER,ledger);
     if(path==='/evidence'&&request.method==='GET') return json(await evidence.workspace());
+    if(path==='/evidence/statements'&&request.method==='GET') {
+      const account=eventId.safeParse(query.get('account'));
+      if(!account.success) throw new HttpError(400,'invalid_account');
+      return json(await evidence.statements(account.data));
+    }
     if(path==='/evidence/links'&&request.method==='GET') {
       const event=eventId.safeParse(query.get('event'));
       if(!event.success) throw new HttpError(400,'invalid_event');

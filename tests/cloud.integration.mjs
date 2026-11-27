@@ -20,7 +20,8 @@ import {Encryption} from '../src/server/crypto.ts';
 import {packMetadata} from '../src/server/evidence-metadata.ts';
 import {unzipSync} from 'fflate';
 
-const host='http://127.0.0.1:3195';
+const port=Number(process.env.AURUM_CLOUD_PORT??3195);
+const host='http://127.0.0.1:'+port;
 const issuer='https://synthetic.cloudflareaccess.com';
 const audience='synthetic-audience';
 const owner='synthetic-owner';
@@ -59,7 +60,7 @@ test('D1 Worker authentication, migration, guarded batches, replay, recovery and
   function boot(location,readingKey=fileKey,filesKeyId='f1',browser=false,withoutKeys=false) {
     const root=join(temporary,location);
     const runtime=new Miniflare(convertV4MiniflareOptions({
-      resourcePersistencePath:join(root,'v3'),...(browser?{host:'127.0.0.1',port:3195}:{}),workers:[{name:'aurum-test',modules:[{type:'ESModule',path:'worker.mjs',contents:readFileSync(sandbox,'utf8')}],compatibilityDate:'2026-11-01',
+      resourcePersistencePath:join(root,'v3'),...(browser?{host:'127.0.0.1',port}:{}),workers:[{name:'aurum-test',modules:[{type:'ESModule',path:'worker.mjs',contents:readFileSync(sandbox,'utf8')}],compatibilityDate:'2026-11-01',
       d1Databases:{LEDGER:database},
       r2Buckets:{PRIVATE_FILES:'aurum-local-synthetic'},
       bindings:{
@@ -101,8 +102,287 @@ test('D1 Worker authentication, migration, guarded batches, replay, recovery and
     return response.json();
   };
 
+    const r7=(hosted,path,init={})=>hosted.dispatchFetch(host+'/api/v2/'+path,init);
+    const get7=(hosted,path)=>r7(hosted,path,{headers:headers()});
+    const write7=(hosted,path,revision,body,method='POST',contentType='application/json')=>r7(hosted,path,{
+      method,headers:{...headers(),Origin:host,'X-Aurum-Intent':'write','If-Match':`"${revision}"`,
+        'Idempotency-Key':randomUUID(),'Content-Type':contentType},
+      body:body===undefined?undefined:contentType==='application/json'?JSON.stringify(body):body
+    });
+    async function ok(response,status=200) {
+      const raw=await response.text();
+      assert.equal(response.status,status,raw);
+      return JSON.parse(raw);
+    }
+  async function productFlow() {
+      const productKeys=join(temporary,'product-keys.json');
+      writeFileSync(productKeys,JSON.stringify({b1:backupKey}),{mode:0o600});
+      migrate('unified-browser');
+      const live=boot('unified-browser',fileKey,'f1',true);
+      await live.ready;
+      assert.equal((await get7(live,'overview?month=2026-11')).status,200);
+      assert.deepEqual(await ok(await get7(live,'readiness')),{ledger:true,originals:true,backup:true});
+      const {chromium,webkit}=await import('@playwright/test');
+      const browser=process.env.AURUM_WEBKIT?await webkit.launch({executablePath:process.env.WEBKIT_PATH}):
+        await chromium.launch({executablePath:process.env.CHROMIUM_PATH});
+      try {
+        const output=process.env.EVIDENCE_DIR??'test-results/unified';
+        mkdirSync(output,{recursive:true});
+        const context=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true,
+          extraHTTPHeaders:headers(),locale:'en-SG',colorScheme:'light',reducedMotion:'reduce'});
+        const page=await context.newPage();
+        page.setDefaultTimeout(10000);
+        page.on('response',async response=>{
+          if(response.status()>=400&&response.url().includes('/api/v2/')) {
+            const data=await response.json().catch(()=>null);
+            console.log('Product API response',new URL(response.url()).pathname,response.status(),data?.error??'');
+          }
+        });
+        await page.clock.setFixedTime(new Date('2026-11-27T10:00:00.000Z'));
+        const nav=async key=>page.locator('nav a[href="#'+key+'"]').click();
+        const button=(name,root=page)=>root.getByRole('button',{name,exact:true});
+        const dialog=()=>page.getByRole('dialog');
+        const original='tests/fixtures/round4/posb-monthly.pdf';
+        const capture=async (type,amount,account,to)=>{
+          await button('Manual entry').click();
+          await button(type,dialog()).click();
+          await dialog().getByLabel('Account',{exact:true}).selectOption({label:account+' · SGD'});
+          await dialog().getByLabel('Amount',{exact:true}).fill(amount);
+          await dialog().getByLabel('Date',{exact:true}).fill(type==='Transfer'?'2026-10-31':'2026-11-05');
+          if(to) await dialog().getByLabel('Destination account').selectOption({label:to});
+          await dialog().getByLabel('Note',{exact:true}).fill('Synthetic '+type.toLowerCase());
+          await button('Review entry',dialog()).click();
+          if(type==='Expense') await page.screenshot({path:join(output,'03-manual-review.png')});
+          await button('Confirm',dialog()).click();
+          await page.getByRole('status').filter({hasText:'Entry posted.'}).waitFor();
+        };
+        async function saveAccount(name,opening,{kind='bank',institution=''}={}) {
+          await dialog().getByLabel('Account type').selectOption(kind);
+          if(institution) await dialog().getByLabel('Institution',{exact:true}).selectOption(institution);
+          await dialog().getByLabel('Account name').fill(name);
+          await dialog().getByLabel('Opening balance').fill(opening);
+          await dialog().getByLabel('Balance date').fill('2026-10-31');
+          await button('Save account',dialog()).click();
+          await page.getByRole('status').filter({hasText:'Account added.'}).waitFor();
+        }
+        async function saveStatement(path,expected) {
+          const field=page.locator('input[aria-label="Choose files"]:enabled');
+          if(path===original) {
+            const [picker]=await Promise.all([page.waitForEvent('filechooser'),field.tap()]);
+            await picker.setFiles(path);
+          } else await field.setInputFiles(path);
+          await page.getByRole('heading',{name:'Review files'}).waitFor();
+          if(expected) await page.getByLabel('Statement account').selectOption({label:expected+' · SGD'});
+          await button('Save for confirmation').click();
+          await page.getByText(/Saved 1 files/).waitFor();
+          const file=page.locator('details').filter({has:page.locator('summary').filter({hasText:path.split('/').at(-1)})});
+          await file.locator('summary').click();
+          return file;
+        }
+        await page.goto(host);
+        await button('Add your first account').waitFor();
+        await page.screenshot({path:join(output,'00-empty.png')});
+        await nav('capture');
+        await button('Manual entry').click();
+        await dialog().getByRole('heading',{name:'Add an account first'}).waitFor();
+        await button('Add account',dialog()).click();
+        await saveAccount('Daily account','1210',{institution:'DBS / POSB'});
+        await nav('assets');
+        await button('Add account').click();
+        await saveAccount('Savings account','0',{kind:'savings',institution:'OCBC'});
+        assert.equal((await ok(await get7(live,'reports?from=2026-10-01&to=2026-11-27'))).currencies[0].income,'0');
+
+        await page.getByRole('button',{name:/Savings account/}).click();
+        await button('Edit account',dialog()).click();
+        await dialog().getByLabel('Account name').fill('Reserve account');
+        await button('Save account',dialog()).click();
+        await page.getByRole('status').filter({hasText:'Account updated.'}).waitFor();
+        const guarded=await live.getD1Database('LEDGER');
+        await assert.rejects(guarded.prepare("UPDATE ledger_chart SET payload=json_set(payload,'$.currency','USD') WHERE json_extract(payload,'$.label')='Reserve account'").run(),/append_only/);
+        await page.getByRole('button',{name:/Reserve account/}).click();
+        await button('Archive account',dialog()).click();await button('Confirm',dialog()).click();
+        await page.getByRole('checkbox',{name:'Archived'}).check();
+        await page.getByRole('button',{name:/Reserve account/}).click();
+        await button('Restore account',dialog()).click();await button('Confirm',dialog()).click();
+        await page.getByRole('checkbox',{name:'Archived'}).waitFor({state:'hidden'});
+        await page.screenshot({path:join(output,'02-assets.png')});
+
+        await nav('capture');
+        await page.screenshot({path:join(output,'03-capture.png')});
+        await capture('Income','250','Reserve account');
+        await capture('Expense','50','Reserve account');
+        await capture('Transfer','10','Daily account','Reserve account');
+        await page.getByRole('button',{name:/Upload statements/}).click();
+        const bank=await saveStatement(original,'Daily account');
+        await bank.getByText('4 extracted transaction rows',{exact:true}).waitFor();
+        await page.screenshot({path:join(output,'04-statement.png'),fullPage:true});
+        await button('Confirm statement',bank).click();
+        await page.getByText('Ledger updated.',{exact:true}).waitFor();
+        await bank.getByText('Balance reconciled',{exact:true}).waitFor();
+        await page.locator('input[aria-label="Choose files"]:enabled').setInputFiles(original);
+        await page.getByRole('heading',{name:'Review files'}).waitFor();
+        await button('Save for confirmation').click();
+        await page.getByText(/Saved 0 files.*1 skipped/).waitFor();
+
+        const overlap=await saveStatement('tests/fixtures/round4/overlap.csv','Daily account');
+        await button('Confirm statement',overlap).click();
+        await page.getByText('Ledger updated.',{exact:true}).waitFor();
+        const photo=await saveStatement('tests/fixtures/round4/receipt.png');
+        await button('Keep original',photo).click();
+        await page.getByText('Ledger updated.',{exact:true}).waitFor();
+        const observation=await saveStatement('tests/fixtures/round4/receipt-ocr.json');
+        await button('Confirm statement',observation).click();
+        await page.getByText('Ledger updated.',{exact:true}).waitFor();
+        const imageHash=createHash('sha256').update(readFileSync('tests/fixtures/round4/receipt.png')).digest('hex');
+        const attached=await ok(await get7(live,'evidence'));
+        assert.ok(attached.evidence.links.some(link=>link.document===imageHash&&link.locator==='I1'));
+
+        const tiger=await saveStatement('tests/fixtures/round8/tiger-sample.pdf');
+        await button('Confirm statement',tiger).click();
+        await page.getByText('Ledger updated.',{exact:true}).waitFor();
+        const overview=await ok(await get7(live,'overview?month=2026-11'));
+        const byName=Object.fromEntries(overview.chart.map(row=>[row.label,row.id]));
+        const amounts=Object.fromEntries(overview.balances.map(row=>[row.account,row.units]));
+        assert.equal(amounts[byName['Daily account']],'155154');
+        assert.equal(amounts[byName['Reserve account']],'21000');
+        assert.equal(overview.sequence,8);
+
+        await nav('markets');
+        await page.getByText('US.TEST',{exact:true}).waitFor();
+        await page.locator('.holding-row summary').click();
+        await page.getByText('USD 208.80',{exact:true}).waitFor();
+        await page.getByLabel('Watch symbol').fill('US.AAPL');await button('Add').click();
+        await button('US.AAPL').waitFor();
+        await page.screenshot({path:join(output,'05-markets.png'),fullPage:true});
+        await page.getByRole('button',{name:/Tiger/}).click();
+        await dialog().getByRole('link',{name:'Official authorization requirements'}).waitFor();
+        await button('Close',dialog()).click();
+        await page.getByRole('button',{name:/Moomoo/}).click();
+        await dialog().getByRole('link',{name:'Official authorization requirements'}).waitFor();
+        await button('Close',dialog()).click();
+
+        await nav('assets');
+        await page.getByRole('button',{name:/Daily account/}).click();
+        await dialog().getByText(/Reconciled/).waitFor();
+        await dialog().getByRole('link',{name:/posb-monthly/}).waitFor();
+        await button('Close',dialog()).click();
+        await nav('overview');
+        assert.equal(await page.locator('.net-number').textContent(),'SGD 1,761.54');
+        const range=page.getByRole('slider',{name:'Explore historical balances'});
+        await range.waitFor();
+        await range.focus();await range.press('ArrowLeft');
+        assert.match(await range.getAttribute('aria-valuetext'),/1,210\.00/);
+        await range.press('End');
+        await range.blur();
+        await page.screenshot({path:join(output,'01-overview.png'),fullPage:true});
+        await button('Personal statement').click();
+        await button('Generate statement',dialog()).click();
+        await dialog().getByText('SGD 626.40',{exact:true}).waitFor();
+        await dialog().getByText('SGD 74.86',{exact:true}).waitFor();
+        await dialog().locator('.row').filter({has:page.getByText('Net savings',{exact:true})}).getByText('SGD 551.54',{exact:true}).waitFor();
+        await page.screenshot({path:join(output,'07-report.png'),fullPage:true});
+        if(!process.env.AURUM_WEBKIT) {
+          await page.evaluate(()=>document.body.classList.add('print-financial-report'));
+          await page.pdf({path:join(output,'synthetic-personal-statement.pdf'),format:'A4',printBackground:true});
+          await page.evaluate(()=>document.body.classList.remove('print-financial-report'));
+        }
+        await button('Close',dialog()).click();
+        await button('Hide amounts').click();
+        assert.equal(await page.locator('.net-number').textContent(),'••••');
+        await button('Show amounts').click();
+
+        await nav('settings');
+        await page.getByLabel('Language').selectOption('zh');await page.getByLabel('外观').selectOption('aurum');
+        await page.getByLabel('基准币种').selectOption('USD');
+        await page.reload();
+        await page.getByRole('heading',{name:'设置',exact:true}).waitFor();
+        assert.equal(await page.getByLabel('语言').inputValue(),'zh');
+        assert.equal(await page.getByLabel('外观').inputValue(),'aurum');
+        assert.equal(await page.getByLabel('基准币种').inputValue(),'USD');
+        await page.screenshot({path:join(output,'06-settings-zh.png'),fullPage:true});
+        await page.getByLabel('基准币种').selectOption('SGD');
+        await page.getByLabel('外观').selectOption('light');
+        await page.getByLabel('语言').selectOption('en');
+        await page.getByText('Workspace status',{exact:true}).click();await button('Check connection').click();
+        await page.locator('.readiness-list').getByText('Available',{exact:true}).first().waitFor();
+        await page.screenshot({path:join(output,'06-settings.png'),fullPage:true});
+
+        const beforeDemo=await ok(await get7(live,'overview?month=2026-11'));
+        await page.getByRole('button',{name:/Explore demo/}).click();
+        await page.getByText('Demo workspace · Sample data',{exact:true}).waitFor();
+        await page.locator('summary').getByText('Personal statement',{exact:true}).click();
+        await page.screenshot({path:join(output,'08-demo.png'),fullPage:true});
+        await nav('capture');
+        await page.getByLabel('Amount',{exact:true}).fill('33.08');
+        await button('Review entry').click();
+        await dialog().getByRole('button',{name:/Confirm/}).click();
+        await page.getByText('Entry posted',{exact:false}).first().waitFor();
+        await page.getByLabel('Choose evidence files').setInputFiles('tests/fixtures/round4/ocbc-wealth.pdf');
+        await page.getByText('Ready for confirmation',{exact:true}).waitFor();
+        await button('Return to private workspace').click();
+        await page.getByRole('heading',{name:'Settings',exact:true}).waitFor();
+        assert.deepEqual(await ok(await get7(live,'overview?month=2026-11')),beforeDemo);
+        const privatePrefs=await page.evaluate(()=>Object.keys(localStorage).filter(key=>key.startsWith('aurum.')));
+        assert.deepEqual(privatePrefs.sort(),['aurum.private.preferences','aurum.v08.demo']);
+
+        await page.getByText('Backup and recovery',{exact:true}).click();
+        await button('Prepare encrypted backup').click();
+        const backupLink=page.getByRole('link',{name:'Download encrypted ZIP'});
+        await backupLink.waitFor();
+        await page.screenshot({path:join(output,'09-backup.png')});
+        const [download]=await Promise.all([page.waitForEvent('download'),backupLink.click()]);
+        const downloaded=await download.path();
+        const bundle=unzipSync(readFileSync(downloaded));
+        const entries=Object.entries(bundle),archiveId=entries[0][0].split('/')[0];
+        assert.ok(entries.length>=6&&entries.every(([name,bytes])=>name.endsWith('.ae1')&&!!JSON.parse(Buffer.from(bytes).toString()).ciphertext));
+        const phoneFolder=join(temporary,'phone-backup');
+        mkdirSync(join(phoneFolder,archiveId),{recursive:true});
+        for(const [name,bytes] of entries) writeFileSync(join(phoneFolder,name),bytes);
+        const databaseFile=join(temporary,'phone-backup.sqlite');
+        const phoneRestore=execFileSync(process.execPath,['scripts/restore-segments.ts',phoneFolder,archiveId,productKeys,databaseFile],{encoding:'utf8'});
+        assert.equal(JSON.parse(phoneRestore).events,8);
+        const {DatabaseSync}=await import('node:sqlite');
+        const restoredPhone=new DatabaseSync(databaseFile);
+        assert.equal(restoredPhone.prepare('SELECT units FROM ledger_total WHERE account=?').get(byName['Daily account']).units,'155154');
+        assert.equal(restoredPhone.prepare('SELECT count(*) AS total FROM ledger_original').get().total,5);
+        restoredPhone.close();
+        assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth-document.documentElement.clientWidth),0);
+        const desktop=await browser.newPage({viewport:{width:1440,height:900},extraHTTPHeaders:headers(),locale:'en-SG',colorScheme:'light'});
+        await desktop.goto(host);
+        await desktop.locator('.net-number').waitFor();
+        await desktop.screenshot({path:join(output,'10-desktop.png')});
+        await desktop.close();
+        await live.dispose();running.delete(live);
+        migrate('product-restore');
+        const recovery=boot('product-restore',fileKey,'f1',true);
+        await recovery.ready;
+        await page.reload();
+        await page.getByText('Backup and recovery',{exact:true}).click();
+        await page.getByLabel('Restore an encrypted ZIP').setInputFiles(downloaded);
+        await button('Verify and restore backup').click();
+        await page.getByText(/Backup restored/).waitFor();
+        const recoveredView=await ok(await get7(recovery,'overview?month=2026-11'));
+        assert.equal(recoveredView.sequence,8);
+        assert.deepEqual(recoveredView.balances,overview.balances);
+        assert.equal((await get7(recovery,'evidence/originals/'+fileId)).status,200);
+        await page.screenshot({path:join(output,'11-restore.png')});
+        await page.reload();
+        await page.getByRole('button',{name:'Sign out',exact:true}).click();
+        let logout=false;
+        await page.route('**/cdn-cgi/access/logout',async route=>{
+          logout=true;await route.fulfill({status:200,contentType:'text/plain',body:'Synthetic Access sign-out'});
+        });
+        await dialog().getByRole('button',{name:'Sign out',exact:true}).click();
+        await page.waitForURL('**/cdn-cgi/access/logout');
+        assert.equal(logout,true);
+        console.log(JSON.stringify({v08ProductBrowser:browser.version(),sequence:overview.sequence,net:'1761.54',
+          periodIncome:'626.40',expenses:'74.86',bankClosing:'1551.54',backupParts:entries.length,documentsRestored:5}));
+      } finally {await browser.close();}
+    }
+
   try {
     execFileSync('./node_modules/.bin/esbuild',['tests/cloud-worker.ts','--bundle','--format=esm','--platform=browser','--outfile='+sandbox],{stdio:'pipe'});
+    if(process.env.AURUM_PRODUCT_ONLY) {await productFlow();return;}
     migrate('source');
     migrate('source');
     const migrationFolder=join(temporary,'upgrade-migrations');
@@ -120,7 +400,10 @@ test('D1 Worker authentication, migration, guarded batches, replay, recovery and
     const sixth='0006_larger_originals.sql';
     cpSync('migrations/'+sixth,join(migrationFolder,sixth));
     migrate('upgrade',migrationConfig);
-    const broken='0007_failure_test.sql';
+    const seventh='0007_account_profile.sql';
+    cpSync('migrations/'+seventh,join(migrationFolder,seventh));
+    migrate('upgrade',migrationConfig);
+    const broken='0008_failure_test.sql';
     writeFileSync(join(migrationFolder,broken),"DELETE FROM ledger_original;\nINSERT INTO absent_probe_table VALUES (1);");
     const failedMigration=spawnSync(cli,['d1','migrations','apply','LEDGER','--local','--config',migrationConfig,'--persist-to',join(temporary,'upgrade')],{
       env:{...process.env,CI:'true',WRANGLER_SEND_METRICS:'false'},encoding:'utf8'
@@ -129,7 +412,7 @@ test('D1 Worker authentication, migration, guarded batches, replay, recovery and
     const upgraded=boot('upgrade');
     const upgradeDb=await upgraded.getD1Database('LEDGER');
     assert.equal(await upgradeDb.prepare('SELECT count(*) AS n FROM ledger_original').first('n'),1);
-    assert.deepEqual((await upgradeDb.prepare('SELECT name FROM d1_migrations ORDER BY id').all()).results.map(row=>row.name),[...earlier,sixth]);
+    assert.deepEqual((await upgradeDb.prepare('SELECT name FROM d1_migrations ORDER BY id').all()).results.map(row=>row.name),[...earlier,sixth,seventh]);
     await upgraded.dispose();running.delete(upgraded);
     rmSync(join(migrationFolder,broken));
     migrate('upgrade',migrationConfig);
@@ -291,21 +574,10 @@ test('D1 Worker authentication, migration, guarded batches, replay, recovery and
 
     migrate('unified-target');
     const unified=boot('unified-target',randomBytes(32).toString('base64'),'unified-file');
-    const r7=(hosted,path,init={})=>hosted.dispatchFetch(host+'/api/v2/'+path,init);
-    const get7=(hosted,path)=>r7(hosted,path,{headers:headers()});
-    const write7=(hosted,path,revision,body,method='POST',contentType='application/json')=>r7(hosted,path,{
-      method,headers:{...headers(),Origin:host,'X-Aurum-Intent':'write','If-Match':`"${revision}"`,
-        'Idempotency-Key':randomUUID(),'Content-Type':contentType},
-      body:body===undefined?undefined:contentType==='application/json'?JSON.stringify(body):body
-    });
-    async function ok(response,status=200) {
-      const raw=await response.text();
-      assert.equal(response.status,status,raw);
-      return JSON.parse(raw);
-    }
     migrate('no-keys');
     const noKeys=boot('no-keys',undefined,undefined,false,true);
     assert.equal((await get7(noKeys,'overview?month=2026-11')).status,200);
+    assert.deepEqual(await ok(await get7(noKeys,'readiness')),{ledger:true,originals:false,backup:false});
     await ok(await write7(noKeys,'evidence/stage',0,{}),503).then(body=>assert.equal(body.error,'encryption_unavailable'));
     await ok(await write7(noKeys,'archives',0,{}),503).then(body=>assert.equal(body.error,'backup_unavailable'));
     assert.equal((await (await noKeys.getR2Bucket('PRIVATE_FILES')).list()).objects.length,0);
@@ -448,142 +720,7 @@ test('D1 Worker authentication, migration, guarded batches, replay, recovery and
     console.log('Sequential/repeated D1 migrations, failed migration rollback and compressed evidence recovery passed.');
     console.log('Unified V1 migration, historical FX transit, authenticated PDF original, repeat import, timed large CSV, cross-account FX, report and segmented original recovery passed.');
 
-    if(process.env.AURUM_UNIFIED_BROWSER) {
-      migrate('unified-browser');
-      const live=boot('unified-browser',fileKey,'f1',true);
-      await live.ready;
-      const account={id:'account/overseas',label:'Synthetic POSB',role:'asset',currency:'SGD',
-        ownership:{registration:[],beneficial:'personal',ppm:1000000,scope:'included',purpose:'cash'}};
-      const history={...account,id:'account/report-history',label:'Synthetic report history'};
-      const priorIncome={id:'synthetic-report-income',currency:'SGD',role:'income'};
-      await ok(await write7(live,'commands',0,{accounts:[account,history,priorIncome],
-        events:[['2026-10-15','500'],['2025-11-12','800']].map(([posted,units])=>({
-          id:'report-history/'+posted,kind:'income',posted,recordedAt:asOf,sourceKeys:[],
-          postings:[{account:history.id,units},{account:priorIncome.id,units:'-'+units}]
-        }))}));
-
-      const {chromium,webkit}=await import('@playwright/test');
-      const browser=process.env.AURUM_WEBKIT?await webkit.launch({executablePath:process.env.WEBKIT_PATH}):
-        await chromium.launch({executablePath:process.env.CHROMIUM_PATH});
-      try {
-        const output=process.env.EVIDENCE_DIR??'test-results/unified';
-        mkdirSync(output,{recursive:true});
-        const context=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true,
-          extraHTTPHeaders:headers(),locale:'en-SG',colorScheme:'light',reducedMotion:'reduce'});
-        const page=await context.newPage();
-        page.setDefaultTimeout(10000);
-        await page.clock.setFixedTime(new Date('2026-11-27T10:00:00.000Z'));
-        const start=performance.now();
-        await page.goto(host);
-        await page.getByRole('button',{name:'Open workspace'}).click();
-        await page.locator('.net-number').waitFor();
-        const openMs=+(performance.now()-start).toFixed(1);
-        await page.locator('nav a[href="#capture"]').click();
-        await page.getByRole('button',{name:'Import statements'}).click();
-        await page.locator('input[type=file]').setInputFiles('tests/fixtures/round4/posb-monthly.pdf');
-        await page.getByText(/Saved 1 files/).waitFor();
-        await page.locator('summary').filter({hasText:'posb-monthly.pdf'}).click();
-        await page.getByText('4 extracted transaction rows',{exact:true}).waitFor();
-        await page.screenshot({path:join(output,'01-pdf-review.png')});
-        const accepted=performance.now();
-        await page.getByRole('button',{name:'Confirm statement'}).click();
-        await page.getByText('Ledger updated.',{exact:true}).waitFor();
-        const postMs=+(performance.now()-accepted).toFixed(1);
-        await page.locator('input[type=file]').setInputFiles([
-          'tests/fixtures/round4/posb-monthly.pdf','tests/fixtures/round8/tiger-sample.pdf'
-        ]);
-        await page.getByText(/Saved 1 files.*1 skipped/).waitFor();
-        await page.locator('summary').filter({hasText:'tiger-sample.pdf'}).click();
-        await page.getByRole('button',{name:'Confirm statement'}).click();
-        await page.getByText('Ledger updated.',{exact:true}).waitFor();
-        await page.locator('input[type=file]').setInputFiles([
-          'tests/fixtures/round4/receipt.png','tests/fixtures/round4/receipt-ocr.json'
-        ]);
-        await page.getByText(/Saved 2 files/).waitFor();
-        await page.locator('summary').filter({hasText:'receipt.png'}).click();
-        await page.getByRole('button',{name:'Keep as evidence'}).click();
-        await page.getByText('Ledger updated.',{exact:true}).waitFor();
-        await page.locator('summary').filter({hasText:'receipt-ocr.json'}).click();
-        await page.getByRole('button',{name:'Confirm statement'}).click();
-        await page.getByText('Ledger updated.',{exact:true}).waitFor();
-        const imageId=createHash('sha256').update(readFileSync('tests/fixtures/round4/receipt.png')).digest('hex');
-        assert.ok((await ok(await get7(live,'evidence'))).evidence.links.some(link=>link.document===imageId&&link.locator==='I1'));
-        await page.locator('nav a[href="#overview"]').click();
-        assert.equal(await page.locator('.net-number').textContent(),'SGD 364.54');
-        await page.getByRole('button',{name:'Personal statement'}).click();
-        await page.getByLabel('Compare').selectOption('month');
-        await page.getByRole('button',{name:'Generate statement'}).click();
-        await page.getByText('Broker statement analysis',{exact:true}).waitFor();
-        const tiger=page.locator('details').filter({has:page.locator('summary').filter({hasText:'Tiger · US.TEST'})});
-        await tiger.locator('summary').click();
-        await tiger.getByText('Realized · USD 98.20',{exact:true}).waitFor();
-        await tiger.screenshot({path:join(output,'05-tiger-analysis.png')});
-        await page.locator('#financial-report').getByText('SGD 376.40',{exact:true}).waitFor();
-        await page.locator('.report-compare').getByText('SGD 5.00',{exact:true}).waitFor();
-        await page.getByLabel('Compare').selectOption('year');
-        await page.getByRole('button',{name:'Generate statement'}).click();
-        await page.locator('.report-compare').getByText('SGD 8.00',{exact:true}).waitFor();
-
-        await page.screenshot({path:join(output,'02-personal-statement.png'),fullPage:true});
-        await page.locator('nav a[href="#assets"]').click();
-        await page.getByRole('button',{name:'All transactions'}).click();
-        await page.getByRole('button',{name:'Show transactions'}).click();
-        await page.locator('summary').filter({hasText:'SALARY Synthetic'}).click();
-        await page.getByRole('button',{name:'View evidence'}).click();
-        await page.getByRole('link',{name:/posb-monthly.pdf/}).waitFor();
-        assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth-document.documentElement.clientWidth),0);
-        await page.screenshot({path:join(output,'03-transaction-evidence.png'),fullPage:true});
-        await page.locator('nav a[href="#settings"]').click();
-        await page.getByText('Backup and recovery',{exact:true}).click();
-        const attempts=new Set();
-        await page.route('**/api/v2/archives',async route=>{
-          const id=route.request().headers()['idempotency-key'];
-          if(id) attempts.add(id);
-          await route.continue();
-        });
-        let drop=true;
-        await page.route('**/api/v2/archives/*/0',async route=>{
-          if(drop) {drop=false;await route.abort('failed');}
-          else await route.continue();
-        });
-        await page.getByRole('button',{name:'Prepare encrypted backup'}).click();
-        await page.getByRole('button',{name:'Resume encrypted backup'}).click();
-        const backupLink=page.getByRole('link',{name:'Download encrypted ZIP'});
-        await backupLink.waitFor();
-        assert.equal(attempts.size,1);
-        await page.screenshot({path:join(output,'06-phone-backup.png')});
-        const [download]=await Promise.all([page.waitForEvent('download'),backupLink.click()]);
-        const saved=await download.path();
-        const bundle=unzipSync(readFileSync(saved));
-        const entries=Object.entries(bundle);
-        assert.ok(entries.length>3&&entries.every(([name,bytes])=>name.endsWith('.ae1')&&!!JSON.parse(Buffer.from(bytes).toString()).ciphertext));
-        const phoneFolder=join(temporary,'phone-backup');
-        const phoneId=entries[0][0].split('/')[0];
-        mkdirSync(join(phoneFolder,phoneId),{recursive:true});
-        for(const [name,bytes] of entries) writeFileSync(join(phoneFolder,name),bytes);
-        const phoneRestore=execFileSync(process.execPath,['scripts/restore-segments.ts',phoneFolder,phoneId,keyPath,
-          join(temporary,'phone-backup.sqlite')],{encoding:'utf8'});
-        assert.equal(JSON.parse(phoneRestore).verified,true);
-        await page.locator('nav a[href="#overview"]').click();
-        await page.locator('.private-wealth-chart svg').waitFor();
-        await page.screenshot({path:join(output,'07-private-wealth.png')});
-        console.log(JSON.stringify({nativeTextDetector:await page.evaluate(()=>typeof globalThis.TextDetector),phoneArchiveParts:entries.length}));
-        const desktop=await browser.newPage({viewport:{width:1280,height:900},extraHTTPHeaders:headers(),locale:'en-SG',
-          colorScheme:'light',reducedMotion:'reduce'});
-        await desktop.clock.setFixedTime(new Date('2026-11-27T10:00:00.000Z'));
-        await desktop.goto(host);
-        await desktop.getByRole('button',{name:'Open workspace'}).click();
-        await desktop.getByRole('button',{name:'Personal statement'}).click();
-        await desktop.getByRole('button',{name:'Generate statement'}).click();
-        await desktop.locator('#financial-report').waitFor();
-        await desktop.screenshot({path:join(output,'04-desktop-report.png'),fullPage:true});
-        if(!process.env.AURUM_WEBKIT) {
-          await desktop.evaluate(()=>document.body.classList.add('print-financial-report'));
-          await desktop.pdf({path:join(output,'synthetic-personal-statement.pdf'),format:'A4',printBackground:true});
-        }
-        console.log(JSON.stringify({unifiedBrowser:browser.version(),localOpenMs:openMs,statementConfirmAndRefreshMs:postMs}));
-      } finally {await browser.close();}
-    }
+    if(process.env.AURUM_UNIFIED_BROWSER) await productFlow();
 
     if(process.env.AURUM_CLOUD_BROWSER) {
       migrate('browser');

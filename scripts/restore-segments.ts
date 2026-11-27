@@ -22,7 +22,7 @@ async function restore(folder:string,id:string,keyFile:string,output:string) {
   await file.close();
   const storage=new LocalLedgerStorage(output);
   try {
-    for(const name of ['0001_private_ledger.sql','0002_incremental_ledger.sql','0004_unified_evidence.sql','0005_report_projection.sql','0006_larger_originals.sql']) {
+    for(const name of ['0001_private_ledger.sql','0002_incremental_ledger.sql','0004_unified_evidence.sql','0005_report_projection.sql','0006_larger_originals.sql','0007_account_profile.sql']) {
       storage.execute(await readFile(new URL('../migrations/'+name,import.meta.url),'utf8'));
     }
     const ledger=new IncrementalLedger(storage);

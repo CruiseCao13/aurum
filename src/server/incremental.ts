@@ -1,7 +1,8 @@
 import {packMetadata,unpackMetadata} from './evidence-metadata.ts';
 import type {LedgerSession,LedgerStatement,LedgerStorage} from './ledger-storage.ts';
 import {singaporeDate} from '../core.ts';
-import {append,type Book,type JournalAccount,type JournalEvent} from '../finance/journal.ts';
+import {append,accountProfile,type Book,type JournalAccount,type JournalEvent} from '../finance/journal.ts';
+import {z} from 'zod';
 import {commandSchema,pageLimit,type FlowKind,type LedgerCommand,type LedgerPage,type LedgerView} from '../finance/incremental.ts';
 import {bankSource,validateEvidence,type Evidence,type EvidenceDocument} from '../finance/evidence.ts';
 import type {FileRecord} from './repository.ts';
@@ -105,7 +106,7 @@ export class IncrementalLedger {
     const parse=commandSchema.safeParse(input);
     if(!parse.success && !restore?.final && !extra) throw new HttpError(422,'invalid_command');
     const command=extra?.legacy??(parse.success?parse.data:{accounts:[],events:[]});
-    const writes=await this.plan(command,head.sequence,Boolean(restore));
+    const writes=command.accounts.length||command.events.length?await this.plan(command,head.sequence,Boolean(restore)):[];
     if(restore?.final) await this.verifyTransit();
     const statements=[this.db.prepare('INSERT INTO ledger_receipt VALUES(?,?,?,?)').bind(move.id,head.revision+1,move.hash,head.mode),
       ...writes,...(extra?.writes??[]),
@@ -122,6 +123,27 @@ export class IncrementalLedger {
     }
     return {revision:head.revision+1,replayed:false};
   }
+  async account(id:string) {
+    const row=await this.db.prepare('SELECT payload FROM ledger_chart WHERE id=?').bind(id).first<string>('payload');
+    return row?JSON.parse(row) as JournalAccount:null;
+  }
+  async editAccount(move:Move,input:unknown) {
+    const receipt=await this.replay(move);
+    if(receipt) return receipt;
+    const patch=z.strictObject({id:z.string().min(1).max(400),name:z.string().trim().min(1).max(80),profile:accountProfile}).safeParse(input);
+    if(!patch.success) throw new HttpError(422,'invalid_account');
+    const head=await this.assertReadable();
+    if(head.revision!==move.revision) throw new HttpError(409,'revision_conflict');
+    const prior=await this.account(patch.data.id);
+    if(!prior) throw new HttpError(404,'not_found');
+    const {profile,name}=patch.data;
+    if(!['asset','liability'].includes(prior.role)||prior.componentOf||
+       (profile.kind==='liability')!==(prior.role==='liability')||
+       (prior.profile&&prior.profile.kind!==profile.kind)) throw new HttpError(422,'invalid_account');
+    return this.commit(move,{},undefined,{writes:[this.db.prepare('UPDATE ledger_chart SET payload=? WHERE id=?')
+      .bind(json({...prior,label:name,profile}),prior.id)]});
+  }
+
   /** A backup fixes both the account chart and append-only sequence in one transaction. */
   async backupStart() {
     const [header,legacy,chart,evidence,metadata,files]=await this.db.batch<Record<string,unknown>>([

@@ -15,7 +15,7 @@ import {emptyState, initial, maxBackupSize, parseBackup, save, storageKey, type 
 import {assertPosting, balanceAt, captureAccounts, captureDestinations, captureTypes, draftEntries, reversePosting, takeSnapshot, type CaptureType} from './ledger.ts';
 import {maxCsvSize, parseStatement} from './import.ts';
 import {Trend, type Range} from './Trend.tsx';
-import {downloadArchive, privateArchiveLimit, privateMode, PrivateRequestError, readWorkspace, saveOriginal, writeWorkspace} from './private-client.ts';
+import {downloadArchive, privateArchiveLimit, privateMode as cloudMode, PrivateRequestError, readWorkspace, saveOriginal, writeWorkspace} from './private-client.ts';
 import {BrandIcon, HomeScreenStudy, isHomeScreenStudy} from './Brand.tsx';
 import {IncrementalWorkspace} from './IncrementalWorkspace.tsx';
 import pdfWorkerUrl from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url';
@@ -32,11 +32,11 @@ function locationPage(): Page {
   const hash = location.hash.slice(1);
   return Object.hasOwn(destinations,hash) ? hash as Page : 'overview';
 }
-function readState() {
+function readState(privateMode:boolean,key=storageKey) {
   if (privateMode) return {state:emptyState(),failed:false,raw:null};
   let raw: string | null = null;
   try {
-    raw = localStorage.getItem(storageKey);
+    raw = localStorage.getItem(key);
     const state = raw === null ? initial() : parseBackup(raw);
     return {state:{...state,journal:state.journal ?? migrateLegacy(state.accounts,state.entries)},failed:false,raw};
   } catch {
@@ -61,8 +61,10 @@ function Row({icon, title, subtitle, value, action}: {icon?:ReactNode;title:stri
   return action ? <button className="row" onClick={action}>{body}</button> : <div className="row">{body}</div>;
 }
 
-function App() {
-  const [boot] = useState(readState);
+function App({leaveDemo}:{leaveDemo?:()=>void}={}) {
+  const privateMode=cloudMode&&!leaveDemo;
+  const key=leaveDemo?'aurum.v08.demo':storageKey;
+  const [boot] = useState(()=>readState(privateMode,key));
   const [state, setState] = useState(boot.state);
   const latestState = useRef<State>(state);
   const [loadFailed, setLoadFailed] = useState(boot.failed);
@@ -78,6 +80,7 @@ function App() {
   const [backupPending, setBackupPending] = useState(false);
   const [logged, setLogged] = useState(() => {
     if (privateMode) return false;
+    if(leaveDemo) return true;
     try { return sessionStorage.getItem('aurum.demo') === 'yes'; }
     catch { return false; }
   });
@@ -106,7 +109,7 @@ function App() {
   const [online, setOnline] = useState(navigator.onLine);
   const [updateReady,setUpdateReady]=useState(false);
   useEffect(() => {
-    if (privateMode || !import.meta.env.PROD || !('serviceWorker' in navigator)) return;
+    if (privateMode || leaveDemo || !import.meta.env.PROD || !('serviceWorker' in navigator)) return;
     let registration:ServiceWorkerRegistration|undefined;
     let installing:ServiceWorker|null=null;
     let cancelled=false;
@@ -255,11 +258,11 @@ function App() {
     if (loadFailed && !restoring) {setError('unreadable');return false;}
     if (privateMode) return persistPrivate(restoring?'migrate':'state',next);
     try {
-      if (localStorage.getItem(storageKey) !== stored.current) {setError('storageChanged');return false;}
+      if (localStorage.getItem(key) !== stored.current) {setError('storageChanged');return false;}
       const updated = {...next,journal:next.journal
         ? importLegacy(next.journal,next.accounts,next.entries,new Date().toISOString())
         : migrateLegacy(next.accounts,next.entries)};
-      stored.current = save(localStorage,updated);
+      stored.current = save({getItem:()=>localStorage.getItem(key),setItem:(_key,value)=>localStorage.setItem(key,value)},updated);
       latestState.current = updated;
       setState(updated);
       if (restoring) setLoadFailed(false);
@@ -337,6 +340,7 @@ function App() {
     commit({...state,prefs:{...prefs,[key]:value}});
   }
   function session(value: boolean) {
+    if(!value&&leaveDemo) {leaveDemo();return;}
     if(privateMode) {
       if(value) void openPrivate();
       else {clearPrivate();location.replace('/cdn-cgi/access/logout');}
@@ -507,6 +511,7 @@ function App() {
         <button className="icon-btn" aria-label={t('privacy')} aria-pressed={prefs.privacy} onClick={() => preference('privacy',!prefs.privacy)}>{prefs.privacy ? <EyeOff size={19}/> : <Eye size={19}/>}</button>
       </header>
       <div className="content">
+        {leaveDemo&&<div className="demo-ribbon"><span>{zh?'演示工作区 · 合成数据':'Demo workspace · Sample data'}</span><button className="text-action" onClick={leaveDemo}>{zh?'返回私人工作区':'Return to private workspace'}</button></div>}
         {updateReady && <p className="message" role="status">{t('updateReady')}</p>}
         {!online && <p className="message" role="status">{t(privateMode?'cloudOffline':'offline')}</p>}
         <div className="page-header"><h1>{t(page)}</h1>{page === 'overview' && <time dateTime={reportingDate}>{dateLabel(reportingDate)}</time>}{page === 'assets' && <button className="primary compact" onClick={() => edit('new')}><CirclePlus size={17}/>{t('add')}</button>}</div>
@@ -536,6 +541,10 @@ function App() {
               {flows.investment !== 0n && <Row title={t('investmentCashFlow')} value={money(flows.investment)}/>}
             </>)}
           </div>
+          {leaveDemo&&<details className="panel demo-report"><summary>{zh?'个人财报':'Personal statement'}</summary>
+            <Row title={t('net')} value={netLabel}/><Row title={t('income')} value={flowMoney(flows.income)}/>
+            <Row title={t('expense')} value={flowMoney(flows.expense)}/><Row title={t('saved')} value={flowMoney(flows.income+flows.expense)}/>
+          </details>}
           {!privateMode && <p className="muted footnote">{t('fixtureRates')} · {t('actualValue')}</p>}
         </>}
         {page === 'assets' && <>
@@ -690,4 +699,4 @@ function App() {
     </Modal>}
   </div>;
 }
-createRoot(document.getElementById('root')!).render(privateMode && import.meta.env.VITE_AURUM_INCREMENTAL === 'true' ? <IncrementalWorkspace/> : <App/>);
+createRoot(document.getElementById('root')!).render(cloudMode && import.meta.env.VITE_AURUM_INCREMENTAL === 'true' ? <IncrementalWorkspace demo={exit=><App leaveDemo={exit}/>}/> : <App/>);
