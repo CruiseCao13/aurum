@@ -6,6 +6,7 @@ import {rowLocator,evidenceRange,maxBatchFiles,stageBatch,type Evidence,type Fil
 import {payrollTotals} from './finance/payroll.ts';
 import {confirmBatch,decide,exceptions,reconcileBalance,undoBatch,undoDecision,type Exception} from './finance/reconciliation.ts';
 import {canAnchor, cleanStatement, missingMonths, statementHistory} from './finance/history.ts';
+import {decideMany,disableRule,rememberRule,suggestRule} from './finance/review.ts';
 import type {Key,Translate} from './labels.ts';
 
 type Format = (value:bigint,currency:Currency,original?:boolean) => string;
@@ -24,6 +25,7 @@ export function EvidenceCapture({book,evidence,t,money,accounts,accountName,comm
   const [busy,setBusy] = useState(false);
   const [failure,setFailure] = useState<Key | null>(null);
   const [revoke,setRevoke] = useState('');
+  const [selected,setSelected] = useState<string[]>([]);
   const inbox = exceptions(book,evidence);
   const docs = new Map(evidence.documents.map(doc => [doc.id,doc]));
   const undone = new Set(evidence.decisions.flatMap(item => item.reverses ? [item.reverses] : []));
@@ -52,6 +54,16 @@ export function EvidenceCapture({book,evidence,t,money,accounts,accountName,comm
     } catch {setFailure('invalidEvidence');}
     finally {setBusy(false);}
   }
+  const visible=inbox.filter(item => !hidden.has(item.id));
+  const selection=visible.filter(item => selected.includes(item.id));
+  const eligible=(item:Exception,action:'expense'|'income') => item.row && item.event &&
+    ['unknown','transfer'].includes(item.reason) && (BigInt(item.row.amount) < 0n) === (action === 'expense');
+  const bulk = (action:'expense'|'income'|'defer'|'suggested') => {
+    update(() => decideMany(book,evidence,selection.map(item => ({
+      id:item.id,action:action === 'suggested' ? suggestRule(evidence,item.row!)!.action : action
+    })),crypto.randomUUID(),new Date().toISOString()));
+    setSelected([]);
+  };
   function choose(item:Exception,action: 'expense'|'income'|'transfer'|'loan'|'defer',counter?:string) {
     update(() => decide(book,evidence,item.id,action,crypto.randomUUID(),new Date().toISOString(),counter ? accountKey(counter) : undefined));
   }
@@ -109,15 +121,29 @@ export function EvidenceCapture({book,evidence,t,money,accounts,accountName,comm
     <section className="panel">
       <h2 className="section-title">{t('reviewInbox')} <small>· {inbox.filter(item => !hidden.has(item.id)).length}</small></h2>
       {!inbox.length && <p className="section-title muted">{t('noExceptions')}</p>}
-      {inbox.filter(item => !hidden.has(item.id)).map(item => {
+      {selection.length > 0 && <div className="evidence-block">
+        <p>{t('reviewSelected')} {selection.length}</p>
+        <div className="file-actions">
+          <button className="secondary compact" onClick={() => bulk('defer')}>{t('bulkDefer')}</button>
+          <button className="secondary compact" disabled={!selection.every(item => eligible(item,'expense'))} onClick={() => bulk('expense')}>{t('bulkExpense')}</button>
+          <button className="secondary compact" disabled={!selection.every(item => eligible(item,'income'))} onClick={() => bulk('income')}>{t('bulkIncome')}</button>
+          <button className="secondary compact" disabled={!selection.every(item => item.row && suggestRule(evidence,item.row))}
+            onClick={() => bulk('suggested')}>{t('applySuggestions')}</button>
+        </div>
+      </div>}
+      {visible.map(item => {
         const debit = item.row && BigInt(item.row.amount) < 0n;
         const editable = Boolean(item.event && (item.reason === 'unknown' || item.reason === 'transfer'));
         const choices = accounts.filter(account => !account.archived && account.currency === item.row?.currency && account.kind === (debit ? 'receivable' : 'liability'));
         const waiting = activeDecisions.find(decision => decision.item === item.id)?.action === 'transfer';
+        const suggestion=item.row && suggestRule(evidence,item.row);
         return <article key={item.id} className="evidence-block">
-          <p className="evidence-heading"><strong>{t(reasons[item.reason])}</strong>{item.row && <span>{money(BigInt(item.row.amount),item.row.currency,true)}</span>}</p>
+          <p className="evidence-heading"><label className="review-select"><input type="checkbox" checked={selected.includes(item.id)}
+            onChange={event => setSelected(event.target.checked ? [...selected,item.id] : selected.filter(id => id !== item.id))}/>
+            <strong>{t(reasons[item.reason])}</strong></label>{item.row && <span>{money(BigInt(item.row.amount),item.row.currency,true)}</span>}</p>
           {item.row && <p>{item.row.description} · {item.row.posted}</p>}
           <small>{docs.get(item.document)?.name} · {item.locator}</small>
+          {suggestion && <p>{t('ruleSuggestion')} {t(suggestion.action)}</p>}
           <p className="muted">{t(waiting ? 'waitingLeg' : editable ? 'suspenseImpact' : 'noClassification')}</p>
           <div className="file-actions">
             {editable && <>
@@ -142,9 +168,22 @@ export function EvidenceCapture({book,evidence,t,money,accounts,accountName,comm
           const event = book.events.find(item => item.id === decision.event);
           return <div className="evidence-heading" key={decision.id}>
             <small>{event?.memo ?? original?.row?.description ?? decision.action}</small>
+            {(decision.action === 'expense' || decision.action === 'income') &&
+              !evidence.rules?.some(rule => rule.decision === decision.id && !rule.disabledAt) &&
+              <button className="link-btn" onClick={() => update(() =>
+                rememberRule(book,evidence,decision.id,crypto.randomUUID(),new Date().toISOString()))}>{t('saveVerifiedRule')}</button>}
             <button className="link-btn" onClick={() => update(() => undoDecision(book,evidence,decision.item,crypto.randomUUID(),new Date().toISOString()))}>{t('undoDecision')}</button>
           </div>;
         })}
+      </details>}
+      {Boolean(evidence.rules?.length) && <details className="evidence-block">
+        <summary>{t('verifiedRules')}</summary>
+        {evidence.rules?.map(rule => <div key={rule.id} className="evidence-heading">
+          <small>{rule.description} · {rule.institution} · {t(rule.action)}</small>
+          {rule.disabledAt || undone.has(rule.decision) ? <small>{t('ruleDisabled')}</small> :
+            <button className="link-btn" onClick={() => update(() =>
+              disableRule(book,evidence,rule.id,new Date().toISOString()))}>{t('disableRule')}</button>}
+        </div>)}
       </details>}
     </section>
   </div>;

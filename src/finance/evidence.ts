@@ -44,6 +44,10 @@ const documentSchema = z.strictObject({
 });
 const location = z.string().min(1).max(80);
 const relationId = z.string().min(1).max(400);
+const rule=z.strictObject({id:relationId,decision:relationId,at:timestamp,disabledAt:timestamp.optional(),
+  institution:identifier,account:identifier,currency:accountCurrency,description:z.string().min(1).max(180),
+  action:z.enum(['income','expense'])});
+export type VerifiedRule = z.infer<typeof rule>;
 export const evidenceSchema = z.strictObject({
   version:z.literal(1),
   documents:z.array(documentSchema),
@@ -52,6 +56,7 @@ export const evidenceSchema = z.strictObject({
     status:z.enum(['pending','confirmed','reversed']), events:z.array(relationId), reversedAt:timestamp.optional()
   })),
   links:z.array(z.strictObject({document:hash,locator:location,event:relationId})),
+  rules:z.array(rule).optional(),
   decisions:z.array(z.strictObject({
     id:relationId, item:relationId, at:timestamp, action:z.enum(['expense','income','transfer','loan','defer','undo']),
     event:relationId.optional(), reverses:relationId.optional()
@@ -190,6 +195,14 @@ export function validateEvidence(raw:unknown,book:Book): Evidence {
       (decision.reverses && !decisionIds.has(decision.reverses))) throw new Error('invalidEvidence');
     decisionIds.add(decision.id);
   }
+  const rules=data.rules ?? [];
+  if (new Set(rules.map(item => item.id)).size !== rules.length || rules.some(item => {
+    const decision=data.decisions.find(decision => decision.id === item.decision);
+    return !decision || decision.action !== item.action || !decision.event || events.get(decision.event)?.kind !== 'classify' ||
+      !data.documents.some(doc => doc.rows?.some(row => bankSource(row) === decision.item &&
+        row.institution === item.institution && row.account === item.account && row.currency === item.currency &&
+        ruleDescription(row.description) === item.description && (BigInt(row.amount) < 0n) === (item.action === 'expense')));
+  })) throw new Error('invalidEvidence');
   return data;
 }
 
@@ -198,3 +211,5 @@ export function evidenceRange(document:EvidenceDocument) {
   const paid = document.payroll?.slip.paidOn.date;
   return {from:document.report?.from ?? paid ?? document.wealth?.asOf ?? days[0],to:document.report?.to ?? paid ?? document.wealth?.asOf ?? days.at(-1)};
 }
+
+export function ruleDescription(value:string) {return value.trim().replace(/\s+/g,' ').toLowerCase();}
