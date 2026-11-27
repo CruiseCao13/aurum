@@ -17,6 +17,7 @@ import {maxCsvSize, parseStatement} from './import.ts';
 import {Trend, type Range} from './Trend.tsx';
 import {downloadArchive, privateArchiveLimit, privateMode as cloudMode, PrivateRequestError, readWorkspace, saveOriginal, writeWorkspace} from './private-client.ts';
 import {BrandIcon, HomeScreenStudy, isHomeScreenStudy} from './Brand.tsx';
+import {BankPdfCheck} from './BankPdfCheck.tsx';
 import {IncrementalWorkspace} from './IncrementalWorkspace.tsx';
 import pdfWorkerUrl from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url';
 import './style.css';
@@ -571,6 +572,7 @@ function App({leaveDemo}:{leaveDemo?:()=>void}={}) {
             <Row key={item.at+index} title={nameOf(item.id)} subtitle={t(item.action === 'save' ? 'correctionSave' : 'correctionArchive')+' · '+dateLabel(item.at)}/>))}
         </>}
         {page === 'capture' && <>
+          {!privateMode&&<BankPdfCheck zh={zh} format={(units,currency)=>money(units,currency,true)}/>}
           <EvidenceCapture book={journal} evidence={evidence} t={t} money={money} accounts={active} accountName={nameOf}
             privateMode={privateMode} saveOriginal={saveOriginal} commit={(book,updated:Evidence) => commit({...state,journal:book,evidence:updated})}/>
           <div className="columns capture-columns legacy-capture">

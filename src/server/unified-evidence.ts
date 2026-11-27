@@ -7,6 +7,7 @@ import {decode,sha256} from './crypto.ts';
 import {HttpError} from './state.ts';
 import {bankRows,documentSchema,geometryBankParser,emptyEvidence,evidenceSchema,rowLocator,stageBatch,validateEvidence,type Evidence} from '../finance/evidence.ts';
 import {confirmBatch,decide,exceptions,undoBatch,undoDecision} from '../finance/reconciliation.ts';
+import {disableRule,rememberRule} from '../finance/review.ts';
 import {bankOverlap} from '../finance/bank-overlap.ts';
 import {acceptAnchor,canAnchor,cleanStatement} from '../finance/history.ts';
 import type {Book} from '../finance/journal.ts';
@@ -26,8 +27,9 @@ export const legacySchema=stateSchema.omit({journal:true,evidence:true});
 export const stageSchema=z.strictObject({document:documentSchema,batch:z.string().min(1).max(100),
   mime,account:z.string().min(1).max(100).optional(),bytes:z.string().max(Math.ceil(maxUnifiedFileBytes/3)*4)});
 const actionSchema=z.discriminatedUnion('action',[
-  z.strictObject({action:z.enum(['confirm','reverse','anchor','undo','delete']),id}),
-  z.strictObject({action:z.literal('resolve'),id,choice:z.enum(['expense','income','transfer','loan','defer']),counter:id.optional()})
+  z.strictObject({action:z.enum(['confirm','reverse','anchor','undo','delete','disable-rule']),id}),
+  z.strictObject({action:z.literal('resolve'),id,choice:z.enum(['expense','income','transfer','loan','defer']),counter:id.optional(),
+    remember:z.boolean().optional()})
 ]);
 const maxMetadata=1_500_000;
 
@@ -188,15 +190,8 @@ export class UnifiedEvidence {
     if(replay) return replay;
     const input=actionSchema.safeParse(raw);
     if(!input.success) throw new HttpError(422,'invalid_evidence_action');
-    const stored=await this.evidence();
+    const evidence=await this.evidence();
     const at=new Date().toISOString(),item=input.data;
-    const batchToConfirm=item.action==='confirm'?stored.batches.find(batch=>batch.id===item.id&&batch.status==='pending'):undefined;
-    const approved=new Set(stored.batches.filter(batch=>batch.status==='confirmed').flatMap(batch=>batch.documents));
-    const compare=bankOverlap(stored.documents.filter(doc=>approved.has(doc.id)));
-    const evidence=batchToConfirm?{...stored,documents:stored.documents.map(doc=>{
-      if(doc.parser!==geometryBankParser||!batchToConfirm.documents.includes(doc.id)) return doc;
-      const next=structuredClone(doc);compare(next);return next;
-    })}:stored;
     const book=await this.ledger.matchingBook(evidence,item.action==='anchor'?evidence.documents.find(doc=>doc.id===item.id):undefined);
     const batch=item.action==='delete'?evidence.batches.find(entry=>entry.id===item.id):undefined;
     if(item.action==='delete') {
@@ -215,9 +210,14 @@ export class UnifiedEvidence {
           throw new Error('invalid_loan_account');
         }
       }
-      if(item.action==='resolve') result=decide(book,evidence,item.id,item.choice,'review/'+crypto.randomUUID(),at,item.counter,false);
+      if(item.action==='resolve') {
+        const decisionId='review/'+crypto.randomUUID();
+        result=decide(book,evidence,item.id,item.choice,decisionId,at,item.counter,false);
+        if(item.remember) result=rememberRule(result.book,result.evidence,decisionId,'rule/'+crypto.randomUUID(),at);
+      }
       else if(item.action==='confirm') result=confirmBatch(book,evidence,item.id,at,false);
       else if(item.action==='anchor') result=acceptAnchor(book,evidence,item.id,at);
+      else if(item.action==='disable-rule') result=disableRule(book,evidence,item.id,at);
       else if(item.action==='delete'&&batch?.status==='pending') result={book,evidence:{...evidence,
         batches:evidence.batches.map(entry=>entry.id===item.id?{...entry,status:'reversed',reversedAt:at}:entry)}};
       else if(item.action==='reverse'||item.action==='delete') result=undoBatch(book,evidence,item.id,at,false);

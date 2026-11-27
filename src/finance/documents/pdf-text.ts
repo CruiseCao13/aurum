@@ -13,7 +13,7 @@ async function bounded<T>(work:Promise<T>,code:string,ms:number) {
   })]);} finally {clearTimeout(timer);}
 }
 
-export async function pdfLines(bytes:ArrayBuffer,ready?:()=>void):Promise<TextLine[]> {
+async function withPdf<T>(bytes:ArrayBuffer,read:(task:ReturnType<typeof getDocument>)=>Promise<T>,ready?:()=>void):Promise<T> {
   const worker=new PDFWorker({verbosity:0});
   let task:ReturnType<typeof getDocument>|undefined;
   try {
@@ -24,12 +24,37 @@ export async function pdfLines(bytes:ArrayBuffer,ready?:()=>void):Promise<TextLi
       useWasm:false,useWorkerFetch:false,disableRange:true,disableStream:true,disableAutoFetch:true,
       isOffscreenCanvasSupported:false,isImageDecoderSupported:false,stopAtErrors:true,verbosity:0
     });
-    return await bounded(readLines(task),'documentTimeout',12000);
+    return await read(task);
   } finally {
     // A stuck worker must not keep the file picker in a loading state.
     if(task) await bounded(task.destroy(),'pdfWorkerCleanupTimeout',1000).catch(()=>{});
     worker.destroy();
   }
+}
+
+export function pdfLines(bytes:ArrayBuffer,ready?:()=>void):Promise<TextLine[]> {
+  return withPdf(bytes,task=>bounded(readLines(task),'documentTimeout',12000),ready);
+}
+
+export function scanPdf<T>(bytes:ArrayBuffer,recognizePages:(pages:AsyncIterable<HTMLCanvasElement>)=>Promise<T>) {
+  return withPdf(bytes,async task=>{
+    const pdf=await bounded(task.promise,'ocr_timeout',8000);
+    if(pdf.numPages>4) throw new Error('ocr_limit');
+    return recognizePages((async function*(){
+      for(let number=1;number<=pdf.numPages;number++) {
+        const page=await pdf.getPage(number);
+        const size=page.getViewport({scale:1});
+        const canvas=document.createElement('canvas');
+        const viewport=page.getViewport({scale:Math.min(3,2000/Math.max(size.width,size.height))});
+        canvas.width=Math.max(1,Math.ceil(viewport.width));canvas.height=Math.max(1,Math.ceil(viewport.height));
+        const render=page.render({canvas,viewport});
+        try {
+          await bounded(render.promise,'ocr_timeout',8000);
+          yield canvas;
+        } finally {render.cancel();canvas.width=canvas.height=0;page.cleanup();}
+      }
+    })());
+  });
 }
 
 async function readLines(task:ReturnType<typeof getDocument>):Promise<TextLine[]> {

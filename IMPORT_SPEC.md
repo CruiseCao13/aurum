@@ -42,3 +42,5 @@ Parsing remains client-side through the same bounded adapters and is confirmed t
 ## 银行 PDF 核心验收
 
 按发行机构标记、表头语义和列位置识别存款流水表。源文件指纹用于找到同一份原件，结构化数据另有确认指纹。新证据与已有流水逐笔核对。按版本公开真实版式、提取和对账分母。 [验证记录](docs/BANK-PDF-VALIDATION.md)
+
+当前浏览器通过同源资源运行 PDF.js 和 Tesseract.js。在选择 PDF、CSV 或图片时，本地生成预览。图片和扫描 PDF 的英文识别文字仅在预览中显示。用户确认后，私人工作区仍使用既有 Worker 权限、账本版本校验和加密原件库。静态构建可独立托管演示和本机核验入口。普通凭证文件上限 4 MiB，图像 PDF 的本机 OCR 上限四页。 [开发状态与边界](docs/IMPORT-PROGRESS.md)

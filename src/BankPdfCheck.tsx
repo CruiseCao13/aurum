@@ -1,5 +1,5 @@
 import {useRef,useState,type ChangeEvent} from 'react';
-import {prepareEvidenceFile,type EvidenceDocument} from './finance/evidence.ts';
+import {prepareEvidenceFile,rowLocator,type EvidenceDocument} from './finance/evidence.ts';
 import {parseAmount,type Currency} from './core.ts';
 
 export function BankPdfCheck({zh,format}:{zh:boolean;format:(value:bigint,currency:Currency)=>string}) {
@@ -60,6 +60,16 @@ export function BankPdfCheck({zh,format}:{zh:boolean;format:(value:bigint,curren
             <p>{tr('Statement totals difference','整期对账差额')} · {format(BigInt(document.statementCheck?.discrepancy??'0'),currency)}</p>
             {!!document.statementCheck?.mismatch.length&&<p className="message error">
               {tr('Rows or totals needing review','待核对行或汇总')} · {document.statementCheck.mismatch.join(' · ')}</p>}
+            {document.rows?.length?<details className="unified-evidence-row">
+              <summary>{tr('Compare individual transactions','逐笔核对流水')}</summary>
+              <ol className="statement-lines">{document.rows.map((row,position)=><li key={rowLocator(row,position)}>
+                <span>{row.posted} · {rowLocator(row,position)}</span>
+                <span dir="auto">{row.description}</span>
+                <strong>{format(BigInt(row.amount),row.currency)}</strong>
+                <small>{tr('Printed balance','原件余额')} · {row.observedBalance===undefined?tr('Not printed','原件未列出'):
+                  format(BigInt(row.observedBalance),row.currency)}</small>
+              </li>)}</ol>
+            </details>:null}
             <label>{tr('Expected printed transaction count','原账单实际流水笔数')}<input type="text" inputMode="numeric"
               value={wanted.count} onChange={event=>update('count',event.target.value)}/></label>
             {/^(?:0|[1-9]\d{0,4})$/.test(wanted.count)&&<p>{tr('Extracted / independently counted','提取 / 独立核对笔数')} · {count}/{wanted.count}</p>}

@@ -4,7 +4,7 @@ import type {ExtractedDocument} from './bank.ts';
 import {amount,calendar,lineText} from './layout.ts';
 import {UnsupportedLayout,type TextLine} from './pdf-text.ts';
 
-type Role='date'|'value'|'description'|'reference'|'debit'|'credit'|'balance';
+type Role='date'|'activity'|'value'|'description'|'reference'|'debit'|'credit'|'balance';
 type Heading={x:number;role:Role;text:string};
 type Range={from:string;to:string};
 const dateToken='(?:\\d{4}[-/]\\d{2}[-/]\\d{2}|\\d{1,2}[-/]\\d{1,2}[-/]\\d{4}|\\d{1,2}[- ](?:JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)[- ]\\d{4})';
@@ -23,9 +23,10 @@ function statementDescription(value:string) {
 
 function headingRole(label:string):Role|undefined {
   const cleaned=label.normalize('NFKC').toLowerCase().replace(/\p{Script=Han}/gu,'').replace(/\([^)]*\)/g,'').replace(/[：:.]/g,'').trim();
-  if(/^(?:(?:transaction|posting|posted|booking|transac\w*) ?)?date$/.test(cleaned)||['transaction','posting'].includes(cleaned)) return 'date';
+  if(/^(?:transaction|transac\w*)(?: ?date)?$/.test(cleaned)) return 'activity';
+  if(/^(?:(?:posting|posted|booking) ?)?date$/.test(cleaned)||cleaned==='posting') return 'date';
   if(/^value(?: date)?$/.test(cleaned)) return 'value';
-  if(/^(?:description|particulars|transaction description|details|transaction details)$/.test(cleaned)) return 'description';
+  if(/^(?:description|particulars|transaction description|details|transactions? details)$/.test(cleaned)) return 'description';
   if(/^(?:cheque|check|ref(?:erence)?|cheque no|transaction reference|reference no)$/.test(cleaned)) return 'reference';
   if(/^(?:withdrawals?|debits?|money out|amount debited)(?:\s*-)?$/.test(cleaned)) return 'debit';
   if(/^(?:deposits?|credits?|money in|amount credited)(?:\s*\+)?$/.test(cleaned)) return 'credit';
@@ -42,11 +43,22 @@ function tableHeading(page:TextLine[],index:number) {
     const role=headingRole(text);
     if(role) headings.push({x:cell.x,role,text});
   }
+  // Some statements use one Date column, others print activity and posting.
+  if(!headings.some(item=>item.role==='date')) {
+    const onlyDate=headings.find(item=>item.role==='activity');
+    if(onlyDate) onlyDate.role='date';
+  }
   if(!['date','description','debit','credit','balance'].every(role=>headings.some(item=>item.role===role))) return null;
   if(new Set(headings.map(item=>item.role)).size!==headings.length) return null;
   const mandatory=headings.filter(item=>['date','description','debit','credit','balance'].includes(item.role));
   if(mandatory.map(item=>item.role).join('/')!=='date/description/debit/credit/balance') return null;
   return headings;
+}
+
+function adjacentRange(range:Range):Range {
+  const from=new Date(range.from+'T00:00:00Z');
+  from.setUTCDate(from.getUTCDate()-45);
+  return {from:from.toISOString().slice(0,10),to:range.to};
 }
 
 function tableCells(line:TextLine,headings:Heading[]) {
@@ -129,6 +141,7 @@ export function geometryBankStatement(lines:TextLine[]):ExtractedDocument {
   const headerIndices=lines.flatMap((line,index)=>tableHeading(lines,index)&&line.cells.length?[index]:[]);
   if(!headerIndices.length) throw new UnsupportedLayout();
   const range=statementRange(lines);
+  const activityRange=adjacentRange(range);
   const institution=ocbc?'OCBC':imprint.some(text=>/^POSB(?:$|[ \u2013\u2014-])/i.test(text))?'POSB':'DBS';
   const accountCodes=new Set<string>();
   const rows:BankRow[]=[];
@@ -139,8 +152,9 @@ export function geometryBankStatement(lines:TextLine[]):ExtractedDocument {
   let page=0,rowNumber=0,withdrawals=0n,deposits=0n,pageDebits=0n,pageCredits=0n,carryPage=0;
   const headers=new Set(headerIndices);
   const explicitCurrencies=new Set(whole.flatMap(text=>{
-    const match=/\b(?:account )?currency\s*:?\s*(SGD|USD|CNY)\b/i.exec(text);
-    return match?[match[1].toUpperCase() as Currency]:[];
+    const match=/\b(?:account )?currency(?: code)?\s*:?\s*(SGD|USD|CNY)\b/i.exec(text);
+    if(match) return [match[1].toUpperCase() as Currency];
+    return /^(?:currency\s*:?\s*)?singapore dollars?$/i.test(text)?['SGD' as const]:[];
   }));
   for(const [index,line] of lines.entries()) {
     if(line.page!==page) {page=line.page;rowNumber=0;edges=null;entered=false;pageDebits=0n;pageCredits=0n;}
@@ -153,7 +167,7 @@ export function geometryBankStatement(lines:TextLine[]):ExtractedDocument {
     }
     if(headers.has(index)) {
       if(!account) throw new Error('missingStatementAccount');
-      const printed=/\bbalance\s*\(?\s*([A-Z]{3})\s*\)?\s*$/i.exec(text)?.[1].toUpperCase();
+      const printed=/\bbalance\s*\(?\s*([A-Z]{3}|S\$)\s*\)?\s*$/i.exec(text)?.[1].toUpperCase().replace(/^S\$$/,'SGD');
       const headingCurrency=printed??(explicitCurrencies.size===1?[...explicitCurrencies][0]:undefined);
       if(!headingCurrency||!currencies.includes(headingCurrency as Currency)) throw new Error('unknownStatementCurrency');
       if(currency&&headingCurrency!==currency) throw new Error('multipleBankSections');
@@ -190,6 +204,7 @@ export function geometryBankStatement(lines:TextLine[]):ExtractedDocument {
       closing=reported;closed=true;carryPage=/carried fo(?:r)?ward|balance c\/?f/i.test(text)?page:0;edges=null;continue;
     }
     if(!cells.date) {
+      if(cells.activity||cells.value) throw new Error('missingStatementRowDate');
       if(cells.description&&!cells.debit&&!cells.credit&&!cells.balance&&rows.at(-1)?.location?.page===page) {
         if(!descriptionBoundary.test(cells.description)) {
           rows.at(-1)!.description=statementDescription(rows.at(-1)!.description+' '+cells.description);
@@ -217,8 +232,9 @@ export function geometryBankStatement(lines:TextLine[]):ExtractedDocument {
     const referenceLabel=edges.find(item=>item.role==='reference')?.text??'';
     const bankReference=/ref/i.test(referenceLabel)&&/^[A-Z0-9][A-Z0-9_.:/-]{2,49}$/i.test(cells.reference??'')?cells.reference:undefined;
     rows.push({institution,account,reference:bankReference??'observed/'+signature+'/'+n,referenceKind:bankReference?undefined:'observed',
-      posted,activity:edges[0].text.toLowerCase().includes('transaction')?{date:posted}:undefined,
-      value:cells.value?printedDate(cells.value,range):undefined,currency,amount:String(signed),balance:String(running),
+      posted,activity:cells.activity?{date:printedDate(cells.activity,activityRange)}:
+        edges.find(edge=>edge.role==='date')?.text.toLowerCase().includes('transaction')?{date:posted}:undefined,
+      value:cells.value?printedDate(cells.value,activityRange):undefined,currency,amount:String(signed),balance:String(running),
       observedBalance:observed===undefined?undefined:String(observed),type,description,location,
       transferRef:type==='transfer'?evidenceRef:undefined});
   }

@@ -41,7 +41,7 @@ export function bankOverlap(previous:EvidenceDocument[]) {
     }
   }
   for(const document of previous) index(document);
-  return (document:EvidenceDocument)=>{
+  return (document:EvidenceDocument,indexForFollowing=true)=>{
     if(!document.rows?.length||document.statementCheck?.mismatch.length) return 0;
     const occurrences=new Map<string,number>();
     const consumed=new Set<string>();
@@ -51,6 +51,7 @@ export function bankOverlap(previous:EvidenceDocument[]) {
     }
     let duplicates=0;
     for(const row of document.rows) {
+      if(row.review) continue;
       const key=signature(row),sourceKey=bankSource(row);
       const comparable={...row,observedBalance:actualBalance(document,row)};
       const exact=businessKeys.get(sourceKey);
@@ -73,7 +74,7 @@ export function bankOverlap(previous:EvidenceDocument[]) {
         consumed.add(bankSource(target.row));adopt(row,target.row);duplicates++;
       } else row.review='overlap';
     }
-    index(document);
+    if(indexForFollowing) index(document);
     return duplicates;
   };
 }

@@ -2,6 +2,7 @@ import {bankSource,rowLocator,type BankRow,type Evidence,type EvidenceDocument,v
 import {accountKey,append,balancesOn,reversal,systemAccount,type Book,type JournalAccount,type JournalEvent,type Moment} from './journal.ts';
 import {exchange,movement,pair,type Batch,type Header} from './operations.ts';
 import {planTransfers} from './transfer-plan.ts';
+import {bankOverlap} from './bank-overlap.ts';
 import {cleanStatement,dayBefore} from './history.ts';
 import {singaporeDate} from '../core.ts';
 
@@ -72,6 +73,16 @@ export function confirmBatch(book:Book,evidence:Evidence,id:string,at:string, ch
   const batch = evidence.batches.find(item => item.id === id);
   if (!batch || batch.status === 'reversed') throw new Error('invalidEvidence');
   if (batch.status === 'confirmed') return {book,evidence};
+  const compare=bankOverlap(confirmedDocs(evidence));
+  const pendingIds=new Set(batch.documents);
+  evidence={...evidence,documents:evidence.documents.map(doc=>{
+    if(!pendingIds.has(doc.id)||!doc.rows?.length) return doc;
+    const reviewed=structuredClone(doc);
+    // Rows in the same pending batch are equally authoritative. The conflict
+    // pass below holds both when their provider identifiers disagree on facts.
+    compare(reviewed,false);
+    return reviewed;
+  })};
   const docs = confirmedDocs(evidence,id);
   const located = locatedRows(docs).filter(item=>!item.row.review);
   const {unique,conflicts} = uniqueBankRows(located);

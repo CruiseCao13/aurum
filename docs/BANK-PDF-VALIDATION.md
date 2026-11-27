@@ -16,7 +16,7 @@
 - [DBS 官方财富综合账单示例](https://www.dbs.com.sg/personal/support/iwov-resources/dbs_ps3revamp/article-detail/images/consolidated-statements/wealth-consolidated-statements.pdf)
 - [新加坡国家环境局公开 OCBC 样张](https://www.nea.gov.sg/docs/default-source/our-services/public-cleanliness/ctrg-annex-f---bank-statement-sample.pdf)
 
-## 跨月合成验收
+## 跨月财务回归（合成资料）
 
 9 月和 10 月各使用 POSB、OCBC 仿版 PDF，共四份和九笔记录。九笔日期和金额均符合预期，四份整期差额均为零。两笔同日同额消费保留。改版重叠样本合并三笔有逐笔余额证明的流水，另有一笔缺乏余额证据留待核对。一组明确共享参考号的 POSB 与 OCBC 转账成功匹配，工资凭证关联一个已入账的银行工资记录。两个账户在 9 月合计 SGD 101.50，10 月合计 SGD 131.00。
 
@@ -26,4 +26,6 @@ Workerd 测试预存无法识别的 PDF 后，用同一来源的结构化资料�
 
 「录入 → 在此设备核验银行 PDF」支持多文件选择。核验直接在浏览器运行实际用于导入的解析器。可填入原账单独立点算的流水笔数和期末余额，查看提取笔数、整期差额和逐笔异常。此入口无数据上传和入账操作。
 
-当前自动入账支持带文字层、能够确认唯一账户、币种及期初期末余额的账单。相邻或跨页余额不一致会留待核对。多账户、多币种合并段落和图像型 PDF 缺乏已验收的提取路径。真实客户版式、跨月流水去重和跨行匹配的数据集仍待设备端验收。
+运行 `AURUM_PUBLIC_PDF_DIR=/path/to/public-samples node --test tests/public-bank-pdf.mjs` 可重跑公开 PDF 的逐笔核对。输入文件命名为 `posb.pdf`、`dbs-wealth.pdf`、`ocbc.pdf`。核对覆盖日期、币种、带方向的金额、原件中有列出的余额、期初期末余额以及差异。PDF 原件始终在仓库之外。
+
+当前带文字层的导入要求确认唯一账户、原件币种及期初期末余额。相邻或跨页余额不一致会留待核对。多账户、多币种合并段落、真实客户不同月份的流水与跨行匹配仍待设备端验收。扫描 PDF 和截图可在浏览器本地预览英文 OCR，最多四页或 2500 万像素。识别文字只在当前预览显示。原件可保存，识别文字没有经过可验证的交易提取，所以不会生成流水。

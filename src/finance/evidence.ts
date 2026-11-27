@@ -5,6 +5,7 @@ import {decimal,exactDecimal,moment,type Book} from './journal.ts';
 import {brokerageSchema} from './broker.ts';
 import {exchangeDocument} from './exchange-schema.ts';
 import {payroll,payrollTotals} from './payroll.ts';
+import type {ScanSummary} from './documents/ocr.ts';
 
 const identifier = z.string().min(1).max(100);
 const date = z.string().refine(isDate);
@@ -112,7 +113,7 @@ export async function fileDigest(bytes:ArrayBuffer) {
 }
 
 export interface EvidenceFile {name:string;size:number;arrayBuffer():Promise<ArrayBuffer>}
-export type FileResult = {name:string;state:'parsed'|'unsupported'|'duplicate'|'failed';document?:string};
+export type FileResult = {name:string;state:'parsed'|'unsupported'|'duplicate'|'failed';document?:string;scan?:ScanPreview};
 let workerUrl: string | undefined;
 export function configurePdf(url:string) {workerUrl=url;}
 
@@ -120,7 +121,9 @@ export const rowLocator = (row:BankRow,index:number) => row.location
   ? `P${row.location.page}:R${row.location.row}` : 'R'+(index+1);
 
 export class EvidenceReadError extends Error {}
-export type EvidenceReadStep='read'|'pdf'|'parse';
+export type EvidenceReadStep='read'|'pdf'|'parse'|'ocr';
+export type ScanPreview={status:'read';summary:ScanSummary}|{status:'failed';code:'ocr_limit'|'ocr_timeout'|'ocr_unavailable'};
+export type EvidenceScan=(format:'pdf'|'image',bytes:ArrayBuffer)=>Promise<ScanSummary>;
 
 async function beforeDeadline<T>(work:Promise<T>,ms:number,code:string) {
   let timer:ReturnType<typeof setTimeout>|undefined;
@@ -130,7 +133,7 @@ async function beforeDeadline<T>(work:Promise<T>,ms:number,code:string) {
 }
 
 export async function prepareEvidenceFile(file:EvidenceFile,at:string,step:(step:EvidenceReadStep)=>void=()=>{},
-  known:ReadonlySet<string>=new Set()):Promise<{bytes:ArrayBuffer;digest:string;document:EvidenceDocument|null}> {
+  known:ReadonlySet<string>=new Set(),ocr?:EvidenceScan):Promise<{bytes:ArrayBuffer;digest:string;document:EvidenceDocument|null;scan?:ScanPreview}> {
   if (!file.size || file.size > maxEvidenceFile) throw new EvidenceReadError('file_size');
   step('read');
   let bytes:ArrayBuffer;
@@ -143,6 +146,15 @@ export async function prepareEvidenceFile(file:EvidenceFile,at:string,step:(step
     const prefix = new TextDecoder().decode(bytes.slice(0,12));
     const base = {id:digest,name:file.name.slice(0,200),importedAt:at};
     let document:EvidenceDocument;
+    let scan:ScanPreview|undefined;
+    const tryScan=async (run:()=>Promise<ScanSummary>)=>{
+      step('ocr');
+      try {scan={status:'read',summary:await run()};}
+      catch(error) {
+        const code=error instanceof Error?error.message:'';
+        scan={status:'failed',code:code==='ocr_limit'||code==='ocr_timeout'?code:'ocr_unavailable'};
+      }
+    };
     if (prefix.startsWith('%PDF-') || /^\.?(png|jpeg|jpg|webp)$/i.test(file.name.split('.').at(-1) ?? '')) {
       const format = prefix.startsWith('%PDF-') ? 'pdf' : 'image';
       document = {...base,format,parser:'none',status:'unsupported'};
@@ -150,14 +162,16 @@ export async function prepareEvidenceFile(file:EvidenceFile,at:string,step:(step
         step('pdf');
         const {extractPdf} = await beforeDeadline(import('./documents/index.ts'),8000,'pdf_start_failed')
           .catch(()=>{throw new EvidenceReadError('pdf_start_failed');});
-        const extracted = await extractPdf(bytes.slice(0),workerUrl,()=>step('parse')).catch(error=>{
+        let textLayer=true;
+        const extracted = await extractPdf(bytes.slice(0),workerUrl,()=>step('parse'),present=>{textLayer=present;}).catch(error=>{
           const code=error instanceof Error?error.message:'';
           throw new EvidenceReadError(code==='pdfWorkerFailed'?'pdf_start_failed':code==='documentTimeout'?'pdf_timeout':
             code==='documentTooLong'?'pdf_limit':error?.name==='PasswordException'?'pdf_password':
             /(?:Statement|DocumentDate|DocumentAmount|BankSections|TableCell)/.test(code)?'pdf_bank_layout':'pdf_invalid');
         });
         if (extracted) document = {...base,...extracted,format,status:'parsed'};
-      }
+        else if(ocr&&!textLayer) await tryScan(()=>ocr('pdf',bytes.slice(0)));
+      } else if(ocr) await tryScan(()=>ocr('image',bytes));
     } else {
       step('parse');
       const text = new TextDecoder('utf-8',{fatal:true}).decode(bytes);
@@ -179,24 +193,24 @@ export async function prepareEvidenceFile(file:EvidenceFile,at:string,step:(step
         throw new Error('invalidEvidence');
       } else document = {...base,format:'unsupported',parser:'none',status:'unsupported'};
     }
-    return {bytes,digest,document:documentSchema.parse(document)};
+    return {bytes,digest,document:documentSchema.parse(document),scan};
   } catch(error) {
     throw error instanceof EvidenceReadError?error:new EvidenceReadError('file_layout_invalid');
   }
 }
 
-export async function stageBatch(previous:Evidence,files:EvidenceFile[],id:string,at:string,progress:(item:FileResult) => void): Promise<Evidence> {
+export async function stageBatch(previous:Evidence,files:EvidenceFile[],id:string,at:string,progress:(item:FileResult) => void,ocr?:EvidenceScan): Promise<Evidence> {
   if (!files.length || files.length > maxBatchFiles || previous.batches.some(batch => batch.id === id)) throw new Error('invalidEvidence');
   const documents: EvidenceDocument[] = [];
   const known = new Set(previous.documents.map(document => document.id));
   for (const file of files) {
     try {
-      const prepared=await prepareEvidenceFile(file,at,undefined,known);
+      const prepared=await prepareEvidenceFile(file,at,undefined,known,ocr);
       if(prepared.document) {
         documents.push(prepared.document);
         known.add(prepared.digest);
       }
-      progress({name:file.name,state:prepared.document?.status??'duplicate',document:prepared.digest});
+      progress({name:file.name,state:prepared.document?.status??'duplicate',document:prepared.digest,scan:prepared.scan});
     } catch {progress({name:file.name,state:'failed'});}
   }
   if (!documents.length) return previous;

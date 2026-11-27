@@ -19,6 +19,7 @@
     "ci:staging": "npm run lint && npm run typecheck && npm test && AURUM_UNIFIED_BROWSER=1 AURUM_BUILD_CHROMIUM=1 npm run test:cloud"
   },
   "dependencies": {
+    "@tesseract.js-data/eng": "1.0.0",
     "fflate": "0.8.3",
     "jose": "6.2.3",
     "lucide-react": "1.81.0",
@@ -26,6 +27,8 @@
     "pdfjs-dist": "5.4.624",
     "react": "19.3.1",
     "react-dom": "19.3.1",
+    "tesseract.js": "7.0.0",
+    "tesseract.js-core": "7.0.0",
     "zod": "4.6.7"
   },
   "devDependencies": {

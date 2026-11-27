@@ -437,8 +437,12 @@ export function createWorker(localKeys?:JWTVerifyGetKey) {
         if(path!=='/api'&&!path.startsWith('/api/')) {
           if(request.method!=='GET'&&request.method!=='HEAD') throw new HttpError(405,'method_not_allowed');
           const raw=await env.ASSETS.fetch(request as never);
+          const headers=privateHeaders(new Headers([...raw.headers]));
+          if(/^\/assets\/ocr-script-[A-Za-z0-9_-]{8,}\.js$/.test(path)) {
+            headers.set('Content-Security-Policy',csp.replace("script-src 'self'","script-src 'self' 'wasm-unsafe-eval'"));
+          }
           return new Response(raw.body as ReadableStream<Uint8Array>|null,{
-            status:raw.status,statusText:raw.statusText,headers:privateHeaders(new Headers([...raw.headers]))
+            status:raw.status,statusText:raw.statusText,headers
           });
         }
         if(!path.startsWith('/api/v1/')&&!path.startsWith('/api/v2/')) throw new HttpError(404,'not_found');

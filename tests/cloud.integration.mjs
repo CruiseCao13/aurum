@@ -75,7 +75,7 @@ test('D1 Worker authentication, migration, guarded batches, replay, recovery and
         if(!browser) return new Response('<title>Aurum</title>',{headers:{'Content-Type':'text/html'}});
         const pathname=new URL(request.url).pathname;
         const file=pathname==='/'?'index.html':pathname.slice(1);
-        if(!/^(?:(?:assets|brand)\/)?[\w.-]+$/.test(file)) return new Response(null,{status:404});
+        if(!/^(?:(?:assets(?:\/ocr-eng-v1)?|brand)\/)?[\w.-]+$/.test(file)) return new Response(null,{status:404});
         const types={html:'text/html; charset=utf-8',js:'text/javascript',mjs:'text/javascript',css:'text/css',png:'image/png',webmanifest:'application/manifest+json'};
         try {return new Response(new Uint8Array(readFileSync(join(process.env.AURUM_CLOUD_DIST??'dist',file))),{headers:{'Content-Type':types[file.split('.').at(-1)]??'application/octet-stream'}});}
         catch {return new Response(null,{status:404});}
@@ -586,6 +586,24 @@ test('D1 Worker authentication, migration, guarded batches, replay, recovery and
         page.off('request',observeWrite);
         await page.getByText('Verify bank PDFs on this device',{exact:true}).click();
 
+        const recognitionRequests=[];
+        const observeRecognition=request=>recognitionRequests.push(request);
+        context.on('request',observeRecognition);
+        const importInput=page.getByLabel('Choose files');
+        await importInput.setInputFiles('tests/fixtures/round4/receipt.png');
+        await page.getByText(/AURUM SYNTHETIC RECEIPT/).waitFor({timeout:60_000});
+        await page.getByRole('button',{name:'Save originals',exact:true}).waitFor();
+        if(process.env.AURUM_PUBLIC_OCBC) {
+          await importInput.setInputFiles(process.env.AURUM_PUBLIC_OCBC);
+          await page.getByText(/business growth account/i).first().waitFor({timeout:60_000});
+          await page.getByRole('button',{name:'Save originals',exact:true}).waitFor();
+        }
+        context.off('request',observeRecognition);
+        assert.ok(recognitionRequests.some(request=>/\/assets\/ocr-eng-v1\/eng\.traineddata\.gz$/.test(request.url())));
+        assert.ok(recognitionRequests.some(request=>/\/assets\/ocr-script-/.test(request.url())));
+        assert.ok(recognitionRequests.every(request=>new URL(request.url()).origin===host&&request.method()==='GET'));
+        console.log('Local OCR extracted expected screenshot text without transferring the file.');
+
         const earlierPdf=readFileSync('tests/fixtures/bank-layout/posb-2026-09.pdf');
         const earlierHash=createHash('sha256').update(earlierPdf).digest('hex');
         const beforeSaved=await ok(await get7(live,'overview?month=2026-11'));
@@ -705,6 +723,33 @@ test('D1 Worker authentication, migration, guarded batches, replay, recovery and
         const bankHistory=await ok(await get7(live,'evidence/statements?account=account%2Fexchange%2Fqa-ocbc'));
         assert.equal(bankHistory.find(row=>row.id===betterId).status,'unresolved');
         assert.deepEqual(Buffer.from(await (await get7(live,'evidence/originals/'+betterId)).arrayBuffer()),betterPdf);
+
+        const merchant='Synthetic unknown merchant';
+        const source=Buffer.from(bankHeader+'\nOCBC,test-review,QA-REVIEW-001,2026-11-21,2026-11-21,,SGD,-3.21,unknown,'+merchant+',,\n');
+        const ruleId=createHash('sha256').update(source).digest('hex');
+        const stagedRule=await ok(await write7(live,'evidence/stage',afterGeometry.revision,{batch:'rule-review',account:'account/exchange/qa-ocbc',
+          mime:'text/csv',bytes:source.toString('base64'),document:{id:ruleId,name:'synthetic-rule.csv',importedAt:asOf,
+            format:'csv',status:'parsed',parser:'aurum-bank-v1',
+            rows:[{institution:'OCBC',account:'test-review',reference:'QA-REVIEW-001',activity:{date:'2026-11-21'},
+              posted:'2026-11-21',currency:'SGD',amount:'-321',type:'unknown',description:merchant}]}}));
+        await ok(await write7(live,'evidence/action',stagedRule.revision,{action:'confirm',id:'rule-review'}));
+        await nav('capture');
+        await page.reload();
+        const correction=page.getByText(merchant+' · QA-REVIEW-001',{exact:true}).locator('..');
+        await correction.getByLabel('Remember for this description and account').check();
+        await correction.getByRole('button',{name:'Classify as expense'}).click();
+        await page.getByText('Saved classification rules',{exact:true}).waitFor();
+        await page.reload();
+        await page.getByText('Saved classification rules',{exact:true}).click();
+        const rule=(await ok(await get7(live,'evidence'))).evidence.rules.find(item=>item.description===merchant.toLowerCase());
+        assert.equal(rule.action,'expense');
+        await page.getByRole('button',{name:'Stop using this rule'}).click();
+        await page.getByText('Saved classification rules',{exact:true}).waitFor({state:'hidden'});
+        const inactive=(await ok(await get7(live,'evidence'))).evidence.rules.find(item=>item.id===rule.id);
+        assert.ok(inactive.disabledAt);
+        await page.getByText('Previous classifications',{exact:true}).click();
+        await page.getByRole('button',{name:'Undo classification'}).click();
+        await page.getByText(merchant+' · QA-REVIEW-001',{exact:true}).waitFor();
 
         await nav('settings');
         await page.getByRole('button',{name:'Sign out',exact:true}).click();

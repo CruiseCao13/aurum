@@ -3,15 +3,17 @@ import {useEffect,useRef,useState,type ChangeEvent} from 'react';
 import {BankPdfCheck} from './BankPdfCheck.tsx';
 import {momentInstant,type JournalAccount} from './finance/journal.ts';
 import type {Currency} from './core.ts';
-import {EvidenceReadError,prepareEvidenceFile,rowLocator,type BankRow,type Evidence,type EvidenceDocument} from './finance/evidence.ts';
+import {bankSource,EvidenceReadError,prepareEvidenceFile,rowLocator,type BankRow,type Evidence,type EvidenceDocument,type ScanPreview} from './finance/evidence.ts';
+import {scanInBrowser} from './evidence-scans.ts';
 import type {Exception} from './finance/reconciliation.ts';
+import {suggestRule} from './finance/review.ts';
 import {ExchangePreview,confirmExchange,exchangeIssue,explainExchange,previewExchange,type SelectedExchange} from './ExchangePreview.tsx';
 import {exchangeLimit} from './finance/exchange-schema.ts';
 import {minor} from './finance/exchange.ts';
 import {WorkspaceSheet} from './WorkspaceForms.tsx';
 import {describeLedgerError,LedgerHttpError,requestV2,unifiedWrite} from './incremental-client.ts';
 
-type Draft={bytes:ArrayBuffer;doc:EvidenceDocument;mime:string;id:string};
+type Draft={bytes:ArrayBuffer;doc:EvidenceDocument;mime:string;id:string;scan?:ScanPreview};
 type ReviewView={evidence:Evidence;originals:string[];exceptions:Exception[];reports:Array<{id:string;canAnchor:boolean;result:{difference:string;status:string}|null}>};
 const encode=(buffer:ArrayBuffer)=>{
   const bytes=new Uint8Array(buffer);
@@ -28,6 +30,7 @@ export function UnifiedImportPanel({revision,refresh,zh,format,chart,newAccount,
   const [exchange,setExchange]=useState<SelectedExchange>();
   const [drafts,setDrafts]=useState<Draft[]>([]);
   const [assigned,setAssigned]=useState<Record<string,string>>({});
+  const [remember,setRemember]=useState<Record<string,boolean>>({});
   const [failed,setFailed]=useState('');
   const [message,setMessage]=useState('');
   const [busy,setBusy]=useState(false);
@@ -86,6 +89,13 @@ export function UnifiedImportPanel({revision,refresh,zh,format,chart,newAccount,
     try {await effect();}
     catch(error) {
       setMessage('');
+      if(error instanceof LedgerHttpError&&error.code==='revision_conflict') {
+        try {
+          await synchronize();
+          setFailed(tr('The ledger changed. Review the refreshed data and try again.','账本已更新，请核对最新数据后重试。'));
+          return;
+        } catch { /* Preserve the original error if the latest data cannot be loaded. */ }
+      }
       setStorageFault(error instanceof LedgerHttpError&&['storage_unavailable','encryption_unavailable','r2_get_failed','r2_put_failed'].includes(error.code??''));
       setSignIn(error instanceof LedgerHttpError&&error.code==='fresh_access_required');
       setFailed(describeLedgerError(error,zh));
@@ -96,6 +106,9 @@ export function UnifiedImportPanel({revision,refresh,zh,format,chart,newAccount,
     !!doc.rows?.length&&doc.rows.every(row=>row.currency===item.currency));
   const single=(doc:EvidenceDocument)=>!!doc.rows?.length&&new Set(doc.rows.map(row=>row.account)).size===1;
   const previousRows=context?.evidence.documents.flatMap(doc=>doc.rows??[])??[];
+  const decisions=context?.evidence.decisions??[];
+  const undoneDecisions=new Set(decisions.flatMap(item=>item.reverses?[item.reverses]:[]));
+  const savedRules=context?.evidence.rules?.filter(rule=>!rule.disabledAt&&!undoneDecisions.has(rule.decision))??[];
   function selection(draft:Draft) {
     if(Object.hasOwn(assigned,draft.id)) return assigned[draft.id];
     const first=draft.doc.rows?.[0];
@@ -140,7 +153,8 @@ export function UnifiedImportPanel({revision,refresh,zh,format,chart,newAccount,
       if(files.length>10) {setFailed(tr('Choose up to 10 files at a time.','每次最多选择 10 份文件。'));return;}
       const parsed:Draft[]=[],unread:string[]=[];
       const known=new Set<string>();
-      const stages={read:tr('Reading file','读取文件'),pdf:tr('Starting PDF reader','启动 PDF 阅读器'),parse:tr('Extracting statement data','提取账单数据')};
+      const stages={read:tr('Reading file','读取文件'),pdf:tr('Starting PDF reader','启动 PDF 阅读器'),
+        parse:tr('Extracting statement data','提取账单数据'),ocr:tr('Reading the image on this device','正在此设备识别图片文字')};
       const errors:Record<string,string>={
         file_size:tr('Empty file or above the 4 MiB limit','文件为空或超过 4 MiB'),
         file_read_timeout:tr('File read timed out','读取文件超时'),
@@ -158,10 +172,10 @@ export function UnifiedImportPanel({revision,refresh,zh,format,chart,newAccount,
         const position=' · '+(index+1)+'/'+files.length;
         if(!mime) {unread.push(file.name+' · '+tr('Unsupported file type','不支持该文件类型'));continue;}
         try {
-          const result=await prepareEvidenceFile(file,new Date().toISOString(),step=>setMessage(stages[step]+position+': '+file.name),known);
+          const result=await prepareEvidenceFile(file,new Date().toISOString(),step=>setMessage(stages[step]+position+': '+file.name),known,scanInBrowser);
           if(!result.document) {unread.push(file.name+' · '+tr('Duplicate file in this selection','本次所选文件中有重复'));continue;}
           known.add(result.digest);
-          parsed.push({bytes:result.bytes,doc:result.document,mime,id:crypto.randomUUID()});
+          parsed.push({bytes:result.bytes,doc:result.document,mime,id:crypto.randomUUID(),scan:result.scan});
         } catch(error) {
           const detail=error instanceof EvidenceReadError?errors[error.message]:undefined;
           unread.push(file.name+' · '+(detail??errors.file_read_failed));
@@ -249,12 +263,12 @@ export function UnifiedImportPanel({revision,refresh,zh,format,chart,newAccount,
   }
   function action(body:unknown) {
     void perform(async()=>{
-      setMessage(tr('Confirming in the ledger…','正在确认入账…'));
+      setMessage(tr('Saving changes…','正在保存修改…'));
       await unifiedWrite('evidence/action',revision,body);
       setDeleting(undefined);
-      setMessage(tr('Entry saved. Refreshing balances…','已入账，正在更新余额…'));
+      setMessage(tr('Changes saved. Refreshing balances…','已保存，正在更新余额…'));
       try {await synchronize();}
-      catch {setFailed(tr('The entry is saved. Reload to see the latest balances.','已入账，请刷新查看最新余额。'));setMessage('');return;}
+      catch {setFailed(tr('Changes were saved. Reload to see the latest balances.','修改已保存，请刷新查看最新余额。'));setMessage('');return;}
       setMessage(tr('Ledger updated.','账本已更新。'));
     });
   }
@@ -285,6 +299,16 @@ export function UnifiedImportPanel({revision,refresh,zh,format,chart,newAccount,
         {single(draft.doc)&&!knownSource(draft)&&!candidates(draft.doc).length&&newAccount&&<button className="secondary compact" onClick={newAccount}>{tr('Add a matching account','添加同币种账户')}</button>}
         {draft.doc.status==='unsupported'&&draft.doc.format!=='image'&&<p className="muted">{tr('The file can be kept as an original. Its contents cannot be posted automatically.','可保留文件原件，内容暂不能自动入账。')}</p>}
         {!!draft.doc.statementCheck?.mismatch.length&&<p className="message error">{tr('The statement has a balance discrepancy. Review it before confirming.','账单余额无法对平，请核对后确认。')}</p>}
+        {draft.scan?.status==='read'&&<details className="unified-evidence-row" open>
+          <summary>{tr('Text read on this device','此设备识别的文字')}</summary>
+          <p className="muted">{tr('Check these results against the original. This text cannot create transactions.','请对照原件核对。识别文字不会生成流水。')}</p>
+          {draft.scan.summary.text?<p className="statement-errors" dir="auto">{draft.scan.summary.text}</p>:
+            <p className="muted">{tr('No readable text was found.','未识别到可读文字。')}</p>}
+        </details>}
+        {draft.scan?.status==='failed'&&<p className="message error">{draft.scan.code==='ocr_limit'?
+          tr('Images must be within 25 megapixels and scanned PDFs within four pages.','图片最多 2500 万像素，扫描 PDF 最多四页。'):
+          draft.scan.code==='ocr_timeout'?tr('Image recognition timed out.','图片文字识别超时。'):
+            tr('Image recognition could not start on this device. The original can still be saved.','此设备暂无法识别图片文字，仍可保留原件。')}</p>}
         {rows(draft.doc,3)}
         {(draft.doc.rows?.length??0)>3&&<details className="unified-evidence-row">
           <summary>{tr('Show more transactions','查看更多流水')}</summary>
@@ -351,14 +375,23 @@ export function UnifiedImportPanel({revision,refresh,zh,format,chart,newAccount,
     </div>}
     {context?.exceptions.length? <div className="form">
       <h3>{tr('Needs your review','待确认异常')}</h3>
-      {context.exceptions.map(item=><div key={item.id}>
+      {context.exceptions.map(item=>{
+        const suggestion=item.row&&suggestRule(context.evidence,item.row);
+        return <div key={item.id}>
         <p>{item.row?.description??tr('Unmatched source document','尚未匹配的凭证')} · {item.row?.reference??item.locator}</p>
         {item.reason==='duplicate'&&item.row&&<p className="muted">
           {tr('Possible duplicate · ','可能重复 · ')}{item.row.posted} · {format(BigInt(item.row.amount),item.row.currency)}
         </p>}
-        {(item.reason==='unknown'||item.reason==='transfer')&&item.row&&<button className="secondary compact" disabled={busy}
-          onClick={()=>action({action:'resolve',id:item.id,choice:BigInt(item.row!.amount)<0n?'expense':'income'})}>
-          {BigInt(item.row.amount)<0n?tr('Classify as expense','确认为支出'):tr('Classify as income','确认为收入')}</button>}
+        {(item.reason==='unknown'||item.reason==='transfer')&&item.row&&<>
+          {suggestion&&<p className="muted">{suggestion.action==='expense'?tr('Saved rule: expense','已保存的规则：支出'):tr('Saved rule: income','已保存的规则：收入')}</p>}
+          {item.row.type==='unknown'&&item.row.description.trim()&&!suggestion&&<label className="reset-agreement">
+            <input type="checkbox" checked={!!remember[item.id]} onChange={event=>setRemember({...remember,[item.id]:event.target.checked})}/>
+            {tr('Remember for this description and account','记住这个账户中相同摘要的分类')}</label>}
+          <button className="secondary compact" disabled={busy}
+            onClick={()=>action({action:'resolve',id:item.id,choice:BigInt(item.row!.amount)<0n?'expense':'income',
+              remember:!suggestion&&item.row!.type==='unknown'&&!!remember[item.id]})}>
+            {BigInt(item.row.amount)<0n?tr('Classify as expense','确认为支出'):tr('Classify as income','确认为收入')}</button>
+        </>}
         {(item.reason==='unknown'||item.reason==='transfer')&&item.row&&<details className="unified-evidence-row">
           <summary>{tr('Other options','其他处理方式')}</summary>
           <form className="form" onSubmit={event=>{
@@ -375,8 +408,24 @@ export function UnifiedImportPanel({revision,refresh,zh,format,chart,newAccount,
             <button className="secondary compact" disabled={busy}>{tr('Classify as loan','确认为借贷')}</button>
           </form>
         </details>}
-      </div>)}
+      </div>;})}
     </div>:null}
+    {!!savedRules.length&&<details className="unified-evidence-row">
+      <summary>{tr('Saved classification rules','已保存的分类规则')}</summary>
+      <div className="form">{savedRules.map(rule=><div key={rule.id}>
+        <p dir="auto">{rule.description} · {rule.action==='expense'?tr('Expense','支出'):tr('Income','收入')}</p>
+        <button className="secondary compact" disabled={busy} onClick={()=>action({action:'disable-rule',id:rule.id})}>
+          {tr('Stop using this rule','停用此规则')}</button>
+      </div>)}</div>
+    </details>}
+    {decisions.some(item=>item.event&&item.action!=='undo'&&!undoneDecisions.has(item.id))&&<details className="unified-evidence-row">
+      <summary>{tr('Previous classifications','已确认的分类')}</summary>
+      <div className="form">{decisions.filter(item=>item.event&&item.action!=='undo'&&!undoneDecisions.has(item.id)).slice(-20).reverse().map(item=><div key={item.id}>
+        <p dir="auto">{previousRows.find(row=>bankSource(row)===item.item)?.description??tr('Reviewed transaction','已核对流水')}</p>
+        <button className="secondary compact" disabled={busy} onClick={()=>action({action:'undo',id:item.item})}>
+          {tr('Undo classification','撤销分类')}</button>
+      </div>)}</div>
+    </details>}
     {deleting&&<WorkspaceSheet tr={tr} close={()=>{if(!busy)setDeleting(undefined);}} title={tr('Delete this statement?','确认删除账单？')}>
       <div className="form"><p>{tr('Aurum reverses exclusive entries and preserves the original for audit. Linked records may need review first.',
         'Aurum 会冲销仅属于此账单的分录，并保留原件供审计。部分关联记录需要先处理。')}</p>
