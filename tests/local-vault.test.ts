@@ -203,3 +203,37 @@ test('OCR uses the bank balance gate and requires a printed-count and balance re
     assert.ok(backup.files.some(file=>file.id===draft.id));
   } finally {await db.delete();}
 });
+
+test('bank and broker cash statements settle one transfer without income or added wealth',async()=>{
+  const db=new LocalDatabase('aurum-broker-cash-'+crypto.randomUUID());
+  try {
+    const vault=await LocalVault.open(db,sql,migrations,phrase,true);
+    const broker={...account,id:accountKey('broker-cash'),label:'Synthetic broker cash',
+      ownership:{...account.ownership,purpose:'investment'}};
+    const equity=systemAccount('equity','SGD','opening');
+    const opening=pair({id:'starting-cash',posted,recordedAt:at,sourceKeys:[]},'opening',account,equity,20000n);
+    const start=await send(vault,'/commands',{accounts:[account,broker,equity],events:[opening]},0);
+    assert.equal(start.status,200,await start.text());
+    let rev=1;
+    const lines=[
+      ['DBS,test,DBS-X1,'+posted+','+posted+',,SGD,-100.00,transfer,Synthetic outbound,broker-cash,BROKER-123',account.id],
+      ['Tiger,broker-cash,TIG-X1,'+posted+','+posted+',,SGD,100.00,transfer,Synthetic broker receipt,test,BROKER-123',broker.id]
+    ];
+    for(const [index,[line,wallet]] of lines.entries()) {
+      const {bytes,document}=await prepareEvidenceFile(new File([bankHeader+'\n'+line],'source-'+index+'.csv'),at);
+      const batch='cash-'+index;
+      const staged=await send(vault,'/evidence/stage',{document,batch,mime:'text/csv',bytes:base64(new Uint8Array(bytes)),account:wallet},rev++);
+      assert.equal(staged.status,200,await staged.text());
+      const done=await send(vault,'/evidence/action',{action:'confirm',id:batch},rev++);
+      assert.equal(done.status,200,await done.text());
+    }
+    const result=await (await send(vault,'/reports?from='+posted+'&to='+posted)).json();
+    assert.equal(result.currencies[0].net,'20000');
+    assert.equal(result.currencies[0].income,'0');
+    assert.equal(result.currencies[0].expenses,'0');
+    assert.equal(result.unclassified,0);
+    const backup=await vault.exportPacket();
+    assert.equal(backup.book.events.filter(event=>event.flow).length,2);
+    assert.equal(backup.evidence.links.length,3);
+  } finally {await db.delete();}
+});

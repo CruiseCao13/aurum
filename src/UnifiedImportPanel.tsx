@@ -58,6 +58,10 @@ export function UnifiedImportPanel({revision,refresh,zh,format,chart,newAccount,
         <time className="muted" dateTime={instant??day} title={instant}>{date}</time>
         <span dir="auto">{row.description}</span>
         <strong>{format(BigInt(row.amount),row.currency)}</strong>
+        {doc.extraction==='ocr'&&row.observedBalance!==undefined&&<small>
+          {tr('Posted','入账')} · {dateFormat.format(new Date(row.posted+'T00:00:00Z'))}
+          {' · '+tr('Printed balance','原件余额')+' '}{format(BigInt(row.observedBalance),row.currency)}
+        </small>}
       </li>;
     })}</ul>;
   }
@@ -340,8 +344,8 @@ export function UnifiedImportPanel({revision,refresh,zh,format,chart,newAccount,
         {rows(draft.doc,3)}
         {(draft.doc.rows?.length??0)>3&&<details className="unified-evidence-row">
           <summary>{tr('Show more transactions','查看更多流水')}</summary>
-          {rows({...draft.doc,rows:draft.doc.rows?.slice(3)},100)}
-          {(draft.doc.rows?.length??0)>103&&<p className="muted">{tr('Showing the first 103 transactions.','预览显示前 103 笔流水。')}</p>}
+          {rows({...draft.doc,rows:draft.doc.rows?.slice(3)},draft.doc.extraction?1000:100)}
+          {!draft.doc.extraction&&(draft.doc.rows?.length??0)>103&&<p className="muted">{tr('Showing the first 103 transactions.','预览显示前 103 笔流水。')}</p>}
         </details>}
       </div>)}
       <button className="primary" onClick={confirmDrafts} disabled={busy||drafts.some(draft=>draft.doc.extraction&&!checkedScan(draft))||drafts.some(draft=>single(draft.doc)&&!knownSource(draft)&&!selection(draft)&&
