@@ -5,9 +5,10 @@ import type {FileRecord} from './repository.ts';
 import {Files,maxUnifiedFileBytes,supportedFile} from './archive.ts';
 import {decode,sha256} from './crypto.ts';
 import {HttpError} from './state.ts';
-import {bankRows,documentSchema,emptyEvidence,evidenceSchema,rowLocator,stageBatch,validateEvidence,type Evidence} from '../finance/evidence.ts';
+import {bankRows,documentSchema,geometryBankParser,emptyEvidence,evidenceSchema,rowLocator,stageBatch,validateEvidence,type Evidence} from '../finance/evidence.ts';
 import {confirmBatch,decide,exceptions,undoBatch,undoDecision} from '../finance/reconciliation.ts';
-import {acceptAnchor,canAnchor} from '../finance/history.ts';
+import {bankOverlap} from '../finance/bank-overlap.ts';
+import {acceptAnchor,canAnchor,cleanStatement} from '../finance/history.ts';
 import type {Book} from '../finance/journal.ts';
 import {singaporeDate} from '../core.ts';
 import {stateSchema,type State} from '../store.ts';
@@ -109,7 +110,8 @@ export class UnifiedEvidence {
     if(!input.success) throw new HttpError(422,'invalid_evidence');
     const {batch,mime,account}=input.data;
     const draft=input.data.document;
-    if(draft.exchange||draft.rows?.some(row=>row.review||row.observedBalance!==undefined||row.category)) throw new HttpError(422,'invalid_evidence');
+    if(draft.exchange||draft.rows?.some(row=>row.review||row.category||
+      draft.parser!==geometryBankParser&&(row.observedBalance!==undefined||row.referenceKind))) throw new HttpError(422,'invalid_evidence');
     let bytes:Uint8Array<ArrayBuffer>;
     try {bytes=decode(input.data.bytes);} catch {throw new HttpError(422,'invalid_original');}
     if(!supportedFile(bytes,mime,maxUnifiedFileBytes)||await sha256(bytes)!==draft.id) throw new HttpError(422,'invalid_original');
@@ -152,15 +154,33 @@ export class UnifiedEvidence {
     }
     const evidence=known;
     const existing=evidence.documents.find(doc=>doc.id===document.id);
-    if(await this.original(document.id)) throw new HttpError(409,'duplicate_original');
-    if(!existing&&evidence.batches.some(item=>item.id===batch)) throw new HttpError(409,'duplicate_batch');
-    const next:Evidence=existing?evidence:{...evidence,documents:[...evidence.documents,document],
-      batches:[...evidence.batches,{id:batch,at,documents:[document.id],status:'pending',events:[]}]};
+    const existingBatch=existing&&evidence.batches.find(item=>item.documents.includes(existing.id));
+    const upgrade=Boolean(existing&&existingBatch&&!existingBatch.events.length&&existingBatch.status!=='reversed'&&
+      document.status==='parsed'&&cleanStatement(document)&&
+      (existing.status==='unsupported'||existing.statementCheck?.mismatch.length)&&
+      !evidence.links.some(link=>link.document===document.id));
+    const original=await this.original(document.id);
+    if(original&&!upgrade) throw new HttpError(409,'duplicate_original');
+    if((!existing||upgrade)&&evidence.batches.some(item=>item.id===batch)) throw new HttpError(409,'duplicate_batch');
+    if(document.report&&document.parser===geometryBankParser) {
+      const active=new Set(evidence.batches.filter(item=>item.status==='confirmed').flatMap(item=>item.documents));
+      bankOverlap(evidence.documents.filter(doc=>active.has(doc.id)&&doc.id!==document.id))(document);
+    }
+    const next:Evidence=existing&&!upgrade?evidence:{...evidence,
+      documents:[...evidence.documents.filter(doc=>doc.id!==document.id),document],
+      batches:[...evidence.batches.flatMap(item=>{
+        if(!upgrade||!item.documents.includes(document.id)) return [item];
+        const documents=item.documents.filter(id=>id!==document.id);
+        return documents.length?[{...item,documents}]:[];
+      }),{id:batch,at,documents:[document.id],status:'pending',events:[]}]};
     const validated=this.checked(next,await this.ledger.matchingBook(next));
     const record={id:document.id,mime,size:bytes.length,stored_at:at};
-    const proof=await this.metadataWrite(validated);
-    await files.save(record,bytes);
-    const result=await this.ledger.commit(move,{},undefined,{writes:[proof,this.fileWrite(record,move.revision+1)]});
+    const writes=[await this.metadataWrite(validated)];
+    if(!original) {
+      await files.save(record,bytes);
+      writes.push(this.fileWrite(record,move.revision+1));
+    }
+    const result=await this.ledger.commit(move,{},undefined,{writes});
     return {...result,document:document.id,batch};
   }
   async action(move:Move,raw:unknown) {
@@ -168,8 +188,15 @@ export class UnifiedEvidence {
     if(replay) return replay;
     const input=actionSchema.safeParse(raw);
     if(!input.success) throw new HttpError(422,'invalid_evidence_action');
-    const evidence=await this.evidence();
+    const stored=await this.evidence();
     const at=new Date().toISOString(),item=input.data;
+    const batchToConfirm=item.action==='confirm'?stored.batches.find(batch=>batch.id===item.id&&batch.status==='pending'):undefined;
+    const approved=new Set(stored.batches.filter(batch=>batch.status==='confirmed').flatMap(batch=>batch.documents));
+    const compare=bankOverlap(stored.documents.filter(doc=>approved.has(doc.id)));
+    const evidence=batchToConfirm?{...stored,documents:stored.documents.map(doc=>{
+      if(doc.parser!==geometryBankParser||!batchToConfirm.documents.includes(doc.id)) return doc;
+      const next=structuredClone(doc);compare(next);return next;
+    })}:stored;
     const book=await this.ledger.matchingBook(evidence,item.action==='anchor'?evidence.documents.find(doc=>doc.id===item.id):undefined);
     const batch=item.action==='delete'?evidence.batches.find(entry=>entry.id===item.id):undefined;
     if(item.action==='delete') {

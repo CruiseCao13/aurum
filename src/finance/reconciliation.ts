@@ -177,7 +177,7 @@ export function confirmBatch(book:Book,evidence:Evidence,id:string,at:string, ch
     const detail = doc.payroll;
     if (!detail) continue;
     const matches = candidates.filter(({row}) => (row.account === detail.account||row.sourceAccount === detail.account) && row.currency === detail.slip.currency &&
-      (row.reference === detail.slip.bankReference || doc.exchange?.payrollDetail && detail.slip.bankReference.startsWith('unmatched/')) && row.type === 'salary' && BigInt(row.amount) === BigInt(detail.slip.net) &&
+      (row.reference === detail.slip.bankReference || row.referenceKind==='observed' || doc.exchange?.payrollDetail && detail.slip.bankReference.startsWith('unmatched/')) && row.type === 'salary' && BigInt(row.amount) === BigInt(detail.slip.net) &&
       Math.abs(difference(detail.slip.paidOn.date,row.posted)) <= 7);
     const event = matches.length === 1 ? sources.get(bankSource(matches[0].row)) : undefined;
     if (event && approved.has(event.id) && (pendingDocs.has(doc.id) || !priorSources.has(bankSource(matches[0].row)))) {

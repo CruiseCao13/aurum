@@ -38,3 +38,7 @@ Parsing remains client-side through the same bounded adapters and is confirmed t
 ## 标准 JSON 交换
 
 [版本、字段、来源及录入流程](docs/EXCHANGE-0.1.md) 说明 POSB、OCBC、SMRT 和 Tiger 数据包。预览及确认均校验完整的输入，确认阶段重新对照最新账本版本。
+
+## 银行 PDF 核心验收
+
+按发行机构标记、表头语义和列位置识别存款流水表。源文件指纹用于找到同一份原件，结构化数据另有确认指纹。新证据与已有流水逐笔核对。按版本公开真实版式、提取和对账分母。 [验证记录](docs/BANK-PDF-VALIDATION.md)

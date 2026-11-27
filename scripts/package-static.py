@@ -9,7 +9,7 @@ STATIC = {
     "index.html", "sw.js", "manifest.webmanifest", "icon-180.png", "icon-192.png", "icon-512.png",
     "brand/meridian.png", "brand/hallmark.png", "brand/bearing.png", "statement-template.csv",
     "samples/round3-bank.csv", "samples/round3-payroll.json", "samples/round3-balance.json",
-    "licenses/pdfjs.txt", "licenses/fflate.txt",
+    "licenses/pdfjs.txt", "licenses/fflate.txt", "licenses/bank-statement-parser.txt", "licenses/actual-budget.txt",
 }
 ASSET = re.compile(r"assets/[A-Za-z0-9_.-]+-[A-Za-z0-9_-]{8,}\.(?:js|mjs|css)")
 

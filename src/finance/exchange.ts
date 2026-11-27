@@ -165,7 +165,8 @@ export function classify(row:ExchangeBankRow) {
   const signed=minor(row.amount);
   const known=['salary','interest','income','refund','dividend'].includes(type)?signed>0n:['expense','fee','tax'].includes(type)?signed<0n:true;
   return {type:known?type:'unknown' as const,category:known&&type==='expense'&&data?.category&&expenseCategories.has(data.category)?data.category:undefined,
-    reference:data?.reference??row.id,transferRef:data?.transfer_ref,counterparty:data?.counterparty_account_id,fx:data?.fx_rate};
+    reference:data?.reference??row.id,referenceKind:data?.reference?undefined:'observed' as const,
+    transferRef:data?.transfer_ref,counterparty:data?.counterparty_account_id,fx:data?.fx_rate};
 }
 
 export function bankCheck(report:Exchange['bank_statements'][number],rows:ExchangeBankRow[]) {

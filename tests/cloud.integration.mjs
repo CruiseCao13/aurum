@@ -573,8 +573,33 @@ test('D1 Worker authentication, migration, guarded batches, replay, recovery and
         assert.equal(await history.count(),0);
         await nav('capture');assert.equal(await page.getByRole('heading',{name:'Statement history'}).count(),0);
         // A complete standard JSON package uses the same authenticated staging path as the UI.
+        const privateCheck='tests/fixtures/bank-layout/ocbc-2026-09.pdf';
+        const backgroundWrites=[];
+        const observeWrite=request=>{if(request.method()!=='GET'&&request.url().includes('/api/')) backgroundWrites.push(request.url());};
+        page.on('request',observeWrite);
+        await page.getByText('Verify bank PDFs on this device',{exact:true}).click();
+        await page.getByLabel('Choose PDFs for local verification').setInputFiles(privateCheck);
+        await page.getByText('Readable bank tables · 1/1',{exact:true}).waitFor();
+        await page.getByLabel('Expected printed transaction count').fill('2');
+        await page.getByText('Extracted / independently counted · 2/2',{exact:true}).waitFor();
+        assert.deepEqual(backgroundWrites,[]);
+        page.off('request',observeWrite);
+        await page.getByText('Verify bank PDFs on this device',{exact:true}).click();
+
+        const earlierPdf=readFileSync('tests/fixtures/bank-layout/posb-2026-09.pdf');
+        const earlierHash=createHash('sha256').update(earlierPdf).digest('hex');
+        const beforeSaved=await ok(await get7(live,'overview?month=2026-11'));
+        const savedOriginal=await ok(await write7(live,'evidence/stage',beforeSaved.revision,{
+          batch:'old-unsupported',mime:'application/pdf',bytes:earlierPdf.toString('base64'),
+          document:{id:earlierHash,name:'synthetic-unreadable.pdf',importedAt:asOf,format:'pdf',parser:'none',status:'unsupported'}
+        }));
+        await ok(await write7(live,'evidence/action',savedOriginal.revision,{action:'confirm',id:'old-unsupported'}));
+
         const packet='tests/fixtures/exchange/synthetic-aurum-draft-0.1.json';
-        const bytes=readFileSync(packet),packetHash=createHash('sha256').update(bytes).digest('hex');
+        const supplemented=JSON.parse(readFileSync(packet,'utf8'));
+        supplemented.sources[0].sha256=earlierHash;
+        const bytes=Buffer.from(JSON.stringify(supplemented)),packetHash=createHash('sha256').update(bytes).digest('hex');
+        const selectedPackage={name:'synthetic-supplemented.json',mimeType:'application/json',buffer:bytes};
         const baseline=await ok(await get7(live,'overview?month=2026-11'));
         assert.equal((await r7(live,'exchange/preview',{method:'POST',body:bytes})).status,401);
         const sendExchange=(path,content=bytes)=>r7(live,'exchange/'+path,{method:'POST',body:content,
@@ -583,6 +608,7 @@ test('D1 Worker authentication, migration, guarded batches, replay, recovery and
         const packetPreview=await ok(await sendExchange('preview'));
         assert.equal(packetPreview.accounts.filter(row=>row.created).length,3);
         assert.equal(packetPreview.posted,8);
+        assert.equal(packetPreview.sources[0].duplicate,false);
         assert.equal(packetPreview.openingCount,2);
         assert.equal(packetPreview.matchedTransfers,1);
         assert.ok(packetPreview.gaps.some(row=>row.months.includes('2026-10')));
@@ -598,7 +624,7 @@ test('D1 Worker authentication, migration, guarded batches, replay, recovery and
 
         const packageInput=page.getByLabel('Choose files');
         const [packageChooser]=await Promise.all([page.waitForEvent('filechooser'),packageInput.tap()]);
-        await packageChooser.setFiles(packet);
+        await packageChooser.setFiles(selectedPackage);
         await page.getByRole('heading',{name:'Review exchange package'}).waitFor();
         await page.getByText(/Coverage gaps.*2026-10/).waitFor();
         await page.screenshot({path:join(output,'14-exchange-preview.png'),fullPage:true});
@@ -606,6 +632,8 @@ test('D1 Worker authentication, migration, guarded batches, replay, recovery and
         await page.getByText('Exchange package imported.',{exact:true}).waitFor();
         const packetState=await ok(await get7(live,'overview?month=2026-11'));
         assert.equal(packetState.sequence,10);
+        const storedPdf=Buffer.from(await (await get7(live,'evidence/originals/'+earlierHash)).arrayBuffer());
+        assert.deepEqual(storedPdf,earlierPdf);
         const values=Object.fromEntries(packetState.balances.map(row=>[row.account,row.units]));
         assert.equal(values['account/exchange/qa-posb'],'22115');
         assert.equal(values['account/exchange/qa-ocbc'],'9500');
@@ -629,7 +657,7 @@ test('D1 Worker authentication, migration, guarded batches, replay, recovery and
         assert.ok(exchangeHistory.points.some(point=>point.date==='2026-10-01'&&point.net===null));
         const packetPortfolio=await ok(await get7(live,'portfolio'));
         assert.deepEqual(packetPortfolio.holdings.map(row=>[row.symbol,row.marketValue,row.quantity]),[['US.TEST','2500','2.5']]);
-        await packageInput.setInputFiles(packet);
+        await packageInput.setInputFiles(selectedPackage);
         await page.getByText('All sources are already in the ledger.').waitFor();
         assert.equal((await ok(await get7(live,'overview?month=2026-11'))).sequence,10);
         const overlapPackage=JSON.parse(bytes);
@@ -658,6 +686,26 @@ test('D1 Worker authentication, migration, guarded batches, replay, recovery and
         await page.screenshot({path:join(output,'15-exchange-markets.png'),fullPage:true});
         await page.unroute('**/api/v2/markets/quotes?*');
         await page.clock.setFixedTime(new Date());
+        // This scenario starts a fresh rate-limit window in the isolated test database.
+        await localDb.prepare("DELETE FROM throttle WHERE slot LIKE 'read:%' OR slot LIKE 'write:%'").run();
+        const betterPdf=readFileSync('tests/fixtures/bank-layout/ocbc-2026-10.pdf');
+        const {prepareEvidenceFile}=await import('../src/finance/evidence.ts');
+        const {digest:betterId,document:betterDocument}=await prepareEvidenceFile(new File([betterPdf],'synthetic-october.pdf'),asOf);
+        const earlierState=await ok(await get7(live,'overview?month=2026-11'));
+        const rawBody={mime:'application/pdf',bytes:betterPdf.toString('base64')};
+        const storedUnparsed=await ok(await write7(live,'evidence/stage',earlierState.revision,{...rawBody,batch:'unparsed-october',
+          document:{id:betterId,name:'synthetic-october.pdf',importedAt:asOf,format:'pdf',parser:'none',status:'unsupported'}}));
+        const confirmedOriginal=await ok(await write7(live,'evidence/action',storedUnparsed.revision,{action:'confirm',id:'unparsed-october'}));
+        const stagedGeometry=await ok(await write7(live,'evidence/stage',confirmedOriginal.revision,{...rawBody,batch:'recognized-october',
+          account:'account/exchange/qa-ocbc',document:betterDocument}));
+        await ok(await write7(live,'evidence/action',stagedGeometry.revision,{action:'confirm',id:'recognized-october'}));
+        const afterGeometry=await ok(await get7(live,'overview?month=2026-11'));
+        assert.equal(afterGeometry.sequence,earlierState.sequence+1);
+        assert.equal(afterGeometry.balances.find(row=>row.account==='account/exchange/qa-ocbc').units,'10750');
+        const bankHistory=await ok(await get7(live,'evidence/statements?account=account%2Fexchange%2Fqa-ocbc'));
+        assert.equal(bankHistory.find(row=>row.id===betterId).status,'unresolved');
+        assert.deepEqual(Buffer.from(await (await get7(live,'evidence/originals/'+betterId)).arrayBuffer()),betterPdf);
+
         await nav('settings');
         await page.getByRole('button',{name:'Sign out',exact:true}).click();
         let logout=false;

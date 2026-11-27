@@ -8,7 +8,7 @@
 
 The bundled React DOM scheduler dependency also uses MIT ([notice](licenses/scheduler.txt)). Tooling package versions are recorded in `package-lock.json`. Their licenses ship with their packages. Dependency license notices must accompany redistributed software where required.
 
-Source reviewed for architecture only. No upstream application code or assets were copied. Reuse of any AGPL implementation would require reviewing source distribution and network-use obligations before integration.
+The original architecture review used the projects below. The bank import adaptations are listed separately.
 
 - Sure · [AGPL-3.0](https://github.com/we-promise/sure/blob/main/LICENSE)
 - Ghostfolio · [AGPL-3.0](https://github.com/ghostfolio/ghostfolio/blob/main/LICENSE)
@@ -36,3 +36,9 @@ V0.7 adds fflate 0.8.3 (MIT) for assembling an uncompressed ZIP of already encry
 
 
 The V0.8 staging gate uses `@sparticuz/chromium` 158.0.0 (MIT) as a test-only dependency. Chromium and its upstream notices remain in the development package. The Worker and PWA do not distribute the CI browser.
+
+## Bank import
+
+- `bank_statement_parser` `5ffeade0` · MIT · [notice](public/licenses/bank-statement-parser.txt). Adapted the continuation-row boundary and header-to-field mapping from `src/ocbc_dbs_statement_parser/main.py` to PDF.js columns and exact integer balances. Retained Aurum's explicit date range and validation. Python, Camelot and pandas are outside the distribution. [Pinned source](https://github.com/seahyc/bank_statement_parser/blob/5ffeade0be3468cae845b95c06f2c8a452c0b1f3/src/ocbc_dbs_statement_parser/main.py)
+- Actual Budget `bdfe00f0` · MIT · [notice](public/licenses/actual-budget.txt). Adapted `strictIdChecking` from `accounts/sync.ts` so different explicit imported IDs stay distinct. Amount-only matches cannot post or merge Aurum evidence. The Actual application, database and CRDT code are outside the distribution. [Pinned source](https://github.com/actualbudget/actual/blob/bdfe00f03b4d4c03af4fae154f84f88359c3ad78/packages/loot-core/src/server/accounts/sync.ts#L900)
+- Monopoly `6f7e6881` · AGPL-3.0. Consulted bank and provider structure. The distribution contains no Monopoly code or models. [Pinned license](https://github.com/benjamin-awd/monopoly/blob/6f7e688125a556cc191b221e42568644e47a3740/LICENSE)

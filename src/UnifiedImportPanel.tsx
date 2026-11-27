@@ -1,5 +1,6 @@
 import {CheckCircle2,FileText,Upload} from 'lucide-react';
 import {useEffect,useRef,useState,type ChangeEvent} from 'react';
+import {BankPdfCheck} from './BankPdfCheck.tsx';
 import {momentInstant,type JournalAccount} from './finance/journal.ts';
 import type {Currency} from './core.ts';
 import {EvidenceReadError,prepareEvidenceFile,rowLocator,type BankRow,type Evidence,type EvidenceDocument} from './finance/evidence.ts';
@@ -149,6 +150,7 @@ export function UnifiedImportPanel({revision,refresh,zh,format,chart,newAccount,
         pdf_limit:tr('PDF is too long to process at once','PDF 页数或内容超过单次处理上限'),
         pdf_password:tr('Select a PDF that opens without a password','请选择可直接打开的 PDF'),
         pdf_invalid:tr('This PDF could not be read','无法读取此 PDF'),
+        pdf_bank_layout:tr('Text was read, but the account, period or transaction table could not be verified.','已读取文字，但无法核对银行账户、账期或完整流水表。'),
         file_layout_invalid:tr('This file format could not be verified','无法核对文件格式')
       };
       for(const [index,file] of files.entries()) {
@@ -259,7 +261,7 @@ export function UnifiedImportPanel({revision,refresh,zh,format,chart,newAccount,
   return <section className="panel statement-workflow">
     <div className="form statement-intro">
       <div className="statement-header"><span className="visual-icon"><Upload size={20}/></span><div><h2>{tr('Upload statements','上传账单')}</h2>
-        <p className="muted">{tr('Upload a standard JSON package, PDF, CSV or image.','支持标准 JSON 数据包、PDF、CSV 或图片。')}</p></div></div>
+        <p className="muted">{tr('Choose a bank statement PDF, or add JSON, CSV or image evidence.','请选择银行账单 PDF，也可补充 JSON、CSV 或图片凭证。')}</p></div></div>
       <input ref={field} className="file-choice" id="statement-files" aria-label={tr('Choose files','选择文件')} type="file" multiple
         accept=".pdf,.csv,.json,.png,.jpg,.jpeg,application/pdf,text/csv,application/json,image/png,image/jpeg" disabled={busy} onClick={choosing} onChange={upload}/>
       <p className="message statement-status" role="status">{message}</p>
@@ -267,6 +269,7 @@ export function UnifiedImportPanel({revision,refresh,zh,format,chart,newAccount,
       {storageFault&&<button className="text-action" onClick={openStatus}>{tr('Open workspace status','查看工作区状态')}</button>}
       {!context&&!busy&&failed&&<button className="secondary compact" onClick={()=>void perform(synchronize)}>{tr('Retry loading statements','重新加载账单')}</button>}
     </div>
+    <BankPdfCheck zh={zh} format={format}/>
     {exchange&&<ExchangePreview selection={exchange} busy={busy} tr={tr} format={format} accept={acceptExchange} close={()=>setExchange(undefined)}/>}
     {drafts.length>0&&<div className="form statement-preview">
       <h3>{tr('Review files','核对文件')}</h3>

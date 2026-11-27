@@ -94,7 +94,7 @@ export class LedgerReads {
     const evidence=await new UnifiedEvidence(this.storage,this.ledger).evidence();
     const confirmed=new Set(evidence.batches.filter(batch=>batch.status==='confirmed').flatMap(batch=>batch.documents));
     const accounts=new Set(chart.map(row=>row.id));
-    const sources=evidence.documents.filter(doc=>doc.exchange&&doc.report&&accounts.has('account/'+doc.report.account)&&confirmed.has(doc.id));
+    const sources=evidence.documents.filter(doc=>(doc.exchange||doc.parser==='sg-bank-columns-v2')&&doc.report&&accounts.has('account/'+doc.report.account)&&confirmed.has(doc.id));
     if(!sources.length) return history;
     const checked=await this.ledger.evidenceBalances(sources);
     const spans=new Map<string,Array<{from:string;to:string}>>();

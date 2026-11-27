@@ -16,7 +16,7 @@ const row = z.strictObject({
   institution:identifier, account:identifier, sourceAccount:identifier.optional(), reference:identifier, activity:moment.optional(),
   posted:date, booking:moment.optional(), settled:moment.optional(), value:date.optional(), currency:accountCurrency, amount:minor.refine(value => BigInt(value) !== 0n),
   type:z.enum(['salary','interest','income','expense','transfer','unknown','refund','dividend','fee','tax']),
-  balance:minor.optional(),observedBalance:minor.optional(),category:identifier.optional(),review:z.literal('overlap').optional(),
+  referenceKind:z.literal('observed').optional(),balance:minor.optional(),observedBalance:minor.optional(),category:identifier.optional(),review:z.literal('overlap').optional(),
   fx:z.strictObject({rate:decimal.refine(value => exactDecimal(value).coefficient > 0n),source:identifier}).optional(),
   location:z.strictObject({page:z.number().int().positive().max(1024),row:z.number().int().positive().max(10000),y:z.number().int()}).optional(),
   description:z.string().max(180), counterparty:identifier.optional(), transferRef:identifier.optional()
@@ -71,6 +71,7 @@ export type Evidence = z.infer<typeof evidenceSchema>;
 export type EvidenceBatch = Evidence['batches'][number];
 
 export const emptyEvidence = (): Evidence => ({version:1,documents:[],batches:[],links:[],decisions:[]});
+export const geometryBankParser='sg-bank-columns-v2';
 export const maxEvidenceFile = 4*1024*1024;
 export const maxBatchFiles = 10;
 export const bankHeader = 'institution,account_id,reference,activity_date,posted_date,value_date,currency,amount,type,description,counterparty,transfer_ref';
@@ -152,7 +153,8 @@ export async function prepareEvidenceFile(file:EvidenceFile,at:string,step:(step
         const extracted = await extractPdf(bytes.slice(0),workerUrl,()=>step('parse')).catch(error=>{
           const code=error instanceof Error?error.message:'';
           throw new EvidenceReadError(code==='pdfWorkerFailed'?'pdf_start_failed':code==='documentTimeout'?'pdf_timeout':
-            code==='documentTooLong'?'pdf_limit':error?.name==='PasswordException'?'pdf_password':'pdf_invalid');
+            code==='documentTooLong'?'pdf_limit':error?.name==='PasswordException'?'pdf_password':
+            /(?:Statement|DocumentDate|DocumentAmount|BankSections|TableCell)/.test(code)?'pdf_bank_layout':'pdf_invalid');
         });
         if (extracted) document = {...base,...extracted,format,status:'parsed'};
       }
@@ -227,8 +229,8 @@ export function validateEvidence(raw:unknown,book:Book): Evidence {
       document.format === 'balance' ? Boolean(document.report) :
       document.format === 'exchange' ? Boolean(document.exchange) :
       document.format === 'image-note' && Boolean(document.imageExtract);
-    if ((document.statementCheck && (!['dbs-posb-text-v1','aurum-exchange-draft-0.1'].includes(document.parser) || !document.report || !document.rows)) ||
-      (document.parser === 'dbs-posb-text-v1' && (!document.statementCheck || !document.rows)) ||
+    if ((document.statementCheck && (!['dbs-posb-text-v1','sg-bank-columns-v2','aurum-exchange-draft-0.1'].includes(document.parser) || !document.report || !document.rows)) ||
+      (['dbs-posb-text-v1','sg-bank-columns-v2'].includes(document.parser) && (!document.statementCheck || !document.rows)) ||
       (document.status === 'parsed') !== matched) throw new Error('invalidEvidence');
   }
   for (const link of data.links) {

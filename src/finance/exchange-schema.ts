@@ -97,7 +97,7 @@ export const exchangeBrokerSnapshot=z.strictObject({
 export type ExchangeBrokerSnapshot=z.infer<typeof exchangeBrokerSnapshot>;
 
 export const exchangeDocument=z.strictObject({
-  sourceHash:exchangeHash.optional(),packageId:exchangeHash.optional(),start:day.optional(),end:day.optional(),
+  sourceHash:exchangeHash.optional(),sourceDataHash:exchangeHash.optional(),packageId:exchangeHash.optional(),start:day.optional(),end:day.optional(),
   accounts:z.array(exchangeAlias).optional(),issue:z.array(label).optional(),
   broker:exchangeBrokerSnapshot.optional(),packageVersion:z.literal(exchangeVersion).optional(),
   payrollDetail:payroll.optional()
