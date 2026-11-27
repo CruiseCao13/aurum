@@ -59,3 +59,15 @@ env.ASSETS                                      Assets
 env.APP_ORIGIN ("https://example.test")         Environment Variable
 
 --dry-run: exiting now.
+
+Explicit untrusted input regression in D1 and Linux WebKit
+{"browser":"27.2","viewport":"390×844","timings":[{"type":"Income","pendingMs":7,"convergenceMs":37},{"type":"Expenses","pendingMs":4,"convergenceMs":6.8}]}
+✔ D1 Worker authentication, migration, guarded batches, replay, recovery and encrypted file restore (15379.15126ms)
+ℹ tests 1
+ℹ suites 0
+ℹ pass 1
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 16257.451174

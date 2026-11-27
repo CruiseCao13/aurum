@@ -172,6 +172,9 @@ test('D1 Worker authentication, migration, guarded batches, replay, recovery and
     assert.equal((await change(source,'state',4,withSource)).status,200);
     const archived={...withSource,accounts:withSource.accounts.map(account=>({...account,archived:true}))};
     assert.equal((await (await change(source,'state',5,archived)).json()).error,'archive_balance');
+    const literal="synthetic ' ; SELECT";
+    assert.equal((await change(source,'state',5,post(withSource,literal,77))).status,200);
+    assert.equal(await db.prepare('SELECT count(*) n FROM event WHERE id=?').bind(literal).first('n'),1);
     assert.equal((await change(source,'files/'+fileId,5,new Uint8Array([0,1]),{type:'application/pdf'})).status,415);
     assert.equal((await change(source,'files/'+fileId,5,fixture,{type:'application/pdf'})).status,201);
     assert.equal((await change(source,'files/'+fileId,5,fixture,{type:'application/pdf'})).status,201);
@@ -318,6 +321,16 @@ test('D1 Worker authentication, migration, guarded batches, replay, recovery and
         await context.setOffline(true);
         await page.getByText(/offline.*server confirmation/i).waitFor();
         await page.screenshot({path:join(output,'05-private-offline.png')});
+        await context.setOffline(false);
+        const current=await read(live);
+        const hostile='<img src=x onerror=alert(1)>';
+        const xss={...current.state,accounts:current.state.accounts.map(account=>({...account,name:hostile}))};
+        assert.equal((await change(live,'state',current.revision,xss)).status,200);
+        await page.reload();
+        await page.getByRole('button',{name:'Open workspace'}).click();
+        await page.locator('nav a[href="#assets"]').click();
+        await page.getByText(hostile,{exact:true}).waitFor();
+        assert.equal(await page.locator('.asset-groups img[src="x"]').count(),0);
         console.log(JSON.stringify({browser:browser.version(),viewport:'390×844',timings}));
       } finally {await browser.close();}
     }
