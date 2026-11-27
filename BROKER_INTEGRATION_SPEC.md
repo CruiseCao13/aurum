@@ -34,3 +34,10 @@ Tiger 为首选结单，Moomoo 为辅助。两种定位文字提取规则已有�
 同一行情接口可以按市场与证券代码为两家券商的持仓提供报价，行情记录应附市场时间及权限状态。持仓、成交和现金的同步仍以各券商独立授权及凭证为依据。账户同步及收费订阅均未启用。
 
 来源 [Tiger 新加坡月结单](https://www.itiger.com/sg/help/detail/statement?lang=en_US)、[Tiger OpenAPI 行情价格及权限](https://quant.itigerup.com/openapi/en/java/permission/feePermission.html)、[Moomoo 新加坡月结单](https://www.moomoo.com/sg/manual/topic-14-377)、[Moomoo OAuth 权限](https://open.moomoo.com/api/overview/getting-started)、[Moomoo 行情权限](https://open.moomoo.com/api/overview/api-authority) 和 [Moomoo 费用](https://open.moomoo.com/api/overview/api-fee)。
+
+## V0.7-alpha.1 授权和费用复核
+
+- **Tiger。** 个人 OpenAPI 需要符合开户条件并申请开通。官方文档区分 App 与 API 行情权限，具体 API 商品、延迟和费用在开发者页面或 App 的 API 数据商店确认。其账户能力包含交易接口，本轮未验证新加坡或马来西亚个人实户可以签发并核验仅限读取的授权。Tiger 保持通过结单导入，复核美股 Basic/NBBO 时也应区分 App 和 API 权益。 [开通要求](https://quant.itigerup.com/openapi/en/csharp/overview/openWay.html) · [费用和行情权限](https://quant.itigerup.com/openapi/en/java/permission/feePermission.html) · [新加坡美股行情说明](https://sgp.itiger.com/sg/help/detail/30899224)
+- **Moomoo。** 官方 OAuth 2.1 + PKCE 文档列出 `quote:read` 和 `trade:read`，后者可查询账户资产、持仓、订单和成交。当前 Aurum 连接仍接受仅 `quote:read` 的实际授予令牌。官方行情表列出新加坡、马来西亚本地证券未提供 API 报价，美股部分交易所权益有促销和问卷条件。本地市场行情的限制与居住地/开户账户的美股资格是不同问题，需在授权页面核对账户地区、订阅、报价时间和再使用限制。 [授权范围](https://open.moomoo.com/api/overview/getting-started) · [行情权限](https://open.moomoo.com/api/overview/api-authority) · [费用](https://open.moomoo.com/api/overview/api-fee)
+
+同市场、同证券、同交易时段且账户有一致的数据使用权时，可用一份带时间戳的授权报价供两家持仓显示。报价需标明实时或延迟；现金和成交始终来自各自账单或单独的只读授权。真实结单和真实授权尚未验收。用文件验证时先从经批准的脱敏 Tiger 样本确认股息、费用、外币现金、证券标识和交割日，再在独立测试环境验证 Moomoo。本轮未开通订阅或账户连接。

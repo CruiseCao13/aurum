@@ -38,3 +38,7 @@ V0.2.4 adds text-PDF adapters for the independently tested DBS/POSB, OCBC and SM
 4. 日常变更备份的发布依赖完整/增量链的独立恢复测试。正式数据接入按验收问题修复。
 
 操作见 [手机端隔离测试步骤](docs/ROUND8-STAGING.md)。
+
+## V0.7-alpha.1 验收门槛
+
+使用 [iPhone 部署步骤](docs/ROUND9-STAGING.md) 完成受控部署，再用合成资料验证 Access、D1、R2、Free 限额与真机体验。对真实 Tiger 版式的核查应在隔离环境通过后开始，逐个验证有凭证的财务缺口。独立恢复需使用保留的密钥及可复验原件。对超出元数据或备份上限的真实规模，优先按证据优化存储。
