@@ -36,9 +36,29 @@ function workerCipher(phrase:string,first:string) {
   return new Encryption('backup',kid,key.startsWith('{')?key:JSON.stringify({[kid]:key}));
 }
 
+async function streamTarget(id:string) {
+  if(typeof navigator==='undefined'||!navigator.storage?.getDirectory) return undefined;
+  try {
+    const root=await navigator.storage.getDirectory();
+    const folder=await root.getDirectoryHandle('aurum-encrypted-downloads',{create:true});
+    const expires=Date.now()-7*86400000;
+    const entries=folder as FileSystemDirectoryHandle&{keys?:()=>AsyncIterable<string>};
+    if(entries.keys) for await(const name of entries.keys()) {
+      const time=Number(name.split('-')[0]);
+      if(Number.isFinite(time)&&time<expires) await folder.removeEntry(name).catch(()=>{});
+    }
+    const name=Date.now()+'-'+id+'.zip';
+    const file=await folder.getFileHandle(name,{create:true});
+    if(!file.createWritable) {await folder.removeEntry(name);return undefined;}
+    const writable=await file.createWritable();
+    return {file,writable,discard:()=>folder.removeEntry(name)};
+  } catch {return undefined;}
+}
+
 export async function exportSegmented(ledger:IncrementalLedger,files:Pick<OriginalFiles,'read'>,phrase:string) {
   const salt=newSalt(),id=crypto.randomUUID(),cipher=await passwordCipher(phrase,salt);
-  const writer=new ZipWriter(new BlobWriter('application/zip'),options);
+  const target=await streamTarget(id);
+  const writer=new ZipWriter(target?.writable??new BlobWriter('application/zip'),options);
   let length=0;
   try {
     const manifest={version:1,id,salt:base64(salt)};
@@ -48,8 +68,15 @@ export async function exportSegmented(ledger:IncrementalLedger,files:Pick<Origin
       if(part>=maxEntries-1||length>segmentedArchiveLimit-2*1024*1024) throw new Error('archive_limit');
       await writer.add(id+'/'+part+'.ae1',new TextReader(raw),{...options,level:0});
     }
-    return await writer.close();
-  } catch(error) {await writer.close().catch(()=>{});throw error;}
+    const output=await writer.close();
+    return target?await target.file.getFile():output as Blob;
+  } catch(error) {
+    if(target) {
+      await target.writable.abort().catch(()=>{});
+      await target.discard().catch(()=>{});
+    } else await writer.close().catch(()=>{});
+    throw error;
+  }
 }
 
 async function read(entry:FileEntry) {

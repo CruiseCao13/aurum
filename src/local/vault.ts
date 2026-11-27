@@ -16,7 +16,8 @@ import {decryptBackup,localPacket,packOriginal,readPacket,type LocalPacket} from
 
 type VaultRecord=Sealed & {id:'ledger';format:1;salt:Uint8Array<ArrayBuffer>;generation:string};
 type OriginalRecord=Sealed & {id:string};
-type RecoveryRecord={id:'previous';vault:VaultRecord;originals:OriginalRecord[]};
+type RecoveryRecord={id:'previous';vault:VaultRecord;originals?:OriginalRecord[];batch?:string};
+type StagedOriginal=OriginalRecord&{batch:string;created:number};
 type VaultSnapshot={record:VaultRecord;originals:OriginalRecord[]};
 const storedLimit=64*1024*1024;
 const stateContext=(value:Pick<VaultRecord,'format'|'generation'>)=>'aurum/db/'+value.format+'/'+value.generation;
@@ -26,9 +27,11 @@ export class LocalDatabase extends Dexie {
   vault!:Table<VaultRecord,'ledger'>;
   originals!:Table<OriginalRecord,string>;
   recovery!:Table<RecoveryRecord,'previous'>;
+  staged!:Table<StagedOriginal,[string,string]>;
   constructor(name='aurum.private.vault') {
     super(name);
     this.version(1).stores({vault:'id',originals:'id',recovery:'id'});
+    this.version(2).stores({staged:'[batch+id],batch,created'});
   }
   async exists() {return Boolean(await this.vault.get('ledger'));}
 }
@@ -65,6 +68,8 @@ export class LocalVault {
       try {await db.vault.add(await vault.sealed(storage));}
       finally {storage.close();}
     }
+    // Only expired restore previews are reclaimed. A recovery batch has no finite expiry.
+    await db.staged.where('created').between(1,Date.now()-86400000).delete().catch(()=>{});
     return vault;
   }
 
@@ -96,10 +101,12 @@ export class LocalVault {
   }
 
   private async persist(before:VaultRecord,record:VaultRecord,originals:Map<string,OriginalRecord>,backup?:VaultSnapshot) {
-    await this.db.transaction('rw',this.db.vault,this.db.originals,this.db.recovery,async()=>{
+    await this.db.transaction('rw',this.db.vault,this.db.originals,this.db.recovery,this.db.staged,async()=>{
       this.assertOpen();
       if((await this.db.vault.get('ledger'))?.generation!==before.generation) throw new HttpError(409,'revision_conflict');
       if(backup) {
+        const recovery=await this.db.recovery.get('previous');
+        if(recovery?.batch) await this.db.staged.where('batch').equals(recovery.batch).delete();
         await this.db.recovery.put({id:'previous',vault:backup.record,originals:backup.originals});
         await this.db.originals.clear();
       }
@@ -173,15 +180,53 @@ export class LocalVault {
     ]);
   }
 
+  private async swap(before:VaultRecord,prepared:VaultRecord,batch:string,useRecovery=false,expectedCount?:number) {
+    await this.db.transaction('rw',this.db.vault,this.db.originals,this.db.recovery,this.db.staged,async()=>{
+      this.assertOpen();
+      if((await this.db.vault.get('ledger'))?.generation!==before.generation) throw new HttpError(409,'revision_conflict');
+      const old=await this.db.recovery.get('previous');
+      if(useRecovery&&old?.batch!==batch) throw new HttpError(409,'revision_conflict');
+      if(!useRecovery&&old?.batch) await this.db.staged.where('batch').equals(old.batch).delete();
+      const incoming=await this.db.staged.where('batch').equals(batch).primaryKeys();
+      if(expectedCount!==undefined&&incoming.length!==expectedCount) throw new Error('local_corrupt');
+      const recovery=crypto.randomUUID();
+      for(const id of await this.db.originals.toCollection().primaryKeys()) {
+        const item=await this.db.originals.get(id);
+        await this.db.staged.put({...item!,batch:recovery,created:0});
+        await this.db.originals.delete(id);
+      }
+      for(const id of incoming) {
+        const item=await this.db.staged.get(id);
+        if(!item) throw new Error('local_corrupt');
+        const {id:fileId,nonce,ciphertext}=item;
+        await this.db.originals.add({id:fileId,nonce,ciphertext});
+        await this.db.staged.delete(id);
+      }
+      await this.db.recovery.put({id:'previous',vault:before,batch:recovery});
+      await this.db.vault.put(prepared);
+      this.assertOpen();
+    });
+  }
+
   async prepareBackup(file:Blob,credential:string) {
     const anchor=await this.record();
+    const generation=anchor.generation;
     const previous=await this.load(anchor);
     let revision:number;
     try {revision=(await new IncrementalLedger(previous).assertReadable()).revision;}
     finally {previous.close();}
     const recovered=new BrowserLedgerStorage(this.sql,this.migrations);
-    const originals=new Map<string,OriginalRecord>();
-    const files=this.originals(originals,async()=>undefined);
+    const batch=crypto.randomUUID(),created=Date.now();
+    const discard=()=>this.db.staged.where('batch').equals(batch).delete().then(()=>{});
+    const files:OriginalFiles={
+      save:async(record,bytes)=>{
+        this.assertOpen();
+        if(!supportedFile(bytes,record.mime,maxUnifiedFileBytes)||bytes.length!==record.size||await sha256(bytes)!==record.id)
+          throw new HttpError(422,'invalid_original');
+        await this.db.staged.add({id:record.id,batch,created,...await sealLocal(this.key,bytes,fileContext(record.id))});
+      },
+      read:async record=>this.originals(new Map(),id=>this.db.staged.get([batch,id])).read(record)
+    };
     try {
       const ledger=new IncrementalLedger(recovered);
       if(await isSegmentedBackup(file)) {
@@ -194,17 +239,19 @@ export class LocalVault {
       const manifest=await ledger.backupStart();
       await this.rebaseRestore(recovered,revision+1);
       const prepared=await this.sealed(recovered);
+      const count=manifest.originals?.length??0;
       return {
-        events:manifest.through,originals:manifest.originals?.length??0,
+        events:manifest.through,originals:count,discard,
         accounts:manifest.accounts.filter(account=>!account.componentOf&&['asset','liability'].includes(account.role)).length,
         apply:async(password:string)=>{
-          const backup=await this.snapshot();
-          if(backup.record.generation!==anchor.generation) throw new HttpError(409,'revision_conflict');
-          (await openLocal(await localKey(password,this.salt),anchor,stateContext(anchor))).fill(0);
-          await this.persist(anchor,prepared,originals,backup);
+          const before=await this.record();
+          if(before.generation!==generation) throw new HttpError(409,'revision_conflict');
+          (await openLocal(await localKey(password,this.salt),before,stateContext(before))).fill(0);
+          await this.swap(before,prepared,batch,false,count);
         }
       };
-    } finally {recovered.close();}
+    } catch(error) {await discard().catch(()=>{});throw error;}
+    finally {recovered.close();}
   }
 
   async exportPacket():Promise<LocalPacket> {
@@ -258,16 +305,19 @@ export class LocalVault {
   async hasRecovery() {return Boolean(await this.db.recovery.get('previous'));}
 
   async recoverPrevious(password:string) {
-    const current=await this.snapshot();
-    const previous=await this.db.recovery.get('previous');
+    const current=await this.record(),previous=await this.db.recovery.get('previous');
     if(!previous) throw new Error('local_missing');
-    await openLocal(await localKey(password,this.salt),current.record,stateContext(current.record));
-    const existing=await this.load(current.record);
+    (await openLocal(await localKey(password,this.salt),current,stateContext(current))).fill(0);
+    const existing=await this.load(current);
+    let revision:number;
+    try {revision=(await new IncrementalLedger(existing).assertReadable()).revision;}
+    finally {existing.close();}
     const restore=await this.load(previous.vault);
     try {
-      const revision=(await new IncrementalLedger(existing).assertReadable()).revision;
+      const manifest=await new IncrementalLedger(restore).backupStart();
       await this.rebaseRestore(restore,revision+1);
-      await this.store(current.record,restore,new Map(previous.originals.map(file=>[file.id,file])),current);
-    } finally {existing.close();restore.close();}
+      if(previous.batch) await this.swap(current,await this.sealed(restore),previous.batch,true,manifest.originals?.length??0);
+      else await this.store(current,restore,new Map((previous.originals??[]).map(file=>[file.id,file])),await this.snapshot());
+    } finally {restore.close();}
   }
 }

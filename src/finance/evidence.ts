@@ -1,8 +1,9 @@
+import {marketHistorySchema} from './market-history.ts';
 import Papa from 'papaparse';
 import {z} from 'zod';
 import {currencies, isDate, parseAmount} from '../core.ts';
 import {decimal,exactDecimal,moment,type Book} from './journal.ts';
-import {brokerCashParser,brokerageSchema,brokerStatements} from './broker.ts';
+import {brokerCashParser,brokerageSchema,brokerCorrections,brokerMappings,brokerRules,brokerStatements} from './broker.ts';
 import {exchangeDocument} from './exchange-schema.ts';
 import {payroll,payrollTotals} from './payroll.ts';
 import type {ScanSummary} from './documents/ocr.ts';
@@ -38,7 +39,7 @@ export const scanReviewSchema=z.strictObject({count:z.number().int().positive().
 export const documentSchema = z.strictObject({
   id:hash, name:fileName, importedAt:timestamp,
   format:z.enum(['csv','payroll','balance','pdf','image','image-note','unsupported','exchange']),
-  brokerage:brokerageSchema.optional(),brokerageSections:z.array(brokerageSchema).min(1).max(20).optional(),exchange:exchangeDocument.optional(),
+  brokerage:brokerageSchema.optional(),brokerMappings:brokerMappings.optional(),brokerCorrections:brokerCorrections.optional(),brokerageSections:z.array(brokerageSchema).min(1).max(20).optional(),exchange:exchangeDocument.optional(),
   parser:identifier, status:z.enum(['parsed','unsupported']), extraction:z.literal('ocr').optional(),
   scanReview:scanReviewSchema.extend({at:timestamp}).optional(),
   wealth:z.strictObject({asOf:date,positions:z.array(z.strictObject({
@@ -56,6 +57,7 @@ const rule=z.strictObject({id:relationId,decision:relationId,at:timestamp,disabl
 export type VerifiedRule = z.infer<typeof rule>;
 export const evidenceSchema = z.strictObject({
   version:z.literal(1),
+  marketHistory:marketHistorySchema.optional(),
   documents:z.array(documentSchema),
   batches:z.array(z.strictObject({
     id:identifier, at:timestamp, documents:z.array(hash).min(1),
@@ -63,6 +65,7 @@ export const evidenceSchema = z.strictObject({
   })),
   links:z.array(z.strictObject({document:hash,locator:location,event:relationId})),
   rules:z.array(rule).optional(),
+  brokerRules:brokerRules.optional(),
   ruleRuns:z.array(z.strictObject({id:relationId,rule:relationId,at:timestamp,undoneAt:timestamp.optional(),
     decisions:z.array(relationId).min(1).max(8)})).optional(),
   transferReviews:z.array(z.strictObject({id:relationId,at:timestamp,flow:relationId,
@@ -254,6 +257,8 @@ export function validateEvidence(raw:unknown,book:Book): Evidence {
       throw new Error('invalidEvidence');
     }
     const brokers=brokerStatements(document);
+    if(document.brokerCorrections?.some(edit=>!brokers.some(item=>item.cash?.some(section=>section.rows.some(row=>row.locator===edit.locator)))||
+      !document.brokerMappings)||Boolean(document.brokerMappings)!==(document.parser==='broker-booked-v1')) throw new Error('invalidEvidence');
     if(new Set(brokers.map(item=>item.broker+'/'+item.account)).size!==brokers.length||
       brokers.length&&document.format!=='pdf'||document.brokerageSections&&!document.brokerage||
       document.parser===brokerCashParser&&(!document.brokerage?.cash?.length||document.brokerageSections)) throw new Error('invalidEvidence');
@@ -274,6 +279,8 @@ export function validateEvidence(raw:unknown,book:Book): Evidence {
   for (const link of data.links) {
     const doc = documents.get(link.document);
     const valid = Boolean(doc?.rows?.some((row,index) => rowLocator(row,index) === link.locator) ||
+      (doc?.parser==='broker-booked-v1'&&brokerStatements(doc).some(statement=>
+        statement.fills.some(fill=>fill.locator===link.locator)||statement.cash?.some(section=>section.rows.some(row=>row.locator===link.locator))))||
       (doc?.payroll && link.locator === 'P1') || (doc?.reportLocator && doc.reportLocator === link.locator) ||
       (doc?.format === 'image' && data.documents.some(note => note.imageExtract?.imageHash === doc.id &&
         note.imageExtract.observations.some(item => item.locator === link.locator &&
@@ -304,6 +311,12 @@ export function validateEvidence(raw:unknown,book:Book): Evidence {
       if(!row||event?.kind!=='unknown'||event.posted!==row.posted||
          !event.postings.some(posting=>posting.account==='account/'+row.account&&posting.units===row.amount)) throw new Error('invalidEvidence');
     }
+  }
+  for(const rule of data.brokerRules??[]) {
+    const doc=documents.get(rule.document);
+    if(!doc?.brokerCorrections?.some(item=>item.locator===rule.locator&&item.kind===rule.kind)||
+       !brokerStatements(doc).some(item=>item.broker===rule.broker&&item.cash?.some(section=>
+         section.rows.some(row=>row.locator===rule.locator&&ruleDescription(row.label)===rule.label)))) throw new Error('invalidEvidence');
   }
   const rules=data.rules ?? [];
   if (new Set(rules.map(item => item.id)).size !== rules.length || rules.some(item => {

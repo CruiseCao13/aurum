@@ -15,11 +15,15 @@ const fill=z.strictObject({
 export const brokerCashParser='sg-broker-cash-v1';
 const cashKind=z.enum(['deposit','withdrawal','buy','sell','dividend','interest','fee','tax','fx','unknown']);
 const signedMinor=z.string().regex(/^-?(0|[1-9]\d{0,23})$/);
-const cashLine=z.strictObject({date:moment,kind:cashKind,label:z.string().min(1).max(180),amount:signedMinor,
-  balance:signedMinor,reference:token,related:token.optional(),locator:z.string().regex(/^P\d+:R\d+$/)});
+const cashLine=z.strictObject({date:moment.nullable(),kind:cashKind,label:z.string().min(1).max(180),amount:signedMinor.nullable(),
+  balance:signedMinor.nullable(),reference:token.nullable(),related:token.optional(),locator:z.string().regex(/^P\d+:R\d+$/)});
 const cashSection=z.strictObject({currency,opening:signedMinor,closing:signedMinor,rows:z.array(cashLine).min(1).max(1000)})
-  .refine(section=>new Set(section.rows.map(row=>row.reference)).size===section.rows.length);
+  .refine(section=>{
+    const references=section.rows.flatMap(row=>row.reference?[row.reference]:[]);
+    return new Set(references).size===references.length;
+  });
 export function brokerBankType(row:z.infer<typeof cashLine>) {
+  if(row.amount===null) return undefined;
   const units=BigInt(row.amount);
   if(row.kind==='deposit'&&units>0n||row.kind==='withdrawal'&&units<0n) return 'transfer';
   if((row.kind==='dividend'||row.kind==='interest')&&units>0n||(row.kind==='fee'||row.kind==='tax')&&units<0n) return row.kind;
@@ -28,9 +32,11 @@ export function brokerBankType(row:z.infer<typeof cashLine>) {
 export function reconcileBrokerCash(section:z.infer<typeof cashSection>) {
   let balance=BigInt(section.opening);
   const mismatch:string[]=[];
+  const missing=section.rows.filter(row=>row.amount===null||row.balance===null||!row.date||!row.reference);
+  if(missing.length) return {discrepancy:null,mismatch:missing.map(row=>row.locator)};
   for(const row of section.rows) {
-    balance+=BigInt(row.amount);
-    if(balance!==BigInt(row.balance)) mismatch.push(row.locator);
+    balance+=BigInt(row.amount!);
+    if(balance!==BigInt(row.balance!)) mismatch.push(row.locator);
   }
   return {discrepancy:String(BigInt(section.closing)-balance),mismatch};
 }
@@ -43,8 +49,24 @@ export const brokerageSchema=z.strictObject({
   new Set(item.fills.map(row=>row.reference)).size===item.fills.length&&
   new Set(item.positions.map(row=>row.symbol+'/'+row.currency)).size===item.positions.length&&
   item.fills.every(row=>row.activity.date>=item.from&&row.activity.date<=item.to)&&
-  (item.cash??[]).every(section=>section.rows.every(row=>row.date.date>=item.from&&row.date.date<=item.to))&&
+  (item.cash??[]).every(section=>section.rows.every(row=>!row.date||row.date.date>=item.from&&row.date.date<=item.to))&&
   new Set(item.cash?.map(section=>section.currency)).size===(item.cash?.length??0));
+export const brokerMappings=z.array(z.strictObject({
+  statement:token,currency,wallet:z.string().min(1).max(400)
+})).min(1).max(48);
+export type BrokerMappings=z.infer<typeof brokerMappings>;
+
+export const brokerCorrections=z.array(z.strictObject({
+  locator:z.string().regex(/^P\d+:R\d+$/),kind:cashKind,amount:signedMinor,balance:signedMinor,
+  posted:day,reference:token.optional(),related:token.optional(),remember:z.boolean().optional()
+})).max(64);
+export type BrokerCorrections=z.infer<typeof brokerCorrections>;
+export const brokerRules=z.array(z.strictObject({
+  broker:z.enum(['Tiger','Moomoo']),label:z.string().min(1).max(180),kind:cashKind,
+  document:z.string().regex(/^[0-9a-f]{64}$/),locator:z.string().regex(/^P\d+:R\d+$/),disabledAt:z.iso.datetime().optional()
+})).max(128);
+
+export type EvidenceBrokerRules=z.infer<typeof brokerRules>;
 export type BrokerageStatement=z.infer<typeof brokerageSchema>;
 export const brokerStatements=(document:Pick<Evidence['documents'][number],'brokerage'|'brokerageSections'>)=>
   [...document.brokerage?[document.brokerage]:[],...document.brokerageSections??[]];

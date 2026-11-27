@@ -6,7 +6,8 @@ import type {FileRecord} from './repository.ts';
 import {type OriginalFiles,maxUnifiedFileBytes,supportedFile} from './archive.ts';
 import {decode,sha256} from './crypto.ts';
 import {HttpError} from './state.ts';
-import {brokerCashParser} from '../finance/broker.ts';
+import {brokerScopes,postBrokerBatch} from '../finance/broker-posting.ts';
+import {brokerCashParser,brokerCorrections,brokerMappings} from '../finance/broker.ts';
 import {bankSource,bankRows,documentSchema,geometryBankParser,emptyEvidence,evidenceSchema,rowLocator,scanReviewSchema,stageBatch,validateEvidence,type Evidence,type EvidenceDocument} from '../finance/evidence.ts';
 import {confirmBatch,decide,exceptions,resolveOverlap,undoBatch,undoDecision} from '../finance/reconciliation.ts';
 import {applyRule,disableRule,rememberRule,ruleBatchLimit,undoRuleRun} from '../finance/review.ts';
@@ -29,6 +30,8 @@ export const legacySchema=stateSchema.omit({journal:true,evidence:true});
 export const stageSchema=z.strictObject({document:documentSchema,batch:z.string().min(1).max(100),
   mime,account:z.string().min(1).max(100).optional(),scanReview:scanReviewSchema.optional(),bytes:z.string().max(Math.ceil(maxUnifiedFileBytes/3)*4)});
 const actionSchema=z.discriminatedUnion('action',[
+  z.strictObject({action:z.literal('disable-broker-rule'),document:fileId,locator:id}),
+  z.strictObject({action:z.literal('confirm-broker'),id,mappings:brokerMappings,edits:brokerCorrections.optional()}),
   z.strictObject({action:z.literal('apply-rule'),id,items:z.array(id).min(1).max(ruleBatchLimit)}),
   z.strictObject({action:z.literal('undo-rule-run'),id}),
   z.strictObject({action:z.literal('unmatch-transfer'),flow:id}),
@@ -119,7 +122,7 @@ export class UnifiedEvidence {
     if(!input.success) throw new HttpError(422,'invalid_evidence');
     const {batch,mime,account,scanReview}=input.data;
     const draft=input.data.document;
-    if(draft.exchange||draft.scanReview||draft.rows?.some(row=>row.review||row.category||
+    if(draft.exchange||draft.brokerMappings||draft.brokerCorrections||draft.parser==='broker-booked-v1'||draft.scanReview||draft.rows?.some(row=>row.review||row.category||
       ![geometryBankParser,brokerCashParser].includes(draft.parser)&&(row.observedBalance!==undefined||row.referenceKind))) throw new HttpError(422,'invalid_evidence');
     if(draft.extraction==='ocr'&&(!scanReview||!['application/pdf','image/png','image/jpeg'].includes(mime)||
       scanReview.count!==draft.rows?.length||scanReview.opening!==draft.report?.opening||scanReview.closing!==draft.report?.closing||
@@ -156,7 +159,7 @@ export class UnifiedEvidence {
     if(account) {
       const wallet=await this.ledger.account(account);
       const sourceAliases=new Set(document.rows?.map(row=>row.account));
-      if(!wallet||wallet.role!=='asset'||wallet.componentOf||wallet.profile?.archived||!account.startsWith('account/')||
+      if(!wallet||wallet.role!=='asset'||wallet.componentOf||wallet.security||wallet.profile?.archived||!account.startsWith('account/')||
          !document.rows?.length||sourceAliases.size!==1||
          document.rows.some(row=>row.currency!==wallet.currency)||
          (document.report&&document.report.account!==document.rows[0].account)) throw new HttpError(422,'statement_account_mismatch');
@@ -205,6 +208,15 @@ export class UnifiedEvidence {
     const book=await this.ledger.matchingBook(evidence,item.action==='anchor'?evidence.documents.find(doc=>doc.id===item.id):undefined);
     const batch=item.action==='delete'||item.action==='reverse'?evidence.batches.find(entry=>entry.id===item.id):undefined;
     if(batch) {
+      const brokered=evidence.documents.find(doc=>batch.documents.includes(doc.id)&&doc.brokerMappings);
+      if(brokered) {
+        const wallets=new Set(brokered.brokerMappings!.map(item=>item.wallet));
+        const claimed=new Set(batch.events);
+        const positions=new Set(book.accounts.filter(account=>account.security&&wallets.has(account.security.wallet)).map(account=>account.id));
+        const oldest=book.events.findIndex(event=>claimed.has(event.id));
+        if(book.events.some((event,index)=>index>oldest&&!claimed.has(event.id)&&event.trade&&
+          event.postings.some(line=>positions.has(line.account)))) throw new HttpError(409,'statement_has_shared_entries');
+      }
       const amended=new Set((evidence.transferReviews??[]).flatMap(review=>review.legs.map(leg=>leg.key)));
       if(evidence.documents.some(doc=>batch.documents.includes(doc.id)&&doc.rows?.some(row=>amended.has(bankSource(row)))))
         throw new HttpError(409,'statement_has_shared_entries');
@@ -234,6 +246,20 @@ export class UnifiedEvidence {
         book,evidence,item.id,item.action==='match-overlap'?'match':'keep','review/'+crypto.randomUUID(),at,item.target);
       else if(item.action==='unmatch-transfer'||item.action==='rematch-transfer') result=changeTransfer(book,evidence,item,
         'transfer-review/'+crypto.randomUUID(),at);
+      else if(item.action==='disable-broker-rule') {
+        const rule=evidence.brokerRules?.find(row=>row.document===item.document&&row.locator===item.locator&&!row.disabledAt);
+        if(!rule) throw new Error('invalid_rule_preview');
+        result={book,evidence:validateEvidence({...evidence,brokerRules:evidence.brokerRules!.map(row=>row===rule?{...row,disabledAt:at}:row)},book)};
+      }
+      else if(item.action==='confirm-broker') {
+        const pending=evidence.batches.find(batch=>batch.id===item.id&&batch.status==='pending'&&batch.documents.length===1);
+        const doc=evidence.documents.find(item=>item.id===pending?.documents[0]);
+        if(!doc) throw new Error('invalid_evidence_action');
+        const scopes=brokerScopes(doc,item.mappings,book,item.edits);
+        const balances=await this.ledger.rangeBalances(scopes.map(scope=>({id:scope.id,account:scope.wallet.id,currency:scope.cash.currency,
+          from:scope.statement.from,to:scope.statement.to})));
+        result=await postBrokerBatch(book,evidence,item.id,doc,scopes,at,balances,item.edits);
+      }
       else if(item.action==='confirm') result=confirmBatch(book,evidence,item.id,at,false);
       else if(item.action==='anchor') result=acceptAnchor(book,evidence,item.id,at);
       else if(item.action==='disable-rule') result=disableRule(book,evidence,item.id,at);
@@ -244,7 +270,7 @@ export class UnifiedEvidence {
       else if(item.action==='reverse'||item.action==='delete') result=undoBatch(book,evidence,item.id,at,false);
       else result=undoDecision(book,evidence,item.id,'undo-review/'+crypto.randomUUID(),at,false);
     } catch(error) {
-      if(error instanceof Error&&['invalid_transfer_review','invalid_rule_preview'].includes(error.message)) throw new HttpError(422,error.message);
+      if(error instanceof Error&&(['invalid_transfer_review','invalid_rule_preview'].includes(error.message)||error.message.startsWith('broker_'))) throw new HttpError(422,error.message);
       if(item.action==='delete'&&error instanceof Error&&error.message==='undoClassificationFirst') {
         throw new HttpError(409,'statement_has_classification');
       }

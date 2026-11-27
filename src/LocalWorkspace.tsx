@@ -108,7 +108,7 @@ function LocalDataPanel({vault,onRestored}:{vault:LocalVault;onRestored:()=>void
     <label>{tr('Select a local backup','选择本机备份')}<input className="file-choice" type="file" accept=".aurum,.zip,application/zip,application/octet-stream" disabled={busy}
       onChange={event=>{
         const current=event.currentTarget,chosen=current.files?.[0];
-        current.value='';setFile(undefined);setPreview(undefined);setFault('');setMessage('');
+        current.value='';if(preview) void preview.discard().catch(()=>{});setFile(undefined);setPreview(undefined);setFault('');setMessage('');
         if(chosen&&chosen.size>segmentedArchiveLimit) {setFault(tr('The backup exceeds 2 GiB.','备份超过 2 GiB。'));return;}
         setFile(chosen);
       }}/></label>
@@ -132,7 +132,7 @@ function LocalDataPanel({vault,onRestored}:{vault:LocalVault;onRestored:()=>void
       <label>{tr('Confirm with ledger password','用账本密码确认')}<input type="password" name="phrase" required
         minLength={12} maxLength={256} autoComplete="current-password" disabled={busy}/></label>
       <button className="danger" disabled={busy}>{tr('Replace and restore','替换并恢复')}</button>
-      <button type="button" className="secondary compact" disabled={busy} onClick={()=>{setPreview(undefined);setFile(undefined);}}>
+      <button type="button" className="secondary compact" disabled={busy} onClick={()=>{void preview.discard().catch(()=>{});setPreview(undefined);setFile(undefined);}}>
         {tr('Cancel','取消')}</button>
     </form>}
     {recovery&&(!reviewPrevious?<button type="button" className="secondary compact" disabled={busy}

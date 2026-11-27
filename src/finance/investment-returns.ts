@@ -133,9 +133,9 @@ export function brokerStatementReturns(evidence:Evidence,from:string,to:string) 
       if(index===0) continue;
       for(const row of cash.rows) {
         if(row.kind!=='deposit'&&row.kind!=='withdrawal') continue;
-        const units=BigInt(row.amount);
+        const units=BigInt(row.amount!);
         if(row.kind==='deposit'?units<=0n:units>=0n) return [];
-        external.push({id:row.reference,date:row.date.date,amount:units,timing:units>0n?'open':'close'});
+        external.push({id:row.reference!,date:row.date!.date,amount:units,timing:units>0n?'open':'close'});
       }
     }
     const result=investmentReturns({currency,complete:true,values,external});

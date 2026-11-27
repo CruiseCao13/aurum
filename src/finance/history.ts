@@ -16,7 +16,7 @@ export function cleanStatement(document:EvidenceDocument) {
       statement.to!==report.to||section.currency!==report.currency||section.opening!==report.opening||
       section.closing!==report.closing||section.rows.length!==rows.length||rows.some((row,index)=>{
         const item=section.rows[index];
-        return brokerBankType(item)!==row.type||item.date.date!==row.posted||item.amount!==row.amount||
+        return brokerBankType(item)!==row.type||item.date?.date!==row.posted||item.amount!==row.amount||
           item.balance!==row.observedBalance||item.reference!==row.reference||item.related!==row.transferRef||
           item.locator!==rowLocator(row,index)||(row.sourceAccount??row.account)!==statement.account||
           (index>0&&rows[index-1].posted>row.posted);

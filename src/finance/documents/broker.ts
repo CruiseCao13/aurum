@@ -28,6 +28,10 @@ const labels=new Map<string,NonNullable<BrokerageStatement['cash']>[number]['row
 type Cash=NonNullable<BrokerageStatement['cash']>[number];
 type LocatedText=TextLine&{locator:string};
 
+function measured<T>(read:()=>T):T|null {
+  try {return read();} catch {return null;}
+}
+
 function brokingAccount(lines:LocatedText[],broker:BrokerageStatement['broker'],range:{from:string;to:string},zone?:string) {
   const fills:BrokerageStatement['fills']=[],positions:BrokerageStatement['positions']=[],cash:Cash[]=[];
   let table:null|{kind:'fills'|'positions'|'cash';edges:number[]}=null;
@@ -73,8 +77,9 @@ function brokingAccount(lines:LocatedText[],broker:BrokerageStatement['broker'],
       positions.push({symbol,currency:currency as Currency,opening,closing,marketValue:String(amount(value)),locator});
     } else {
       const [date,label,value,cashBalance,reference,related]=fields;
-      section!.rows!.push({date:documentMoment(date,zone),kind:labels.get(label.toLowerCase())??'unknown',
-        label,amount:String(amount(value)),balance:String(amount(cashBalance)),reference,related:related||undefined,locator});
+      section!.rows!.push({date:measured(()=>documentMoment(date,zone)),kind:labels.get(label.toLowerCase())??'unknown',
+        label:label||'—',amount:measured(()=>String(amount(value))),balance:measured(()=>String(amount(cashBalance))),
+        reference:/^[A-Za-z0-9_.:-]{1,80}$/.test(reference)?reference:null,related:related||undefined,locator});
     }
   }
   closeCash();
@@ -88,7 +93,8 @@ function postableCash(statement:BrokerageStatement):Pick<ExtractedDocument,'rows
   if(check.mismatch.length||check.discrepancy!=='0') return {};
   const rows:BankRow[]=[];
   for(const [index,item] of section.rows.entries()) {
-    if(index&&item.date.date<section.rows[index-1].date.date) return {};
+    if(!item.date||!item.reference||item.amount===null||item.balance===null||
+      index&&item.date.date<section.rows[index-1].date!.date) return {};
     const type=brokerBankType(item);
     if(!type) return {};
     const [,page,row]=/^P(\d+):R(\d+)$/.exec(item.locator)!;
@@ -97,7 +103,7 @@ function postableCash(statement:BrokerageStatement):Pick<ExtractedDocument,'rows
       balance:item.balance,observedBalance:item.balance,type,
       description:item.label,location:{page:Number(page),row:Number(row),y:0},transferRef:item.related});
   }
-  return {rows,statementCheck:check,report:{format:'aurum-balance-v1',institution:statement.broker,
+  return {rows,statementCheck:{...check,discrepancy:check.discrepancy},report:{format:'aurum-balance-v1',institution:statement.broker,
     account:statement.account,currency:section.currency,from:statement.from,to:statement.to,opening:section.opening,closing:section.closing}};
 }
 

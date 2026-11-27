@@ -82,7 +82,7 @@ export function BankPdfCheck({zh,format,prior=[]}:{zh:boolean;prior?:EvidenceDoc
               const check=reconcileBrokerCash(section);
               return <div key={section.currency}>
                 <p>{section.currency} · {section.rows.length} {tr('cash movements','笔现金流水')}</p>
-                <p>{tr('Statement totals difference','整期对账差额')} · {format(BigInt(check.discrepancy),section.currency)}</p>
+                <p>{tr('Statement totals difference','整期对账差额')} · {check.discrepancy===null?tr('Unavailable','无法计算'):format(BigInt(check.discrepancy),section.currency)}</p>
                 {!!check.mismatch.length&&<p className="message error">{tr('Rows needing review','待核对行')} · {check.mismatch.join(' · ')}</p>}
               </div>;
             })}

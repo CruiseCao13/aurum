@@ -397,14 +397,14 @@ export function IncrementalWorkspace({demo,local}:{demo:(exit:()=>void)=>ReactNo
             <button className="primary" onClick={()=>open('account')}>{tr('Add account','添加账户')}</button></div>)}
         {sheet==='detail'&&actual&&<div className="account-detail">
           <div className="account-balance"><small>{actual.profile?.institution??kindName(kindOf(actual),tr)} · {actual.currency}</small><strong>{display(actual)}</strong></div>
-          <div className="detail-actions">
+          {!actual.security&&<div className="detail-actions">
             <button className="secondary compact" onClick={()=>open('edit',actual.id)}>{tr('Edit account','编辑账户')}</button>
             {cash.some(row=>row.id===actual.id)&&<button className="secondary compact" onClick={()=>open('entry',actual.id)}>{tr('Record entry','记一笔')}</button>}
             <button className="secondary compact" onClick={()=>setOperation({key:crypto.randomUUID(),deleteAccount:actual.id,
               command:{accounts:[],events:[]},label:tr('Delete this account from active lists? Its existing transactions stay in your history.',
                 '将此账户从列表删除？已有流水将保留在历史和财报中。')})}>{tr('Delete account','删除账户')}</button>
             <button className="secondary compact" onClick={archive}>{actual.profile?.archived?tr('Restore account','恢复账户'):tr('Archive account','归档账户')}</button>
-          </div>
+          </div>}
           <AccountEvidenceDetail id={actual.id} currency={actual.currency} zh={zh} format={format} openImport={()=>{close();statementImport();}}/>
           <h3 className="section-title">{tr('Transactions','交易记录')}</h3>
           {statement?.events.length?statement.events.map(({event})=>transactionRow(event,actual)):

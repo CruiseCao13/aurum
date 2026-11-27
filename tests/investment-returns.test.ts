@@ -53,6 +53,6 @@ test('statement returns require matching opening cash and quantities and never u
   assert.equal(result.netInvestmentChange,'10');
   assert.equal(result.twr,'0.001408450704');
   assert.deepEqual(brokerStatementReturns(evidence,'2025-01-01','2025-02-01'),[]);
-  evidence.documents[1].brokerage!.cash![0].rows[0].date.date='2025-01-21';
+  evidence.documents[1].brokerage!.cash![0].rows[0].date!.date='2025-01-21';
   assert.deepEqual(brokerStatementReturns(evidence,'2025-01-01','2025-01-31'),[]);
 });

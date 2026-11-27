@@ -141,3 +141,37 @@ test('the statement checker exports only local, reviewable evidence and changes 
   await expect(page.getByRole('button',{name:'Add your first account'})).toBeVisible();
   assertNoRequests(requests);
 });
+
+test('the 2026 statement imports dated history locally and renders a savings rate',async({page})=>{
+  await page.goto('/?ledger=local');
+  await page.getByLabel('Ledger password',{exact:true}).fill(password);
+  await page.getByLabel('Repeat ledger password').fill(password);
+  await page.getByRole('button',{name:'Create private ledger'}).click();
+  const requests:string[]=[];
+  page.on('request',request=>{if(new URL(request.url()).pathname.startsWith('/api/')) requests.push(request.url());});
+  await page.getByRole('button',{name:'Add your first account'}).click();
+  const sheet=page.getByRole('dialog');
+  await sheet.getByLabel('Account name').fill('Synthetic annual account');
+  await sheet.getByRole('button',{name:'Save account'}).click();
+  await nav(page,'Capture');
+  await page.getByRole('button',{name:'Manual entry'}).click();
+  await sheet.getByRole('button',{name:'Income',exact:true}).click();
+  await sheet.getByLabel('Account',{exact:true}).selectOption({label:'Synthetic annual account · SGD'});
+  await sheet.getByLabel('Amount',{exact:true}).fill('3');
+  await sheet.getByRole('button',{name:'Review entry',exact:true}).click();
+  await sheet.getByRole('button',{name:'Confirm',exact:true}).click();
+  await expect(page.getByText('Entry posted.',{exact:true})).toBeVisible();
+  await nav(page,'Overview');
+  await page.getByRole('button',{name:'Personal statement',exact:true}).click();
+  await sheet.getByText('Historical prices and exchange rates',{exact:true}).click();
+  const csv='kind,date,item,currency,value,source\nfx,2026-01-01,USD,SGD,1.1330,Synthetic source';
+  await sheet.getByLabel('Choose historical values CSV').setInputFiles({name:'dated.csv',mimeType:'text/csv',buffer:Buffer.from(csv)});
+  await expect(sheet.getByText('1 dated observations')).toBeVisible();
+  await sheet.getByRole('button',{name:'Confirm historical data'}).click();
+  await expect(sheet.getByText(/Historical prices and rates saved/)).toBeVisible();
+  await sheet.getByLabel('Period',{exact:true}).selectOption('2026');
+  await sheet.getByRole('button',{name:'Generate statement'}).click();
+  await expect(sheet.getByRole('heading',{name:'2026 Annual statement'})).toBeVisible();
+  await expect(sheet.getByRole('heading',{name:'Monthly savings rate'})).toBeVisible();
+  expect(requests).toEqual([]);
+});

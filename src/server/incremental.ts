@@ -158,7 +158,7 @@ export class IncrementalLedger {
     if(!prior) throw new HttpError(404,'not_found');
     const {profile,name}=patch.data;
     if(prior.profile?.deletedAt||profile.deletedAt) throw new HttpError(409,'account_deleted');
-    if(!['asset','liability'].includes(prior.role)||prior.componentOf||
+    if(!['asset','liability'].includes(prior.role)||prior.componentOf||prior.security||
        (profile.kind==='liability')!==(prior.role==='liability')||
        (prior.profile&&prior.profile.kind!==profile.kind)) throw new HttpError(422,'invalid_account');
     return this.commit(move,{},undefined,{writes:[this.db.prepare('UPDATE ledger_chart SET payload=? WHERE id=?')
@@ -169,12 +169,12 @@ export class IncrementalLedger {
     const receipt=await this.replay(move);
     if(receipt) return receipt;
     const prior=await this.account(id);
-    if(!prior||!['asset','liability'].includes(prior.role)||prior.componentOf||prior.profile?.deletedAt) {
+    if(!prior||!['asset','liability'].includes(prior.role)||prior.componentOf||prior.security||prior.profile?.deletedAt) {
       throw new HttpError(409,'invalid_account');
     }
     const balance=await this.db.prepare('SELECT units FROM ledger_total WHERE account=?').bind(id).first<string>('units');
     if(BigInt(balance??'0')!==0n) throw new HttpError(409,'account_has_balance');
-    if(await this.db.prepare("SELECT id FROM ledger_chart WHERE payload->>'$.componentOf'=? LIMIT 1").bind(id).first()) {
+    if(await this.db.prepare("SELECT id FROM ledger_chart WHERE payload->>'$.componentOf'=? OR payload->>'$.security.wallet'=? LIMIT 1").bind(id,id).first()) {
       throw new HttpError(409,'account_has_components');
     }
     const profile={kind:prior.role==='liability'?'liability':prior.ownership?.purpose==='investment'?'investment':'bank',
@@ -217,7 +217,7 @@ export class IncrementalLedger {
     if(head.mode==='restoring'||Number(legacy.results[0].revision)>0) throw new HttpError(409,'workspace_unavailable');
     const proof=await unpackMetadata(String(evidence.results[0].payload)) as Evidence;
     return {through:head.sequence,revision:head.revision,accounts:parseRows<JournalAccount>(chart.results as Row[]).sort((a,b)=>Number(Boolean(a.componentOf))-Number(Boolean(b.componentOf))),
-      evidence:proof.documents.length?proof:undefined,legacy:parseRows<unknown>(metadata.results as Row[])[0],
+      evidence:proof.documents.length||proof.marketHistory?.length?proof:undefined,legacy:parseRows<unknown>(metadata.results as Row[])[0],
       originals:files.results.length?files.results as unknown as FileRecord[]:undefined};
   }
   restoredOriginal(record:FileRecord,revision:number) {
@@ -312,6 +312,9 @@ export class IncrementalLedger {
   async evidenceBalances(documents:EvidenceDocument[]) {
     const ranges=documents.flatMap(doc=>doc.report?[{id:doc.id,account:'account/'+doc.report.account,
       currency:doc.report.currency,from:doc.report.from,to:doc.report.to}]:[]);
+    return this.rangeBalances(ranges);
+  }
+  async rangeBalances(ranges:Array<{id:string;account:string;currency:JournalAccount['currency'];from:string;to:string}>) {
     const balances=new Map(ranges.map(item=>[item.id,{opening:0n,movement:0n,available:false,hasEarlier:false}]));
     if(!ranges.length) return balances;
     const rows=await this.db.prepare(`SELECT r.value->>'$.id' AS id,d.day,d.units FROM json_each(?) r

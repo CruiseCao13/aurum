@@ -1,7 +1,8 @@
-import {currencies,type Currency} from '../core.ts';
+import {mergeMarketHistory,parseMarketHistory} from '../finance/market-history.ts';
+import {currencies,singaporeDate,type Currency} from '../core.ts';
 import {combineExchangeHoldings,exchangeSnapshots} from '../finance/exchange-portfolio.ts';
 import {brokerStatementReturns,investmentAllocation} from '../finance/investment-returns.ts';
-import {brokeragePerformance} from '../finance/broker.ts';
+import {brokeragePerformance,brokerStatements} from '../finance/broker.ts';
 import {wealthRanges,type WealthRange} from '../finance/wealth-history.ts';
 import {day,decimalUnits,eventId} from '../finance/incremental.ts';
 import {exchangeLimit} from '../finance/exchange-schema.ts';
@@ -63,16 +64,34 @@ export async function ledgerApi(request:Request,path:string,storage:LedgerStorag
     const op=operation(request,path);
     return json(await exchange.commit({id:op.key,revision:op.base,hash:await sha256(raw)},raw,name,originals()));
   }
+  if(path==='/market-history'&&request.method==='POST') {
+    requireType(request,'application/json');
+    const op=operation(request,path),raw=await bounded(request,128*1024);
+    const move={id:op.key,revision:op.base,hash:await sha256(raw)};
+    const previous=await ledger.replay(move);
+    if(previous) return json(previous);
+    const evidence=new UnifiedEvidence(storage,ledger);
+    const body=z.strictObject({csv:z.string()});
+    let observations;
+    try {observations=parseMarketHistory(body.parse(JSON.parse(decoder.decode(raw))).csv);}
+    catch {throw new HttpError(422,'invalid_market_history');}
+    const known=await evidence.evidence();
+    try {
+      known.marketHistory=mergeMarketHistory(known.marketHistory??[],observations);
+    } catch(error) {throw new HttpError(422,error instanceof Error?error.message:'invalid_market_history');}
+    return json(await ledger.commit(move,{},undefined,{writes:[await evidence.metadataWrite(known)]}));
+  }
   if(path==='/portfolio'&&request.method==='GET') {
     await ledger.assertReadable();
     const evidence=await new UnifiedEvidence(storage,ledger).evidence();
     const approved=new Set(evidence.batches.filter(batch=>batch.status==='confirmed').flatMap(batch=>batch.documents));
     const groups=new Map<string,{first:string;last:string}>();
     for(const doc of evidence.documents) {
-      if(!doc.brokerage||!approved.has(doc.id)) continue;
-      const {broker,account,from,to}=doc.brokerage,key=broker+'/'+account;
-      const group=groups.get(key);
-      groups.set(key,{first:group&&group.first<from?group.first:from,last:group&&group.last>to?group.last:to});
+      if(!approved.has(doc.id)) continue;
+      for(const {broker,account,from,to} of brokerStatements(doc)) {
+        const key=broker+'/'+account,group=groups.get(key);
+        groups.set(key,{first:group&&group.first<from?group.first:from,last:group&&group.last>to?group.last:to});
+      }
     }
     const holdings=[...groups.entries()].flatMap(([key,{first,last}])=>
       brokeragePerformance(evidence,first,last).filter(row=>row.broker+'/'+row.account===key));
@@ -135,15 +154,23 @@ export async function ledgerApi(request:Request,path:string,storage:LedgerStorag
     return json(query.has('range')?history:history.points);
   }
   if(request.method==='GET'&&path==='/reports') {
-    const result=await new LedgerReads(storage,ledger).report(query.get('from')??'',query.get('to')??'');
+    const annual=query.get('year')==='2026';
+    const today=singaporeDate();
+    const base=query.get('currency') as Currency|null;
+    if(base&&!currencies.includes(base)) throw new HttpError(400,'invalid_currency');
+    const reads=new LedgerReads(storage,ledger);
+    const result=await reads.report(annual?'2026-01-01':query.get('from')??'',
+      annual?today<'2026-12-31'?today:'2026-12-31':query.get('to')??'');
     const evidence=await new UnifiedEvidence(storage,ledger).evidence();
-    if((await ledger.assertReadable()).revision!==result.revision) throw new HttpError(409,'revision_conflict');
     const snapshots=exchangeSnapshots(evidence,result.to);
     const brokerage=combineExchangeHoldings(brokeragePerformance(evidence,result.from,result.to),snapshots);
     const allocation=investmentAllocation(brokerage.map(row=>({...row,
       marketValue:row.status==='conflicting_statements'?null:row.marketValue})),result.to);
     const returns=brokerStatementReturns(evidence,result.from,result.to);
-    return json({...result,brokerage,...(allocation.length?{allocation}:{}),...(returns.length?{investmentReturns:returns}:{}),
+    const attribution=base?await reads.investmentAttribution(result.from,result.to,base,evidence.marketHistory??[]):[];
+    if((await ledger.assertReadable()).revision!==result.revision) throw new HttpError(409,'revision_conflict');
+    return json({...result,brokerage,...(annual?{year:2026}:{}),...(attribution.length?{attribution}:{}),
+      ...(allocation.length?{allocation}:{}),...(returns.length?{investmentReturns:returns}:{}),
       ...(snapshots.length?{brokerageSnapshots:snapshots}:undefined)});
   }
   if(request.method==='GET'&&path==='/events') {

@@ -433,3 +433,80 @@ test('classification rules apply only to selected pending evidence and can rever
     assert.ok((await vault.exportPacket()).evidence.ruleRuns?.[0].undoneAt);
   } finally {await db.delete();}
 });
+
+test('a reviewed multi-account broker statement posts settlements, both FX legs, dividends and fees as one unit',async()=>{
+  const db=new LocalDatabase('broker-posting-'+crypto.randomUUID());
+  try {
+    const vault=await LocalVault.open(db,sql,migrations,phrase,true);
+    const day='2026-01-02';
+    const wallet=(id:string,currency:'SGD'|'USD')=>({...account,id:accountKey(id),currency,
+      profile:{kind:'investment' as const},ownership:{...account.ownership,purpose:'investment'}});
+    const sgd=wallet('primary-sgd','SGD'),usd=wallet('primary-usd','USD'),secondary=wallet('secondary','SGD');
+    const se=systemAccount('equity','SGD');
+    const seeded=await send(vault,'/commands',{accounts:[sgd,usd,secondary,se],
+      events:[pair({id:'initial-broker-cash',posted:'2025-12-31',recordedAt:at,sourceKeys:[]},'opening',sgd,se,20000n)]},0);
+    assert.equal(seeded.status,200,await seeded.text());
+    const bytes=new TextEncoder().encode('%PDF-synthetic-broker-original');
+    const {sha256}=await import('../src/server/crypto.ts');
+    const id=await sha256(bytes);
+    const cash=(row:number,kind:string,reference:string,amount:string,balance:string,related?:string)=>({
+      date:{date:day},kind,reference,amount,balance,related,label:kind,locator:'P1:R'+row
+    });
+    const original={id,name:'broker.pdf',importedAt:at,format:'pdf',parser:'tiger-statement-text-v1',status:'parsed',
+      brokerage:{broker:'Tiger',account:'primary',from:'2026-01-01',to:'2026-01-31',
+        fills:[{reference:'BUY1',side:'buy',symbol:'SYN',currency:'USD',quantity:'2',price:'20',fee:'100',activity:{date:day},locator:'P1:R12'}],
+        positions:[{symbol:'SYN',currency:'USD',opening:'0',closing:'2',marketValue:'4200',locator:'P1:R13'}],
+        cash:[{currency:'SGD',opening:'20000',closing:'10000',rows:[cash(1,'fx','A','-10000','10000','FX1')]},
+          {currency:'USD',opening:'0',closing:'3575',rows:[cash(2,'fx','B','7500','7500','FX1'),
+            cash(3,'buy','C','-4000','3500','BUY1'),cash(4,'fee','D','-100','3400','BUY1'),
+            cash(5,'dividend','E','200','3600','DIV1'),cash(6,'tax','F','-25','3575','DIV1')]}]},
+      brokerageSections:[{broker:'Tiger',account:'secondary',from:'2026-01-01',to:'2026-01-31',positions:[],fills:[],
+        cash:[{currency:'SGD',opening:'0',closing:'100',rows:[cash(8,'unknown','G','100','100')]}]}]};
+    const staged=await send(vault,'/evidence/stage',{document:original,batch:'broker-review',mime:'application/pdf',bytes:base64(bytes)},1);
+    assert.equal(staged.status,200,await staged.text());
+    const body={action:'confirm-broker',id:'broker-review',mappings:[
+      {statement:'primary',currency:'SGD',wallet:sgd.id},{statement:'primary',currency:'USD',wallet:usd.id},
+      {statement:'secondary',currency:'SGD',wallet:secondary.id}]};
+    assert.equal((await send(vault,'/evidence/action',body,2)).status,422);
+    assert.equal((await vault.exportPacket()).book.events.length,1);
+    const correct=await send(vault,'/evidence/action',{...body,edits:[
+      {locator:'P1:R8',kind:'interest',amount:'100',balance:'100',posted:day,remember:true}]},2);
+    assert.equal(correct.status,200,await correct.text());
+    const packet=await vault.exportPacket();
+    assert.deepEqual(packet.evidence.brokerRules?.map(rule=>rule.kind),['interest']);
+    assert.equal(packet.evidence.documents[0].brokerageSections?.[0].cash?.[0].rows[0].kind,'unknown');
+    assert.ok(packet.evidence.links.some(link=>link.locator==='P1:R12'));
+    const balances=packet.book.accounts.filter(item=>item.security);
+    assert.equal(balances.length,1);
+    const report=await (await send(vault,'/reports?from=2026-01-01&to=2026-01-31')).json();
+    assert.equal(report.currencies.find((item:{currency:string})=>item.currency==='USD').investmentCash,'75');
+    assert.equal(report.currencies.find((item:{currency:string})=>item.currency==='USD').assets,'7575');
+  } finally {await db.delete();}
+});
+
+test('2026 report and historical market CSV use the same encrypted workspace revision and survive restore',async()=>{
+  const db=new LocalDatabase('market-history-'+crypto.randomUUID());
+  try {
+    const vault=await LocalVault.open(db,sql,migrations,phrase,true);
+    const income=systemAccount('income','SGD','salary');
+    const expense=systemAccount('expense','SGD');
+    const using=(id:string,posted:string)=>({id,posted,recordedAt:at,sourceKeys:[]});
+    const seeded=await send(vault,'/commands',{accounts:[{...account,profile:{kind:'bank'}},income,expense],events:[
+      pair(using('jan-salary','2026-01-02'),'income',account,income,100000n),
+      pair(using('jan-spending','2026-01-03'),'expense',expense,account,50000n),
+      pair(using('feb-spending','2026-02-02'),'expense',expense,account,20000n)
+    ]},0);
+    assert.equal(seeded.status,200,await seeded.text());
+    const csv='kind,date,item,currency,value,source\nfx,2026-01-01,USD,SGD,1.3000,fixture independent source';
+    const accepted=await send(vault,'/market-history',{csv},1);
+    assert.equal(accepted.status,200,await accepted.text());
+    const report=await (await send(vault,'/reports?year=2026&currency=SGD')).json();
+    assert.equal(report.year,2026);
+    assert.equal(report.from,'2026-01-01');
+    assert.equal(report.cashFlow[0].net,'30000');
+    assert.deepEqual(report.monthlySavings.map((item:{basisPoints:string|null})=>item.basisPoints),['5000',null]);
+    const backup=await vault.exportBackup(phrase);
+    await (await vault.prepareBackup(backup,phrase)).apply(phrase);
+    assert.equal((await vault.exportPacket()).evidence.marketHistory?.[0].value,'1.3000');
+  } finally {await db.delete();}
+});
