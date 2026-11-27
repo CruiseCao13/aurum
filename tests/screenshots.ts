@@ -6,7 +6,7 @@ const root = process.env.EVIDENCE_DIR ?? 'test-results/screenshots';
 const browser = process.env.AURUM_WEBKIT ?
   await webkit.launch({executablePath:process.env.WEBKIT_PATH}) :
   await chromium.launch({executablePath:process.env.CHROMIUM_PATH});
-const base = 'http://localhost:3000';
+const base = process.env.AURUM_SCREENSHOT_ORIGIN ?? 'http://localhost:3000';
 const names = ['overview','assets','capture','markets','settings'] as const;
 const timings: Record<string,number> = {};
 try {

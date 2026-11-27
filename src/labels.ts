@@ -1,5 +1,6 @@
 export const copy = {
   updateReady:['An update is ready. After saving your work, close all Aurum windows and reopen the app.','新版已就绪。保存当前操作后，关闭所有 Aurum 窗口并重新打开。'],
+  cloudArchiveBalance:['Settle or transfer the balance before archiving this account.','请先结清或转移余额，再归档账户。'],
   cloudWorkspace:['Private workspace','私人工作区'],
   cloudLogin:['Open your private financial workspace.','进入你的私人财务工作区。'],
   cloudEnter:['Open workspace','进入工作区'],

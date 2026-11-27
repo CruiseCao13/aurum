@@ -29,5 +29,5 @@ for(const count of [1000,10000,100000]) {
     if(current.get('account/synthetic')!==total.total || flows.income<=0n) throw new Error('Invalid projection');
   });
   console.log(JSON.stringify({count,analytics:times(run),cachedProjection:readDerived,history:times(()=>{balancesOn(book,'2026-10-31');}),
-    rssMB:+(process.memoryUsage().rss/1024/1024).toFixed(1)}));
+    journalBytes:Buffer.byteLength(JSON.stringify(book)),rssMB:+(process.memoryUsage().rss/1024/1024).toFixed(1)}));
 }

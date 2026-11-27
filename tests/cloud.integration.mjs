@@ -4,12 +4,16 @@ import {execFileSync} from 'node:child_process';
 import {mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
+import {request as httpRequest} from 'node:http';
 import {createHash,randomBytes,randomUUID} from 'node:crypto';
 import {Miniflare,convertV4MiniflareOptions} from 'miniflare';
 import {exportJWK, generateKeyPair, SignJWT} from 'jose';
 import {emptyState} from '../src/server/state.ts';
 import {append, balancesOn} from '../src/finance/journal.ts';
 import {migrateLegacy} from '../src/finance/migration.ts';
+import {bankHeader,stageBatch} from '../src/finance/evidence.ts';
+import {confirmBatch,decide,exceptions} from '../src/finance/reconciliation.ts';
+import {valueOn} from '../src/finance/operations.ts';
 
 const host='http://127.0.0.1:3195';
 const issuer='https://synthetic.cloudflareaccess.com';
@@ -63,9 +67,9 @@ test('D1 Worker authentication, migration, guarded batches, replay, recovery and
         if(!browser) return new Response('<title>Aurum</title>',{headers:{'Content-Type':'text/html'}});
         const pathname=new URL(request.url).pathname;
         const file=pathname==='/'?'index.html':pathname.slice(1);
-        if(!/^(?:assets\/)?[\w.-]+$/.test(file)) return new Response(null,{status:404});
+        if(!/^(?:(?:assets|brand)\/)?[\w.-]+$/.test(file)) return new Response(null,{status:404});
         const types={html:'text/html; charset=utf-8',js:'text/javascript',mjs:'text/javascript',css:'text/css',png:'image/png',webmanifest:'application/manifest+json'};
-        try {return new Response(new Uint8Array(readFileSync(join('dist',file))),{headers:{'Content-Type':types[file.split('.').at(-1)]??'application/octet-stream'}});}
+        try {return new Response(new Uint8Array(readFileSync(join(process.env.AURUM_CLOUD_DIST??'dist',file))),{headers:{'Content-Type':types[file.split('.').at(-1)]??'application/octet-stream'}});}
         catch {return new Response(null,{status:404});}
       }}
     }]}));
@@ -110,7 +114,19 @@ test('D1 Worker authentication, migration, guarded batches, replay, recovery and
     assert.deepEqual(initial.state.accounts,[]);
     assert.equal((await change(source,'migrate',0,{}, {method:'POST',headers:{Origin:'https://other.test'}})).status,403);
     assert.equal((await change(source,'state',0,'not JSON',{type:'application/json'})).status,400);
-    assert.equal((await change(source,'state',0,'x'.repeat(1_500_001),{type:'application/json'})).status,413);
+    const local=await source.ready;
+    const tooLarge=await new Promise((resolve,reject)=>{
+      const probe=httpRequest(new URL('/api/v1/state',local),{method:'PUT',headers:{
+        ...headers(),Host:new URL(host).host,Origin:host,'X-Aurum-Intent':'write','If-Match':'"0"',
+        'Idempotency-Key':randomUUID(),'Content-Type':'application/json','Content-Length':1_500_001
+      }},response=>{
+        resolve(response.statusCode);response.resume();response.on('end',()=>probe.destroy());
+      });
+      probe.once('error',reject);
+      probe.setTimeout(3000,()=>probe.destroy(new Error('Oversize body was not rejected from its headers')));
+      probe.flushHeaders();
+    });
+    assert.equal(tooLarge,413);
     assert.match((await source.dispatchFetch(host)).headers.get('Content-Security-Policy'),/worker-src 'self'/);
 
     const legacy=accountState();
@@ -144,8 +160,18 @@ test('D1 Worker authentication, migration, guarded batches, replay, recovery and
 
     const evidence={version:1,documents:[{id:fileId,name:'synthetic.pdf',importedAt:asOf,format:'pdf',parser:'none',status:'unsupported'}],
       batches:[{id:'synthetic',at:asOf,documents:[fileId],status:'pending',events:[]}],links:[],decisions:[]};
-    const withSource={...failed,evidence};
+    const statement=new File([[bankHeader,'POSB,synthetic-bank,SYNTH-1,2026-11-02,2026-11-02,,SGD,1.00,interest,Synthetic interest,,',
+      'POSB,synthetic-bank,SYNTH-2,2026-11-03,2026-11-03,,SGD,-0.25,unknown,Synthetic exception,,'].join('\n')],'independent.csv');
+    const staged=await stageBatch(evidence,[statement],'independent',asOf,()=>{});
+    const confirmed=confirmBatch(failed.journal,staged,'independent',asOf);
+    const issue=exceptions(confirmed.book,confirmed.evidence).find(item=>item.row?.reference==='SYNTH-2');
+    assert.ok(issue);
+    const reviewed=decide(confirmed.book,confirmed.evidence,issue.id,'expense','synthetic-review',asOf);
+    assert.ok(reviewed.evidence.links.length>=2);
+    const withSource={...failed,journal:reviewed.book,evidence:reviewed.evidence};
     assert.equal((await change(source,'state',4,withSource)).status,200);
+    const archived={...withSource,accounts:withSource.accounts.map(account=>({...account,archived:true}))};
+    assert.equal((await (await change(source,'state',5,archived)).json()).error,'archive_balance');
     assert.equal((await change(source,'files/'+fileId,5,new Uint8Array([0,1]),{type:'application/pdf'})).status,415);
     assert.equal((await change(source,'files/'+fileId,5,fixture,{type:'application/pdf'})).status,201);
     assert.equal((await change(source,'files/'+fileId,5,fixture,{type:'application/pdf'})).status,201);
@@ -183,6 +209,10 @@ test('D1 Worker authentication, migration, guarded batches, replay, recovery and
     assert.deepEqual(result.state,original.state);
     assert.deepEqual(balancesOn(result.state.journal),balancesOn(original.state.journal));
     assert.deepEqual(balancesOn(result.state.journal,'2026-10-31'),balancesOn(original.state.journal,'2026-10-31'));
+    assert.deepEqual(valueOn(result.state.journal,date,'SGD',{quote:()=>undefined}),
+      valueOn(original.state.journal,date,'SGD',{quote:()=>undefined}));
+    assert.deepEqual(result.state.evidence.decisions,reviewed.evidence.decisions);
+    assert.deepEqual(result.state.evidence.links,reviewed.evidence.links);
     assert.equal((await request(recovered,'files/'+fileId)).status,401);
     const restored=await request(recovered,'files/'+fileId,{headers:headers()});
     assert.equal(restored.status,200);
@@ -202,11 +232,13 @@ test('D1 Worker authentication, migration, guarded batches, replay, recovery and
         const context=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true,
           extraHTTPHeaders:headers(),locale:'en-SG',colorScheme:'light',reducedMotion:'reduce'});
         const page=await context.newPage();
+        page.setDefaultTimeout(8000);
         const output=process.env.EVIDENCE_DIR??'test-results/screenshots-private';
         mkdirSync(output,{recursive:true});
         await page.goto(host,{waitUntil:'networkidle'});
         await page.getByRole('button',{name:'Open workspace'}).click();
         await page.getByRole('heading',{name:'Overview',exact:true}).waitFor();
+        await page.locator('.top-brand img').evaluate(image=>image.decode());
         assert.equal(await page.locator('.net-number').textContent(),'—');
         assert.equal(await page.evaluate(()=>localStorage.getItem('aurum.v1')),null);
         assert.deepEqual(await page.evaluate(async()=>await caches.keys()),[]);
@@ -216,7 +248,7 @@ test('D1 Worker authentication, migration, guarded batches, replay, recovery and
         await page.getByRole('button',{name:'Open workspace'}).click();
         await page.locator('nav a[href="#capture"]').click();
         const timings=[];
-        for(const [type,value] of [['Income','12345.67'],['Expense','40.00']]) {
+        for(const [type,value] of [['Income','12345.67'],['Expenses','40.00']]) {
           await page.getByRole('button',{name:type,exact:true}).click();
           await page.getByLabel('Amount',{exact:true}).fill(value);
           await page.getByRole('button',{name:'Review entry',exact:true}).click();
@@ -229,14 +261,16 @@ test('D1 Worker authentication, migration, guarded batches, replay, recovery and
             if(route.request().method()!=='PUT') return route.continue();
             observed();await gate;await route.continue();
           });
+          const action=performance.now();
           await page.getByRole('dialog').getByRole('button',{name:'Confirm and post'}).click();
           await seen;
           await page.getByRole('dialog').getByRole('status').waitFor();
+          const pendingMs=+(performance.now()-action).toFixed(1);
           await page.screenshot({path:join(output,'02-private-sync-'+type.toLowerCase()+'.png')});
           const start=performance.now();
           release();
           await page.getByText('Entry posted',{exact:false}).first().waitFor();
-          timings.push({type,convergenceMs:+(performance.now()-start).toFixed(1)});
+          timings.push({type,pendingMs,convergenceMs:+(performance.now()-start).toFixed(1)});
           await page.unroute('**/api/v1/state');
         }
         await page.locator('nav a[href="#overview"]').click();
@@ -248,6 +282,16 @@ test('D1 Worker authentication, migration, guarded batches, replay, recovery and
         assert.equal(await fresh.locator('.net-number').textContent(),net);
         await page.screenshot({path:join(output,'03-private-confirmed-overview.png')});
         await page.locator('nav a[href="#capture"]').click();
+        await page.getByLabel('Amount',{exact:true}).fill('88.00');
+        await page.getByRole('button',{name:'Review entry',exact:true}).click();
+        const competing=await read(live);
+        assert.equal((await change(live,'state',competing.revision,{...competing.state,prefs:{...competing.state.prefs,privacy:true}})).status,200);
+        await page.getByRole('dialog').getByRole('button',{name:'Confirm and post'}).click();
+        await page.getByRole('dialog').getByRole('alert').filter({hasText:'Another session'}).waitFor();
+        await page.screenshot({path:join(output,'06-private-conflict-recovery.png')});
+        await page.getByRole('dialog').getByRole('button',{name:'Load latest data'}).click();
+        await page.getByRole('dialog').waitFor({state:'hidden'});
+        assert.equal((await read(live)).revision,competing.revision+1);
         await page.getByLabel('Choose evidence files').setInputFiles('tests/fixtures/round4/posb-monthly.pdf');
         await page.getByText('Ready for confirmation',{exact:true}).waitFor();
         const pdf=page.locator('details.evidence-file').filter({hasText:'posb-monthly.pdf'});

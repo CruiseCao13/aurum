@@ -149,7 +149,8 @@ function App() {
   const lang = zh ? 'zh-Hans' : 'en';
   const locale = zh ? 'zh-SG' : 'en-SG';
   const t = (key: Key) => copy[key][zh ? 1 : 0];
-  const active = useMemo(() => accounts.filter(account => !account.archived),[accounts]);
+  const active = useMemo(() => accounts.filter(account => !account.archived ||
+    (privateMode && (balances.get(accountKey(account.id))??0n)!==0n)),[accounts,balances]);
   const accountName = (account: Account) => {
     const fixtureNames: Record<string,string> = {overseas:'Statement sandbox',everyday:'Everyday account',reserve:'Savings reserve',wallet:'Cash wallet',receivable:'Shared trip reimbursement',card:'Card balance'};
     return zh && fixtureNames[account.id] === account.name ? accountNames[account.id] : account.name;
@@ -184,7 +185,13 @@ function App() {
   const formatAccount = (account: Account) => money(confirmedBalance(account),account.currency,true);
   const rates=privateMode?{}:fixtureFx;
   const groupValue = (items: Account[]) => valuation(items.map(account => ({...account,opening:String(confirmedBalance(account))})),prefs.currency,rates);
-  const groupMoney = (items: Account[], sign=1n, extra=0n) => {
+  const groupMoney = (items: Account[], sign=1n, extra=0n, includeTransit=false) => {
+    if(privateMode) {
+      const ids=new Set(items.map(item=>accountKey(item.id)));
+      const selected=journal.accounts.filter(item=>ids.has(item.id) || (includeTransit && item.role==='transit'));
+      const group=valueOn({...journal,accounts:selected},reportingDate,prefs.currency,{quote:()=>undefined},balances);
+      return group.total===null ? t('uncertainty') : money(group.total*sign);
+    }
     const value=groupValue(items);
     return value.missing.length ? t('uncertainty') : money(value.total*sign+extra);
   };
@@ -201,7 +208,7 @@ function App() {
   return {importedHistory,reportGap};
   },[evidence,journal]);
   const totalValue=useMemo(() => {
-  const excluded = new Set(accounts.filter(account => account.archived).map(account => accountKey(account.id)));
+  const excluded = new Set(accounts.filter(account => account.archived && (!privateMode || (balances.get(accountKey(account.id))??0n)===0n)).map(account => accountKey(account.id)));
   const wealthBook = {...journal,accounts:journal.accounts.map(account => account.ownership && excluded.has(account.id)
     ? {...account,ownership:{...account.ownership,scope:'excluded' as const}} : account)};
   return valueOn(wealthBook,reportingDate,prefs.currency,{quote(from,to,date) {
@@ -213,6 +220,10 @@ function App() {
   },[journal,accounts,reportingDate,prefs.currency,balances]);
   const transit = journal.accounts.filter(account => account.role === 'transit').reduce((sum,account) =>
     sum+(convert(balances.get(account.id) ?? 0n,account.currency,prefs.currency,rates) ?? 0n),0n);
+  const hasTransit=journal.accounts.some(account=>account.role==='transit' && balances.get(account.id)!==0n);
+  const transitTotal=journal.accounts.filter(account=>account.role==='transit').reduce((sum,account)=>
+    sum+(account.currency===prefs.currency ? balances.get(account.id)??0n : 0n),0n);
+  const transitUnknown=journal.accounts.some(account=>account.role==='transit' && account.currency!==prefs.currency && balances.get(account.id)!==0n);
   const uncertain = totalValue.total === null || reportGap;
   const total = totalValue.total ?? 0n;
   const flows = useMemo(() => journalMonthlyFlows(journal,accounts,reportingDate.slice(0,7),prefs.currency,privateMode?{}:fixtureFx),[journal,accounts,reportingDate,prefs.currency]);
@@ -363,6 +374,7 @@ function App() {
     } catch (issue) {setError(issue instanceof Error && issue.message === 'invalidAccount' ? 'invalidAccount' : 'invalidAmount');}
   }
   async function archiveAccount(account: Account) {
+    if(privateMode && confirmedBalance(account)!==0n) {setError('cloudArchiveBalance');return;}
     if (await commit({...state,accounts:accounts.map(item => item.id === account.id ? {...item,archived:true} : item),
       history:[...state.history,{at:new Date().toISOString(),action:'archive',id:account.id,before:account}]})) {
       setSelected(null);setArchive(false);
@@ -460,7 +472,11 @@ function App() {
   const needsDestination = ['transfer','repayment','loan','investmentMove'].includes(draftType);
   const netLabel = privateMode && !active.length ? '—' : uncertain ? t('uncertainty') : money(total);
   const trend = {t,total,endDate:reportingDate,currency:prefs.currency,locale,hidden:prefs.privacy,format:money,range,setRange,saved:state.snapshots};
-  const errorBox = error && <p className="message error" role="alert">{t(error)}</p>;
+  const errorBox = error && <>
+    <p className="message error" role="alert">{t(error)}</p>
+    {privateMode && logged && (error==='cloudConflict' || error==='cloudFailed') &&
+      <button className="secondary compact" disabled={syncing} onClick={() => void openPrivate(true)}>{t('cloudRefresh')}</button>}
+  </>;
   const syncBox = syncing && <p className="message sync-message" role="status">{t('cloudSyncing')}</p>;
   const entryLabel = (entry: Entry) => entry.source === 'fixture' && ['salary','rent','living'].includes(entry.id) ? t(entry.id as Key) :
     entry.note || t(entry.category ?? (entry.kind === 'adjustment' ? 'adjustments' : entry.kind));
@@ -495,13 +511,12 @@ function App() {
         <div className="page-header"><h1>{t(page)}</h1>{page === 'overview' && <time dateTime={reportingDate}>{dateLabel(reportingDate)}</time>}{page === 'assets' && <button className="primary compact" onClick={() => edit('new')}><CirclePlus size={17}/>{t('add')}</button>}</div>
         {!editor && !draft && !archive && !backup && !archiveFile && errorBox}
         {!draft && !editor && !archive && !backup && !archiveFile && syncBox}
-        {privateMode && (error==='cloudConflict' || error==='cloudFailed') && <button className="secondary compact" onClick={() => void openPrivate(true)}>{t('cloudRefresh')}</button>}
         {notice && <p className="message" role="status">{t(notice)} {notice === 'posted' && lastPost.length > 0 && <button className="link-btn" onClick={undo}>{t('undo')}</button>}</p>}
         {page === 'overview' && <>
           <section className="hero" aria-label={t('net')}>
             <div className="hero-amount"><p className="eyebrow">{t('net')}</p><div className={'net-number'+(netLabel.length > 16 ? ' wide-amount' : '')}>{netLabel}</div></div>
             <dl className="hero-metrics">
-              <div><dt>{t(uncertain ? 'knownAssets' : 'grossAssets')}</dt><dd>{groupMoney(active.filter(account => account.kind !== 'liability'),1n,transit)}</dd></div>
+              <div><dt>{t(uncertain ? 'knownAssets' : 'grossAssets')}</dt><dd>{groupMoney(active.filter(account => account.kind !== 'liability'),1n,transit,true)}</dd></div>
               <div><dt>{t('liability')}</dt><dd>{groupMoney(active.filter(account => account.kind === 'liability'),-1n)}</dd></div>
               <div className="hero-side"><dt>{t('available')}</dt><dd>{groupMoney(cash)}</dd></div>
             </dl>
@@ -512,7 +527,7 @@ function App() {
           <div className="columns overview-columns">
             {section('allocation',kinds.map((kind,i) => {
               return <Row key={kind} icon={<span className="dot" style={{background:palette[i]}}/>} title={t(kind)} value={groupMoney(active.filter(account=>account.kind===kind))} action={() => {setFilter(kind);location.hash = 'assets';}}/>;
-            }).concat(transit !== 0n ? [<Row key="transit" title={t('inTransit')} value={money(transit)}/>] : []))}
+            }).concat((privateMode ? hasTransit : transit!==0n) ? [<Row key="transit" title={t('inTransit')} value={privateMode ? transitUnknown ? t('uncertainty') : money(transitTotal) : money(transit)}/>] : []))}
             {section('monthly',<>
               <Row icon={<ArrowDownLeft size={17}/>} title={t('income')} value={flowMoney(flows.income)}/>
               <Row icon={<ArrowUpRight size={17}/>} title={t('expense')} value={flowMoney(flows.expense)}/>
@@ -523,7 +538,7 @@ function App() {
           {!privateMode && <p className="muted footnote">{t('fixtureRates')} · {t('actualValue')}</p>}
         </>}
         {page === 'assets' && <>
-          <div className="assets-summary"><div><p className="eyebrow">{t(uncertain ? 'knownAssets' : 'grossAssets')}</p><div className="assets-number">{groupMoney(active.filter(account => account.kind !== 'liability'),1n,transit)}</div></div><button className="secondary compact" onClick={snapshotNow}>{t('saveSnapshot')}</button></div>
+          <div className="assets-summary"><div><p className="eyebrow">{t(uncertain ? 'knownAssets' : 'grossAssets')}</p><div className="assets-number">{groupMoney(active.filter(account => account.kind !== 'liability'),1n,transit,true)}</div></div><button className="secondary compact" onClick={snapshotNow}>{t('saveSnapshot')}</button></div>
           <div className="toolbar"><div className="search-field"><Search size={18}/><input aria-label={t('search')} placeholder={t('search')} value={search} onChange={event => setSearch(event.target.value)}/></div><select aria-label={t('kind')} value={filter} onChange={event => setFilter(event.target.value as Kind | '')}><option value="">{t('all')}</option>{kinds.map(kind => <option key={kind} value={kind}>{t(kind)}</option>)}</select></div>
           <div className="asset-groups">
           {kinds.filter(kind => !filter || kind === filter).map(kind => {
