@@ -420,6 +420,8 @@ html[lang=zh-Hans] .finance-heading h1,html[lang=zh-Hans] .section-heading h2 {l
 .compact-metrics {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.65rem;font-variant-numeric:tabular-nums}
 .compact-metrics dt {font-size:.76rem;color:var(--muted)}
 .compact-metrics dd {margin:.3rem 0 0;font-weight:650;overflow-wrap:anywhere}
+.quote-estimate {grid-template-columns:minmax(0,1fr)}
+.quote-estimate small {display:block;margin-top:.25rem;font-weight:400;color:var(--muted)}
 .watch-input {display:flex;gap:.6rem;padding:.75rem;border-top:1px solid var(--line)}
 .watch-input input {min-width:4rem;flex:1}
 .settings-stack {display:grid;gap:1.05rem}

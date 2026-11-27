@@ -91,9 +91,9 @@ export function WorkspaceMarkets({tr,masked,format,watchlist,setWatchlist,import
         <dl className="compact-metrics"><div><dt>{tr('Cost basis','持仓成本')}</dt><dd>{optional(row.cost,row.currency)}</dd></div>
           <div><dt>{tr('Realized return','已实现收益')}</dt><dd>{optional(row.realized,row.currency)}</dd></div>
           <div><dt>{tr('Unrealized return','未实现收益')}</dt><dd>{optional(row.unrealized,row.currency)}</dd></div></dl>
-        {mark!==null&&<dl className="compact-metrics"><div>
-          <dt>{tr('Estimated value at latest quote','按最新报价估算')}</dt><dd>{format(mark,row.currency)}</dd>
-          <small>{tr('Using the quantity from ','持仓数量来自 ')+row.asOf}</small>
+        {mark!==null&&<dl className="compact-metrics quote-estimate"><div>
+          <dt>{tr('Estimated value at latest quote','按最新报价估算')}</dt>
+          <dd><span>{format(mark,row.currency)}</span><small>{tr('Using the quantity from ','持仓数量来自 ')+row.asOf}</small></dd>
         </div></dl>}
         {quoteRow(row.symbol)}
         <a className="text-action" href={'/api/v2/evidence/originals/'+row.source} download>{tr('Open source statement','打开原始结单')}<ArrowUpRight size={15}/></a>
