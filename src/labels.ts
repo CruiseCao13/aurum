@@ -19,6 +19,7 @@ export const copy = {
   uploadEvidence:['Choose evidence files','选择凭证文件'], sampleStatement:['Sample bank CSV','示例银行 CSV'], samplePayroll:['Sample payroll','示例工资单'], sampleBalance:['Sample balance report','示例余额报告'],
   fileProgress:['Files processed','已处理文件'], files:['files','份文件'], fileParsed:['Parsed','已解析'], fileUnsupported:['Format saved · extraction unavailable','已记录文件 · 暂不支持提取'],
   ocrOnDevice:['Text read on this device · review against the original','此设备识别的文字 · 请与原件核对'],
+  ocrReading:['Reading an image on this device…','正在此设备识别图片文字…'],
   ocrEmpty:['No readable text was found','未识别到可读文字'],
   ocrUnavailable:['Image recognition failed. Keep the original or select a clearer file.','图片文字识别失败。可保留原件或选择更清晰的文件。'],
   fileDuplicate:['Duplicate file','重复文件'], fileFailed:['Failed · choose the file again to retry','处理失败 · 可重新选择文件'],

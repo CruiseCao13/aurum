@@ -189,7 +189,7 @@ test('dated balance entry and snapshot survive backup export and confirmed recov
   await page.getByLabel('Base currency').selectOption('USD');
   await page.getByLabel('Restore demo backup').setInputFiles(backup!);
   await page.getByRole('dialog').getByRole('button',{name:'Replace and restore'}).click();
-  await expect(page.getByRole('status')).toHaveText('Backup restored');
+  await expect(page.getByRole('status').filter({hasText:'Backup restored'})).toHaveText('Backup restored');
   await expect(page.getByLabel('Base currency')).toHaveValue('SGD');
   await page.reload();
   await go(page,'Assets');
@@ -279,7 +279,9 @@ test('Round 4 PDF worker, three-format evidence, anchored history and reload wor
   await page.getByLabel('Choose evidence files').setInputFiles([
     'posb-monthly.pdf','ocbc-wealth.pdf','smrt-payslip.pdf','overlap.csv','receipt.png','receipt-ocr.json'
   ].map(name=>'tests/fixtures/round4/'+name));
-  await expect(page.getByText('Files processed 6/6')).toBeVisible();
+  // This batch also loads the on-device OCR engine and its English model.
+  await expect(page.getByText('Files processed 6/6')).toBeVisible({timeout:25_000});
+  await expect(page.getByText(/AURUM SYNTHETIC RECEIPT/)).toHaveCount(1);
   await expect(page.getByText(/Failed · choose/)).toHaveCount(0);
   // The file results and the detailed document list are both rendered.
   const providerReport=page.locator('details.evidence-file').filter({hasText:'posb-monthly.pdf'});
