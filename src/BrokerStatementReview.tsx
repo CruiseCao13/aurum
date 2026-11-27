@@ -1,6 +1,7 @@
 import {brokerStatements,type BrokerCorrections,type EvidenceBrokerRules} from './finance/broker.ts';
 import {ruleDescription,type EvidenceDocument} from './finance/evidence.ts';
 import type {JournalAccount} from './finance/journal.ts';
+import {eligibleBrokerCashWallets} from './finance/broker-wallets.ts';
 import {asDecimal,parseAmount} from './core.ts';
 
 export type BrokerChoice={wallets:Record<string,string>;edits:Record<string,BrokerCorrections[number]>;invalid:Record<string,boolean>};
@@ -20,15 +21,18 @@ export function BrokerStatementReview({doc,chart,tr,value,onChange,rules=[]}:{do
   return <div className="form">
     <p>{tr('Match every currency to its own brokerage cash account. Opening cash must agree with the ledger.',
       '请为每个币种选定独立券商现金账户。账单期初现金须与账本一致。')}</p>
-    {brokerTargets(doc).map(({id,statement,cash})=><details className="unified-evidence-row" key={id} open>
+    {brokerTargets(doc).map(({id,statement,cash})=>{
+      const used=new Set(Object.entries(value.wallets).filter(([scope])=>scope!==id).map(([,wallet])=>wallet));
+      const eligible=eligibleBrokerCashWallets(chart,cash.currency,used);
+      return <details className="unified-evidence-row" key={id} open>
       <summary>{statement.broker} · {statement.account} · {cash.currency} · {cash.rows.length} {tr('cash entries','笔现金流水')}</summary>
       <label>{tr('Brokerage cash account','券商现金账户')}<select value={value.wallets[id]??''} onChange={event=>
         onChange({...value,wallets:{...value.wallets,[id]:event.target.value}})}>
         <option value="">{tr('Choose cash account','选择现金账户')}</option>
-        {chart.filter(item=>item.currency===cash.currency&&item.profile?.kind==='investment'&&item.ownership?.purpose==='investment'&&
-          !item.profile.archived&&!item.security&&!item.componentOf&&!chart.some(account=>account.componentOf===item.id))
-          .map(item=><option key={item.id} value={item.id}>{item.label??item.id}</option>)}
+        {eligible.map(item=><option key={item.id} value={item.id}>{item.label??item.id}</option>)}
       </select></label>
+      {!eligible.length&&<p className="muted">{tr('No eligible unused cash account in this currency. Add a fully owned, included investment cash account first.',
+        '没有符合条件且未占用的同币种现金账户。请先建立全额持有、纳入账本的券商现金账户。')}</p>}
       <details className="unified-evidence-row" open={cash.rows.some(row=>row.kind==='unknown'||row.amount===null||row.balance===null||!row.date||!row.reference)}>
         <summary>{tr('Check or correct cash rows','核对或纠正现金流水')}</summary>
         {cash.rows.map(row=>{
@@ -72,6 +76,6 @@ export function BrokerStatementReview({doc,chart,tr,value,onChange,rules=[]}:{do
           </details>;
         })}
       </details>
-    </details>)}
+    </details>;})}
   </div>;
 }
