@@ -51,3 +51,19 @@ Format adapters live in `src/finance/documents`, connecting PDF.js positional te
 ## V0.3-alpha.1 private cloud layer
 
 Workers serves the online private build and gates API requests using Access JWT plus owner-subject authorization. D1 persists one revisioned and fully validated workspace with append-only relational mirrors for the journal and evidence. Immutable originals live in private application-encrypted R2. The browser keeps private state in memory, uses exact revision checks and restores from the primary. The demo stays isolated and remains the deployed baseline. See [database](DATABASE_SPEC.md), [API](API_SPEC.md), [backup](BACKUP_RECOVERY_SPEC.md), [performance](PERFORMANCE_SPEC.md) and [release](RELEASE_SPEC.md). Hosting, capacity and real data acceptance are pending.
+
+## 纯本机私人工作区
+
+静态构建可以独立运行私人工作区。共用账本路由在本机直接执行；Worker 入口仍负责原有 Access、网络及权限验证。浏览器使用 sql.js 的 SQLite 和与 D1 相同的迁移、账本、报表及凭证逻辑。每次写入从同一修订的 SQLite 快照工作，将加密后账本、原件一起在 Dexie 事务中更新。事务内比较快照代号，拒绝其他标签页的并发覆盖。只在成功落盘后显示提交。每次保存重写状态快照，设备容量需单独验收。
+
+本机密码通过 PBKDF2-SHA-256 派生不可导出的 AES-256-GCM 密钥。每次加密有新的随机 nonce，认证上下文区分账本修订、原件和备份。浏览器只持久化密文和必要索引。密钥在内存中随锁定和关闭会话失效。清除站点数据后需从独立备份恢复。
+
+本机可下载分段加密 ZIP，继续读取旧版 .aurum 和 Worker 分段 ZIP。加密分段包含逻辑账本、原件、凭证和纠错规则。逐段验证顺序、内容和原件哈希，在独立的 SQLite 上重新计算报表投影。替换前重新验证本机密码，事务内保存恢复点并提交新账本。ZIP 解析可超过旧单体格式的 64 MiB 上限，SQLite 快照仍独立保护。 [验收记录](docs/IMPORT-PROGRESS.md)
+
+### 验收版本的私人数据路径
+
+本机与 Worker 使用同一财务确认及报表代码。券商结单按报告账户和原币各映射独立现金账户。确认以账本期初、结单逐笔余额、成交与结算引用、以及成对换汇为依据。成交日保留在分录，现金和持仓在券商结算日入账。价格成本和汇率归因分开记录。旧的单账户结单和既有分录仍可读取。
+
+日期行情接口接收按日、来源和精度记录的原币证券价与汇率。手工 CSV 与账本一起加密保存，缺少精确日期的输入时无归因值。市场页的已授权报价只作当前显示和参考估值，历史财报使用已确认的日期行情。自选进入私人工作区，名称检索只读取公开证券目录并在浏览器内完成。
+
+zip.js 在支持的浏览器中可流式写入来源私有文件系统，其他浏览器使用 ZIP Blob。恢复校验把原件密文逐份存入暂存表，确认后原子交换原件、账本与恢复点。旧 .aurum 与 Worker ZIP 保持兼容。此优化不改变 SQLite 的原子快照提交。

@@ -1,9 +1,13 @@
+import {LedgerOriginal,saveDownload} from './LedgerOriginal.tsx';
 import type {ExchangeSnapshot} from './finance/exchange-portfolio.ts';
 import {minor} from './finance/exchange.ts';
 import {useState,type FormEvent} from 'react';
 import {asDecimal,currencies,parseAmount,singaporeDate,type Currency} from './core.ts';
 import type {BrokerPerformance} from './finance/broker.ts';
-import type {FinancialReport} from './finance/report.ts';
+import type {brokerStatementReturns,investmentAllocation} from './finance/investment-returns.ts';
+import {parseMarketHistory,type MarketObservation} from './finance/market-history.ts';
+import type {attributeSecurity} from './finance/investment-attribution.ts';
+import type {cashStatement,monthlySavings,FinancialReport} from './finance/report.ts';
 import {momentInstant,type JournalAccount,type JournalEvent,type Moment} from './finance/journal.ts';
 import {describeLedgerError,requestV2,LedgerHttpError,unifiedWrite} from './incremental-client.ts';
 import {WorkspaceSheet} from './WorkspaceForms.tsx';
@@ -105,7 +109,7 @@ export function TransactionPanel({chart,zh,format,revision,refresh}:{chart:Journ
           </div>}
           <button className="secondary compact" onClick={()=>void showProof(event.id)}>{tr('View evidence','查看凭证')}</button>
           {proof[event.id]?.map(link=><div key={link.document+link.locator}>
-            {link.available?<a className="secondary compact" href={'/api/v2/evidence/originals/'+link.document} download={link.name}>{link.name} · {link.locator}</a>:
+            {link.available?<LedgerOriginal className="secondary compact" id={link.document} name={link.name}>{link.name} · {link.locator}</LedgerOriginal>:
               <p className="muted">{link.name} · {link.locator} · {tr('Original unavailable','原件缺失')}</p>}
             {link.source&&<p className="muted">{link.source.reference}{link.source.counterparty?' · '+link.source.counterparty:''}
               {momentInstant(link.source.activity)?' · '+momentInstant(link.source.activity):''}</p>}
@@ -134,7 +138,9 @@ export function TransactionPanel({chart,zh,format,revision,refresh}:{chart:Journ
   </section>;
 }
 
-type OverviewReport=FinancialReport&{revision:number;brokerage:BrokerPerformance[];brokerageSnapshots?:ExchangeSnapshot[];
+type Attribution=NonNullable<ReturnType<typeof attributeSecurity>>;
+type OverviewReport=FinancialReport&{year?:number;cashFlow:ReturnType<typeof cashStatement>;monthlySavings:ReturnType<typeof monthlySavings>;
+  attribution?:Array<Attribution&{account:string}>;revision:number;allocation?:ReturnType<typeof investmentAllocation>;investmentReturns?:ReturnType<typeof brokerStatementReturns>;brokerage:BrokerPerformance[];brokerageSnapshots?:ExchangeSnapshot[];
   wealth:Array<{currency:Currency;opening:string;change:string|null;other:string|null}>};
 function offsetMonth(day:string,shift:number) {
   const value=new Date(day+'T00:00:00Z');
@@ -157,21 +163,24 @@ export function ReportPanel({zh,format,masked,currency}:{zh:boolean;format:Forma
   const [error,setError]=useState(false);
   const [waiting,setWaiting]=useState(false);
   const [period,setPeriod]=useState('month');
+  const [quotes,setQuotes]=useState<{csv:string;rows:MarketObservation[]}>();
+  const [quoteStatus,setQuoteStatus]=useState('');
+  const [quoteWriting,setQuoteWriting]=useState(false);
   const today=singaporeDate();
   const tr=(en:string,han:string)=>zh?han:en;
   const brokerSnapshots=report?.brokerageSnapshots??[];
   async function submit(event:FormEvent<HTMLFormElement>) {
     event.preventDefault();setWaiting(true);setError(false);setCompareUnavailable(false);
     const form=new FormData(event.currentTarget);
-    const from=period==='year'?today.slice(0,4)+'-01-01':period==='month'?today.slice(0,7)+'-01':String(form.get('from'));
-    const to=period==='custom'?String(form.get('to')):today;
+    const from=period==='2026'?'2026-01-01':period==='year'?today.slice(0,4)+'-01-01':period==='month'?today.slice(0,7)+'-01':String(form.get('from'));
+    const to=period==='custom'?String(form.get('to')):period==='2026'&&today>'2026-12-31'?'2026-12-31':today;
     try {
-      const statement=await requestV2<OverviewReport>('reports?'+new URLSearchParams({from,to}));
+      const statement=await requestV2<OverviewReport>('reports?'+new URLSearchParams(period==='2026'?{year:'2026',currency}:{from,to,currency}));
       setReport(statement);setSnapshots([]);setComparison(null);
       if(compare!=='none') {
         const shift=compare==='year'?-12:-1;
         try {
-          const previous=await requestV2<OverviewReport>('reports?'+new URLSearchParams({from:offsetMonth(from,shift),to:offsetMonth(to,shift)}));
+          const previous=await requestV2<OverviewReport>('reports?'+new URLSearchParams({from:offsetMonth(from,shift),to:offsetMonth(to,shift),currency}));
           if(previous.revision===statement.revision&&statement.currencies.some(row=>previous.currencies.some(prior=>prior.currency===row.currency)))
             setComparison(previous);
           else setCompareUnavailable(true);
@@ -185,6 +194,27 @@ export function ReportPanel({zh,format,masked,currency}:{zh:boolean;format:Forma
     catch {setReport(null);setError(true);}
     finally {setWaiting(false);}
   }
+  async function quoteFile(file?:File) {
+    setQuotes(undefined);setQuoteStatus('');
+    if(!file) return;
+    try {
+      if(file.size>120*1024) throw new Error('size');
+      const csv=await file.text();
+      const rows=parseMarketHistory(csv);
+      setQuotes({csv,rows});
+    } catch {setQuoteStatus(tr('Check the CSV columns, dates and decimal values.','请核对 CSV 列、日期和小数值。'));}
+  }
+  async function confirmQuotes() {
+    if(!quotes||quoteWriting) return;
+    setQuoteWriting(true);setQuoteStatus('');
+    try {
+      const head=await requestV2<{revision:number}>('overview?month='+today.slice(0,7));
+      await unifiedWrite('market-history',head.revision,{csv:quotes.csv});
+      setQuotes(undefined);setReport(null);setComparison(null);setSnapshots([]);
+      setQuoteStatus(tr('Historical prices and rates saved. Generate the statement again.','历史价格与汇率已保存，可重新生成财报。'));
+    } catch(error) {setQuoteStatus(describeLedgerError(error,zh));}
+    finally {setQuoteWriting(false);}
+  }
   function print() {
     document.body.classList.add('print-financial-report');
     window.addEventListener('afterprint',()=>document.body.classList.remove('print-financial-report'),{once:true});
@@ -194,7 +224,7 @@ export function ReportPanel({zh,format,masked,currency}:{zh:boolean;format:Forma
     <h2 className="section-title">{tr('Personal statement','个人财报')}</h2>
     <form className="form" onSubmit={submit}>
       <label>{tr('Period','期间')}<select value={period} onChange={event=>setPeriod(event.target.value)}>
-        <option value="month">{tr('This month','本月')}</option><option value="year">{tr('This year','本年')}</option><option value="custom">{tr('Custom dates','自定义')}</option>
+        <option value="month">{tr('This month','本月')}</option><option value="year">{tr('This year','本年')}</option><option value="2026">{tr('2026 annual statement','2026 年度财报')}</option><option value="custom">{tr('Custom dates','自定义')}</option>
       </select></label>
       {period==='custom'&&<div className="form-grid"><label>{tr('From','开始')}<input type="date" name="from" required/></label>
         <label>{tr('To','结束')}<input type="date" name="to" required/></label></div>}
@@ -204,11 +234,29 @@ export function ReportPanel({zh,format,masked,currency}:{zh:boolean;format:Forma
       </select></label>
       <button className="primary" disabled={waiting}>{tr('Generate statement','生成财报')}</button>
     </form>
+    <details className="unified-evidence-row">
+      <summary>{tr('Historical prices and exchange rates','历史价格与汇率')}</summary>
+      <div className="form">
+        <p>{tr('Use source prices and rates for the exact valuation date. Add a source to every CSV row.',
+          '请导入估值当日的原始价格和汇率，并为每行注明来源。')}</p>
+        <button className="secondary compact" onClick={()=>saveDownload(new Blob(['kind,date,item,currency,value,source\n'],
+          {type:'text/csv'}),'Aurum-market-history-template.csv')}>{tr('Download CSV template','下载 CSV 模板')}</button>
+        <label>{tr('Choose historical values CSV','选择历史数据 CSV')}<input type="file" accept=".csv,text/csv" disabled={quoteWriting}
+          onChange={event=>{const file=event.currentTarget.files?.[0];event.currentTarget.value='';void quoteFile(file);}}/></label>
+        {quotes&&<>
+          <p>{quotes.rows.length} {tr('dated observations','条有日期的记录')}</p>
+          <ul>{quotes.rows.slice(0,5).map((row,index)=><li key={index}>{row.date} · {row.item}/{row.currency} · {row.value} · {row.source}</li>)}</ul>
+          <button className="secondary compact" disabled={quoteWriting} onClick={()=>void confirmQuotes()}>{tr('Confirm historical data','确认历史数据')}</button>
+        </>}
+        {quoteStatus&&<p role="status">{quoteStatus}</p>}
+      </div>
+    </details>
     {error&&<p className="message error" role="alert">{tr('Report unavailable. Try a shorter period.','暂时无法生成，或请缩短日期范围。')}</p>}
     {report&&report.currencies.length===0&&report.brokerage.length===0&&snapshots.length===0&&brokerSnapshots.length===0&&
       <p className="section-title muted">{tr('No financial records in this period.','此期间暂无财务记录。')}</p>}
     {report&&(report.currencies.length>0||report.brokerage.length>0||snapshots.length>0||brokerSnapshots.length>0)&&<>
       <div id="financial-report">
+        {report.year&&<h3 className="section-title">{report.year} {tr('Annual statement','年度个人财报')}</h3>}
         <h3 className="section-title">{tr('Aurum personal statement','Aurum 个人财报')}</h3>
         <p className="section-title muted">{report.from} — {report.to}</p>
         {report.unclassified>0&&<p className="message">{tr('Some amounts require classification or ownership confirmation.','部分金额仍需确认分类或所有权。')}</p>}
@@ -260,10 +308,47 @@ export function ReportPanel({zh,format,masked,currency}:{zh:boolean;format:Forma
             <p>{tr('Cost basis','持仓成本')} · {row.cost===null?'—':format(BigInt(row.cost),row.currency)}</p>
             <p>{tr('Realized','已实现损益')} · {row.realized===null?'—':format(BigInt(row.realized),row.currency)}</p>
             <p>{tr('Unrealized','未实现损益')} · {row.unrealized===null?'—':format(BigInt(row.unrealized),row.currency)}</p>
+            {row.average&&<p>{tr('Average-cost basis','移动平均成本')} · {format(BigInt(row.average.cost),row.currency)}
+              {row.average.realized!==null&&<> · {tr('Realized at average cost','按平均成本已实现')} {format(BigInt(row.average.realized),row.currency)}</>}</p>}
             {row.status!=='verified'&&<p className="muted">{tr('Some cost history or valuation is unavailable.','缺少部分成本历史或同日估值。')}</p>}
-            <a className="secondary compact" href={'/api/v2/evidence/originals/'+row.source} download>{row.sourceKind==='exchange'?tr('Source package','来源数据包'):tr('Source statement','原始结单')}</a>
+            <LedgerOriginal className="secondary compact" id={row.source}>{row.sourceKind==='exchange'?tr('Source package','来源数据包'):tr('Source statement','原始结单')}</LedgerOriginal>
           </div>
         </details>)}
+        {report.year&&<>
+          <h4 className="section-title">{tr('Cash movements by currency','现金流量表（原币）')}</h4>
+          {report.cashFlow.length?report.cashFlow.map(row=><div className="row" key={row.currency}>
+            <span>{row.currency}<small>{tr('Opening cash','期初现金')} {format(BigInt(row.opening),row.currency)} ·
+              {' '+tr('Closing cash','期末现金')} {format(BigInt(row.closing),row.currency)}</small></span>
+            <strong>{format(BigInt(row.net),row.currency)}</strong>
+          </div>):<p className="muted">{tr('No reconciled cash balances for this period.','此期间没有可列示的现金余额。')}</p>}
+          <h4 className="section-title">{tr('Monthly savings rate','月度储蓄率')}</h4>
+          {report.monthlySavings.map(row=><div className="row" key={row.month+row.currency}>
+            <span>{row.month} · {row.currency}<small>{tr('Savings','净储蓄')} {format(BigInt(row.savings),row.currency)}</small></span>
+            <strong>{row.basisPoints===null?'—':asDecimal(BigInt(row.basisPoints))+'%'}</strong>
+          </div>)}
+        </>}
+        {report.attribution?.length?<h4 className="section-title">{tr('Investment price and FX attribution','投资价格与汇率归因')}</h4>:null}
+        {report.attribution?.map(row=><details className="unified-evidence-row" key={row.account}>
+          <summary>{row.symbol} · {row.currency}</summary>
+          {([['realized',tr('Realized','已实现')],['unrealized',tr('Change in unrealized','未实现变动')]] as const).map(([key,label])=>
+            <p key={key}>{label} · {row[key]?format(BigInt(row[key].total),row.currency):'—'}
+              {row[key]&&<> · {tr('Price','价格')} {format(BigInt(row[key].market),row.currency)}
+                {' · '+tr('FX','汇率')} {format(BigInt(row[key].fx),row.currency)}</>}</p>)}
+          {!!row.gaps.length&&<p className="muted">{tr('Missing inputs','缺少数据')} · {row.gaps.join(' · ')}</p>}
+        </details>)}
+        {report.investmentReturns?.map(item=><details className="unified-evidence-row" key={item.broker+item.account}>
+          <summary>{item.broker} · {tr('Investment return from dated statements','结单期间的投资回报')}</summary>
+          <p>{tr('Change excluding deposits and withdrawals','扣除存提款后的变化')} · {format(BigInt(item.netInvestmentChange),item.currency)}</p>
+          <p>{tr('Time-weighted return','时间加权收益率')} · {item.twr===null?'—':
+            new Intl.NumberFormat(zh?'zh-SG':'en-SG',{style:'percent',maximumFractionDigits:2}).format(Number(item.twr))}</p>
+          <p>{tr('Annualized money-weighted return','年化资金加权收益率')} · {item.mwr===null?'—':
+            new Intl.NumberFormat(zh?'zh-SG':'en-SG',{style:'percent',maximumFractionDigits:2}).format(Number(item.mwr))}</p>
+        </details>)}
+        {!!report.allocation?.length&&<details className="unified-evidence-row">
+          <summary>{tr('Reported securities by currency','按原币查看已报告证券配置')}</summary>
+          {report.allocation.map(row=><div className="row" key={row.currency+row.symbol}><span>{row.symbol}<small>{row.currency}</small></span>
+            <strong>{new Intl.NumberFormat(zh?'zh-SG':'en-SG',{style:'percent',maximumFractionDigits:2}).format(Number(row.fraction))}</strong></div>)}
+        </details>}
         {report.categories.length>0&&<h4 className="section-title">{tr('Expenses by category','分类支出')}</h4>}
         {report.categories.map(row=><div className="row" key={row.currency+row.category}><span>{categoryLabel(row.category,zh)}</span>
           <strong className="row-value">{format(BigInt(row.units),row.currency)}</strong></div>)}

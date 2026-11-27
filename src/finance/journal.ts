@@ -21,7 +21,7 @@ export const chartAccount = z.strictObject({
     registration:z.array(key), beneficial:z.enum(['personal','joint','custodial','unknown']),
     ppm:z.number().int().min(0).max(1000000).nullable(), scope:z.enum(['included','excluded']), purpose:key
   }).optional(),
-  componentOf:key.optional(),profile:accountProfile.optional()
+  componentOf:key.optional(),profile:accountProfile.optional(),security:z.strictObject({symbol:key,wallet:key}).optional()
 });
 const posting = z.strictObject({account:key, units});
 const kinds = ['opening','income','expense','transfer','send','receive','refund','loan','trade','exchange','adjustment','unknown','classify','reversal'] as const;

@@ -75,3 +75,32 @@ export function summarizedReport(chart:JournalAccount[],balances:Map<string,bigi
   })};
 }
 export type FinancialReport=ReturnType<typeof summarizedReport>;
+
+export function monthlySavings(flows:ReportFlow[]) {
+  const groups=new Map<string,{month:string;currency:Currency;income:bigint;expenses:bigint}>();
+  for(const row of flows) {
+    if(!['salary','income','expenses'].includes(row.kind)) continue;
+    const month=row.day.slice(0,7),key=month+'/'+row.currency;
+    const item=groups.get(key)??{month,currency:row.currency,income:0n,expenses:0n};
+    if(row.kind==='expenses') item.expenses+=BigInt(row.units);
+    else item.income+=BigInt(row.units);
+    groups.set(key,item);
+  }
+  return [...groups.values()].sort((a,b)=>a.month.localeCompare(b.month)||a.currency.localeCompare(b.currency)).map(row=>({
+    month:row.month,currency:row.currency,income:String(row.income),expenses:String(row.expenses),
+    savings:String(row.income-row.expenses),basisPoints:row.income>0n?String(roundRatio((row.income-row.expenses)*10000n,row.income)):null
+  }));
+}
+
+export function cashStatement(chart:JournalAccount[],opening:Map<string,bigint>,closing:Map<string,bigint>) {
+  const groups=new Map<Currency,{opening:bigint;closing:bigint}>();
+  for(const account of chart) {
+    if(account.role!=='asset'||account.componentOf||account.security||account.ownership?.scope!=='included'||
+      account.ownership.ppm===null||!['bank','cash','savings','investment'].includes(account.profile?.kind??account.ownership.purpose)) continue;
+    const row=groups.get(account.currency)??{opening:0n,closing:0n};
+    row.opening+=roundRatio((opening.get(account.id)??0n)*BigInt(account.ownership.ppm),1000000n);
+    row.closing+=roundRatio((closing.get(account.id)??0n)*BigInt(account.ownership.ppm),1000000n);
+    if(row.opening||row.closing) groups.set(account.currency,row);
+  }
+  return [...groups].map(([currency,row])=>({currency,opening:String(row.opening),closing:String(row.closing),net:String(row.closing-row.opening)}));
+}

@@ -17,8 +17,8 @@ export function SettingsAction({icon,title,detail,onClick}:{icon:ReactNode;title
   return <button className="row" onClick={onClick}><span className="row-icon">{icon}</span><span className="row-label">{title}{detail&&<small>{detail}</small>}</span><ChevronRight className="chevron" size={17}/></button>;
 }
 
-export function WorkspaceSettings({prefs,setPrefs,tr,openDemo,connections,signOut,showReadiness,onReset}:{prefs:Preferences;setPrefs:(patch:Partial<Preferences>)=>void;tr:Translate;
-  openDemo:()=>void;connections:()=>void;signOut:()=>void;showReadiness:boolean;onReset:(view:LedgerView)=>void}) {
+export function WorkspaceSettings({prefs,setPrefs,tr,openDemo,connections,signOut,showReadiness,onReset,localData}:{prefs:Preferences;setPrefs:(patch:Partial<Preferences>)=>void;tr:Translate;
+  localData?:ReactNode;openDemo:()=>void;connections:()=>void;signOut:()=>void;showReadiness:boolean;onReset:(view:LedgerView)=>void}) {
   const [readiness,setReadiness]=useState<Readiness|null>(null);
   const [status,setStatus]=useState('');
   const [working,setWorking]=useState(false);
@@ -52,7 +52,7 @@ export function WorkspaceSettings({prefs,setPrefs,tr,openDemo,connections,signOu
     <SettingsGroup title={tr('Privacy and connections','隐私与连接')}>
       <label className="setting-row"><span><Lock size={16}/>{tr('Hide amounts','隐藏金额')}</span><input className="switch" type="checkbox" checked={prefs.masked} onChange={event=>setPrefs({masked:event.target.checked})}/></label>
       <SettingsAction icon={<SlidersHorizontal size={17}/>} title={tr('Data sources','数据来源')} detail={tr('Statements and brokerage connections','账单与券商连接')} onClick={connections}/>
-      <details ref={details} className="settings-detail" open={showReadiness||undefined}
+      {!localData&&<details ref={details} className="settings-detail" open={showReadiness||undefined}
         onToggle={event=>{if(event.currentTarget.open&&!checked.current) void check();}}><summary><Cloud size={17}/>{tr('Workspace status','工作区状态')}</summary>
         <div className="form">
           {working&&<p role="status">{tr('Checking your workspace…','正在检查工作区…')}</p>}
@@ -79,14 +79,14 @@ export function WorkspaceSettings({prefs,setPrefs,tr,openDemo,connections,signOu
           </>}
           {checked.current&&!working&&<button className="text-action" onClick={()=>void check()}>{tr('Refresh status','刷新状态')}</button>}
         </div>
-      </details>
+      </details>}
     </SettingsGroup>
     <SettingsGroup title={tr('Data and session','数据与会话')}>
       <details className="settings-detail"><summary><Database size={17}/>{tr('Backup and recovery','备份与恢复')}</summary>
-        <BackupVerificationPanel tr={tr} currency={prefs.currency} onReset={onReset}/>
+        {localData??<BackupVerificationPanel tr={tr} currency={prefs.currency} onReset={onReset}/>}
       </details>
       <SettingsAction icon={<FlaskConical size={17}/>} title={tr('Explore demo','体验演示')} detail={tr('Separate sample workspace','独立合成数据工作区')} onClick={openDemo}/>
-      <SettingsAction icon={<LogOut size={17}/>} title={tr('Sign out','退出登录')} onClick={signOut}/>
+      <SettingsAction icon={<LogOut size={17}/>} title={localData?tr('Lock this ledger','锁定本机账本'):tr('Sign out','退出登录')} onClick={signOut}/>
     </SettingsGroup>
     <p className="workspace-version">Aurum · V{__APP_VERSION__}</p>
   </div>;

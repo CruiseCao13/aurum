@@ -66,3 +66,67 @@ test('indicative valuations use exact quantities and exclude stale, mismatched a
   assert.equal(indicatedHoldingValue({...holding,status:'conflicting_statements'},quote,now),null);
   assert.equal(indicatedHoldingValue({...holding,quantity:'0'},quote,now),null);
 });
+
+test('broker cash and holdings sections retain activity by statement account and currency',async()=>{
+  const {brokerStatement}=await import('../src/finance/documents/broker.ts');
+  const {cleanStatement}=await import('../src/finance/history.ts');
+  const {reconcileBrokerCash}=await import('../src/finance/broker.ts');
+  const make=(values:string[][],page=1)=>values.map((cells,index)=>({page,y:780-index*12,
+    cells:cells.map((text,column)=>({x:24+column*120,text}))}));
+  const headers=[
+    ['Tiger Brokers Monthly Statement'],['Statement Period: 01 Nov 2026 to 30 Nov 2026'],['Time Zone: Asia/Singapore'],
+    ['Account ID: synthetic-main'],['Cash Currency: USD'],['Opening Cash Balance: 100.00']
+  ];
+  const fields=['Posting Date','Activity','Amount','Cash Balance','Reference','Related Reference'];
+  const movements=[
+    fields,['2026-11-08 19:09:32+08:00','Cash Deposit','71.00','171.00','D1','LINK-1'],
+    ['2026-11-09','Cash Dividend','4.25','175.25','D2','DIV-1'],
+    ['2026-11-09','Withholding Tax','(0.75)','174.50','D3','DIV-1'],
+  ];
+  const continuation=[fields,['2026-11-10','Fee','-1.00','173.50','D4',''],['Closing Cash Balance: 173.50']];
+  const single=brokerStatement([...make([...headers,...movements]),...make(continuation,2)]);
+  assert.equal(single.rows?.length,4);
+  assert.deepEqual(single.rows?.[0].booking,{date:'2026-11-08',instant:'2026-11-08T19:09:32+08:00',zone:'Asia/Singapore'});
+  assert.deepEqual(single.rows?.map(row=>[row.type,row.currency,row.amount,row.location?.page]),[
+    ['transfer','USD','7100',1],['dividend','USD','425',1],['tax','USD','-75',1],['fee','USD','-100',2]
+  ]);
+  const document={...single,format:'pdf' as const,status:'parsed' as const,id:'a'.repeat(64),importedAt:'2026-11-28T00:00:00Z',name:'proof.pdf'};
+  assert.ok(cleanStatement(document));
+  const pending=emptyEvidence();
+  pending.documents.push(document);
+  pending.batches.push({id:'broker-cash',status:'pending',at:document.importedAt,documents:[document.id],events:[]});
+  assert.equal(validateEvidence(pending,emptyBook()).documents[0].rows?.length,4);
+
+  const extra=[['Account ID: synthetic-second'],['Cash Currency: SGD'],['Opening Cash Balance: 50.00'],fields,
+    ['2026-11-10','Buy Settlement','-20.00','30.00','T1','ORDER-1'],
+    ['2026-11-11','FX Conversion','10.00','40.00','F1','FX-1'],['Closing Cash Balance: 40.00'],
+    ['Cash Currency: CNY'],['Opening Cash Balance: 900.00'],fields,
+    ['2026-11-10','Cash Withdrawal','-600.00','300.00','W1','REF-2'],['Closing Cash Balance: 300.00']];
+  const multiple=brokerStatement([...make([...headers,...movements]),...make([...continuation,...extra],2)]);
+  assert.deepEqual(multiple.brokerageSections?.[0].cash?.map(section=>[section.currency,...section.rows.map(row=>row.kind)]),
+    [['SGD','buy','fx'],['CNY','withdrawal']]);
+  assert.equal(multiple.rows,undefined);
+
+  const erroneous=movements.map(row=>row[4]==='D2'?[...row.slice(0,3),'175.26',...row.slice(4)]:row);
+  const wrong=brokerStatement([...make([...headers,...erroneous]),...make(continuation,2)]);
+  const checked=reconcileBrokerCash(wrong.brokerage!.cash![0]);
+  assert.equal(checked.discrepancy,'0');
+  assert.deepEqual(checked.mismatch,['P1:R9']);
+  assert.equal(wrong.rows,undefined);
+});
+
+test('moving average and FIFO preserve different fractional lot costs without counting proceeds as return',()=>{
+  const evidence=emptyEvidence(),id='a'.repeat(64),at='2026-12-01T01:00:00Z';
+  evidence.documents.push({id,name:'synthetic.pdf',format:'pdf',parser:'sample',status:'parsed',importedAt:at,
+    brokerage:{broker:'Tiger',account:'example',from:'2026-11-01',to:'2026-11-30',
+      positions:[{symbol:'SYNX',currency:'USD',opening:'0',closing:'1.5',marketValue:'6750',locator:'P1:R10'}],
+      fills:[
+        {reference:'1',side:'buy',symbol:'SYNX',activity:{date:'2026-11-01'},currency:'USD',quantity:'2',price:'10',fee:'0',locator:'P1:R3'},
+        {reference:'2',side:'buy',symbol:'SYNX',activity:{date:'2026-11-02'},currency:'USD',quantity:'1',price:'40',fee:'0',locator:'P1:R4'},
+        {reference:'3',side:'sell',symbol:'SYNX',activity:{date:'2026-11-04'},currency:'USD',quantity:'1.5',price:'50',fee:'25',locator:'P1:R5'}
+      ]}});
+  evidence.batches.push({id:'test',at,documents:[id],status:'confirmed',events:[]});
+  const [item]=brokeragePerformance(evidence,'2026-11-01','2026-11-30');
+  assert.deepEqual([item.cost,item.realized,item.unrealized],['4500','5975','2250']);
+  assert.deepEqual(item.average,{cost:'3000',realized:'4475',unrealized:'3750'});
+});

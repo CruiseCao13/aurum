@@ -30,7 +30,8 @@ export function planTransfers<T extends {row:BankRow}>(rows:T[],book:Book):Trans
     const incoming=received[0].row;
     if (out.account === incoming.account) continue;
     const legOk = (leg:BankRow,base:BankRow,other:BankRow) =>
-      leg.account === base.account && leg.currency === base.currency && leg.counterparty === other.account;
+      leg.account === base.account && leg.currency === base.currency &&
+      (leg.counterparty === other.account||!leg.counterparty&&sent.length===1&&received.length===1&&!!leg.transferRef&&leg.transferRef.length>=6&&/\d/.test(leg.transferRef));
     if (!sent.every(item => legOk(item.row,out,incoming)) || !received.every(item => legOk(item.row,incoming,out))) continue;
     if (!members.every(({row}) => {
       const account=chart.get(accountKey(row.account));

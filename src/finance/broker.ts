@@ -12,15 +12,65 @@ const fill=z.strictObject({
   reference:token,symbol:token,currency,side:z.enum(['buy','sell']),quantity:positive,price:positive,fee:minor,
   activity:moment,locator:z.string().regex(/^P\d+:R\d+$/)
 });
+export const brokerCashParser='sg-broker-cash-v1';
+const cashKind=z.enum(['deposit','withdrawal','buy','sell','dividend','interest','fee','tax','fx','unknown']);
+const signedMinor=z.string().regex(/^-?(0|[1-9]\d{0,23})$/);
+const cashLine=z.strictObject({date:moment.nullable(),kind:cashKind,label:z.string().min(1).max(180),amount:signedMinor.nullable(),
+  balance:signedMinor.nullable(),reference:token.nullable(),related:token.optional(),locator:z.string().regex(/^P\d+:R\d+$/)});
+const cashSection=z.strictObject({currency,opening:signedMinor,closing:signedMinor,rows:z.array(cashLine).min(1).max(1000)})
+  .refine(section=>{
+    const references=section.rows.flatMap(row=>row.reference?[row.reference]:[]);
+    return new Set(references).size===references.length;
+  });
+export function brokerBankType(row:z.infer<typeof cashLine>) {
+  if(row.amount===null) return undefined;
+  const units=BigInt(row.amount);
+  if(row.kind==='deposit'&&units>0n||row.kind==='withdrawal'&&units<0n) return 'transfer';
+  if((row.kind==='dividend'||row.kind==='interest')&&units>0n||(row.kind==='fee'||row.kind==='tax')&&units<0n) return row.kind;
+  return undefined;
+}
+export function reconcileBrokerCash(section:z.infer<typeof cashSection>) {
+  let balance=BigInt(section.opening);
+  const mismatch:string[]=[];
+  const missing=section.rows.filter(row=>row.amount===null||row.balance===null||!row.date||!row.reference);
+  if(missing.length) return {discrepancy:null,mismatch:missing.map(row=>row.locator)};
+  for(const row of section.rows) {
+    balance+=BigInt(row.amount!);
+    if(balance!==BigInt(row.balance!)) mismatch.push(row.locator);
+  }
+  return {discrepancy:String(BigInt(section.closing)-balance),mismatch};
+}
+
 const holding=z.strictObject({symbol:token,currency,opening:decimal,closing:decimal,marketValue:minor,locator:z.string().regex(/^P\d+:R\d+$/)});
 export const brokerageSchema=z.strictObject({
   broker:z.enum(['Tiger','Moomoo']),account:token,from:day,to:day,
-  fills:z.array(fill).max(250),positions:z.array(holding).max(250)
+  fills:z.array(fill).max(250),positions:z.array(holding).max(250),cash:z.array(cashSection).max(20).optional()
 }).refine(item=>item.from<=item.to&&
   new Set(item.fills.map(row=>row.reference)).size===item.fills.length&&
   new Set(item.positions.map(row=>row.symbol+'/'+row.currency)).size===item.positions.length&&
-  item.fills.every(row=>row.activity.date>=item.from&&row.activity.date<=item.to));
+  item.fills.every(row=>row.activity.date>=item.from&&row.activity.date<=item.to)&&
+  (item.cash??[]).every(section=>section.rows.every(row=>!row.date||row.date.date>=item.from&&row.date.date<=item.to))&&
+  new Set(item.cash?.map(section=>section.currency)).size===(item.cash?.length??0));
+export const brokerMappings=z.array(z.strictObject({
+  statement:token,currency,wallet:z.string().min(1).max(400)
+})).min(1).max(48);
+export type BrokerMappings=z.infer<typeof brokerMappings>;
+
+export const brokerCorrections=z.array(z.strictObject({
+  locator:z.string().regex(/^P\d+:R\d+$/),kind:cashKind,amount:signedMinor,balance:signedMinor,
+  posted:day,reference:token.optional(),related:token.optional(),remember:z.boolean().optional()
+})).max(64);
+export type BrokerCorrections=z.infer<typeof brokerCorrections>;
+export const brokerRules=z.array(z.strictObject({
+  broker:z.enum(['Tiger','Moomoo']),label:z.string().min(1).max(180),kind:cashKind,
+  document:z.string().regex(/^[0-9a-f]{64}$/),locator:z.string().regex(/^P\d+:R\d+$/),disabledAt:z.iso.datetime().optional()
+})).max(128);
+
+export type EvidenceBrokerRules=z.infer<typeof brokerRules>;
 export type BrokerageStatement=z.infer<typeof brokerageSchema>;
+export const brokerStatements=(document:Pick<Evidence['documents'][number],'brokerage'|'brokerageSections'>)=>
+  [...document.brokerage?[document.brokerage]:[],...document.brokerageSections??[]];
+
 type Lot={quantity:bigint;cost:bigint};
 const precision=10n**16n;
 function qty(value:string) {
@@ -29,6 +79,7 @@ function qty(value:string) {
 }
 export type BrokerPerformance={broker:'Tiger'|'Moomoo';account:string;symbol:string;currency:Currency;asOf:string;quantity?:string;
   cost:string|null;realized:string|null;unrealized:string|null;marketValue:string|null;source:string;sourceKind?:'exchange';
+  average?:{cost:string;realized:string|null;unrealized:string|null};
   status:'verified'|'missing_history'|'conflicting_statements'|'missing_valuation'};
 
 export function indicatedHoldingValue(position:BrokerPerformance,quote:{
@@ -51,15 +102,17 @@ export function brokeragePerformance(evidence:Evidence,from:string,to:string):Br
   const confirmed=new Set(evidence.batches.filter(batch=>batch.status==='confirmed').flatMap(batch=>batch.documents));
   const groups=new Map<string,Array<{doc:string;statement:BrokerageStatement}>>();
   for(const item of evidence.documents) {
-    const s=item.brokerage;
-    if(!confirmed.has(item.id)||!s||s.to>to) continue;
-    const id=s.broker+'/'+s.account;
-    groups.set(id,[...groups.get(id)??[],{doc:item.id,statement:s}]);
+    if(!confirmed.has(item.id)) continue;
+    for(const s of brokerStatements(item)) {
+      if(s.to>to) continue;
+      const id=s.broker+'/'+s.account;
+      groups.set(id,[...groups.get(id)??[],{doc:item.id,statement:s}]);
+    }
   }
   const output:BrokerPerformance[]=[];
   for(const documents of groups.values()) {
     const ordered=documents.slice().sort((a,b)=>a.statement.from.localeCompare(b.statement.from)||a.statement.to.localeCompare(b.statement.to));
-    const tracker=new Map<string,{symbol:string;currency:Currency;lots:Lot[];gain:bigint;status:BrokerPerformance['status'];
+    const tracker=new Map<string,{symbol:string;currency:Currency;lots:Lot[];gain:bigint;pool:Lot;poolGain:bigint;status:BrokerPerformance['status'];
       asOf:string;quantity?:string;value:bigint|null;source:string}>();
     let required=from;
     for(const {statement} of ordered) {
@@ -77,7 +130,7 @@ export function brokeragePerformance(evidence:Evidence,from:string,to:string):Br
       const expected=terminal?dayAfter(terminal):'';
       for(const [id,position] of touched) {
         const raw=tracker.get(id);
-        const row=raw??{symbol:position.symbol,currency:position.currency,lots:[],gain:0n,status:'verified' as const,asOf:s.to,value:null,source:doc};
+        const row=raw??{symbol:position.symbol,currency:position.currency,lots:[],gain:0n,pool:{quantity:0n,cost:0n},poolGain:0n,status:'verified' as const,asOf:s.to,value:null,source:doc};
         tracker.set(id,row);
         if((terminal&&s.from<expected)||row.status==='conflicting_statements') {row.status='conflicting_statements';continue;}
         if((terminal&&s.from!==expected&&row.lots.length)||
@@ -105,8 +158,10 @@ export function brokeragePerformance(evidence:Evidence,from:string,to:string):Br
           const quantity=qty(item.quantity),price=exactDecimal(item.price);
           const gross=roundRatio(quantity*price.coefficient*100n,precision*price.scale);
           const fee=BigInt(item.fee);
-          if(item.side==='buy') row.lots.push({quantity,cost:gross+fee});
-          else {
+          if(item.side==='buy') {
+            row.lots.push({quantity,cost:gross+fee});
+            row.pool.quantity+=quantity;row.pool.cost+=gross+fee;
+          } else {
             let remaining=quantity,cost=0n;
             for(const lot of row.lots) {
               if(remaining===0n) break;
@@ -116,7 +171,11 @@ export function brokeragePerformance(evidence:Evidence,from:string,to:string):Br
             }
             row.lots=row.lots.filter(lot=>lot.quantity>0n);
             if(remaining>0n||fee>gross) row.status='missing_history';
-            else if(item.activity.date>=from) row.gain+=gross-fee-cost;
+            else {
+              const pooledCost=quantity===row.pool.quantity?row.pool.cost:roundRatio(row.pool.cost*quantity,row.pool.quantity);
+              row.pool.quantity-=quantity;row.pool.cost-=pooledCost;
+              if(item.activity.date>=from) {row.gain+=gross-fee-cost;row.poolGain+=gross-fee-pooledCost;}
+            }
           }
         }
         if(row.lots.reduce((total,lot)=>total+lot.quantity,0n)!==qty(position.closing)&&row.status==='verified') row.status='missing_history';
@@ -132,7 +191,9 @@ export function brokeragePerformance(evidence:Evidence,from:string,to:string):Br
         symbol:row.symbol,currency:row.currency,asOf:row.asOf,quantity:row.quantity,
         source:row.source,status:valid&&marked===null?'missing_valuation':row.status,
         cost:valid?String(cost):null,realized:valid&&covered?String(row.gain):null,
-        marketValue:marked===null?null:String(marked),unrealized:marked!==null&&valid?String(marked-cost):null});
+        marketValue:marked===null?null:String(marked),unrealized:marked!==null&&valid?String(marked-cost):null,
+        ...(valid?{average:{cost:String(row.pool.cost),realized:covered?String(row.poolGain):null,
+          unrealized:marked===null?null:String(marked-row.pool.cost)}}:{})});
     }
   }
   return output;

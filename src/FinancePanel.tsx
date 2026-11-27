@@ -3,6 +3,7 @@ import {FileText,Upload} from 'lucide-react';
 import {singaporeDate,type Account,type Currency} from './core.ts';
 import {accountKey,type Book} from './finance/journal.ts';
 import {rowLocator,evidenceRange,maxBatchFiles,stageBatch,type Evidence,type FileResult} from './finance/evidence.ts';
+import {scanInBrowser} from './evidence-scans.ts';
 import {payrollTotals} from './finance/payroll.ts';
 import {confirmBatch,decide,exceptions,reconcileBalance,undoBatch,undoDecision,type Exception} from './finance/reconciliation.ts';
 import {canAnchor, cleanStatement, missingMonths, statementHistory} from './finance/history.ts';
@@ -25,6 +26,7 @@ export function EvidenceCapture({book,evidence,t,money,accounts,accountName,comm
   const [progress,setProgress] = useState<{total:number;files:FileResult[]} | null>(null);
   const [busy,setBusy] = useState(false);
   const [failure,setFailure] = useState<Key | null>(null);
+  const [scanning,setScanning] = useState(false);
   const [revoke,setRevoke] = useState('');
   const [selected,setSelected] = useState<string[]>([]);
   const inbox = exceptions(book,evidence);
@@ -53,6 +55,10 @@ export function EvidenceCapture({book,evidence,t,money,accounts,accountName,comm
       const next = await stageBatch(evidence,files,crypto.randomUUID(),new Date().toISOString(),result => {
         results.push(result);
         setProgress(current => current && {...current,files:[...current.files,result]});
+      },async(format,bytes)=>{
+        setScanning(true);
+        try {return await scanInBrowser(format,bytes);}
+        finally {setScanning(false);}
       });
       if (next !== evidence && !await commit(book,next)) {setFailure('evidenceChanged');return;}
       if(privateMode) {
@@ -101,8 +107,14 @@ export function EvidenceCapture({book,evidence,t,money,accounts,accountName,comm
         </div>}
         {progress && <div aria-live="polite" className="evidence-progress">
           <p>{t('fileProgress')} {progress.files.length}/{progress.total}</p>
+          {scanning&&<p>{t('ocrReading')}</p>}
           <progress value={progress.files.length} max={progress.total} aria-label={t('fileProgress')}/>
-          <ul>{progress.files.map((result,index) => <li key={index}>{result.name} <small>· {t(fileStates[result.state])}</small></li>)}</ul>
+          <ul>{progress.files.map((result,index) => <li key={index}>{result.name} <small>· {t(fileStates[result.state])}</small>
+            {result.scan?.status==='read'&&<details><summary>{t('ocrOnDevice')}</summary>
+              <p className="statement-errors" dir="auto">{result.scan.summary.text||t('ocrEmpty')}</p>
+            </details>}
+            {result.scan?.status==='failed'&&<p>{t('ocrUnavailable')}</p>}
+          </li>)}</ul>
         </div>}
         {failure && <p className="message error" role="alert">{t(failure)}</p>}
       </div>

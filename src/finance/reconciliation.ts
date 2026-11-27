@@ -1,14 +1,16 @@
+import {transferSources} from './transfer-review.ts';
 import {bankSource,rowLocator,type BankRow,type Evidence,type EvidenceDocument,validateEvidence} from './evidence.ts';
 import {accountKey,append,balancesOn,reversal,systemAccount,type Book,type JournalAccount,type JournalEvent,type Moment} from './journal.ts';
 import {exchange,movement,pair,type Batch,type Header} from './operations.ts';
 import {planTransfers} from './transfer-plan.ts';
+import {bankOverlap} from './bank-overlap.ts';
 import {cleanStatement,dayBefore} from './history.ts';
 import {singaporeDate} from '../core.ts';
 
 type Located = {row:BankRow;document:string;locator:string};
-export type Exception = {id:string;reason:'unknown'|'transfer'|'account'|'duplicate'|'payroll'|'unposted';document:string;locator:string;row?:BankRow;event?:string};
+export type Exception = {id:string;reason:'unknown'|'transfer'|'account'|'duplicate'|'payroll'|'unposted';document:string;locator:string;row?:BankRow;event?:string; matches?:Array<{id:string;memo?:string;kind:JournalEvent['kind']}>; separate?:boolean};
 type Decision = Evidence['decisions'][number];
-type Choice = Exclude<Decision['action'],'undo'>;
+type Choice = Exclude<Decision['action'],'undo'|'keep'|'match'>;
 const activeEvents = (book:Book) => {
   const reversed = new Set(book.events.flatMap(event => event.reverses ? [event.reverses] : []));
   return book.events.filter(event => !event.reverses && !reversed.has(event.id));
@@ -68,19 +70,82 @@ function bankEvent(header:Header,account:JournalAccount,row:BankRow):Batch {
   return {accounts:[offset],events:[pair(header,kind,amount > 0n ? account : offset,amount > 0n ? offset : account,amount > 0n ? amount : -amount)]};
 }
 
+function movementKey(date:string,account:string,amount:string) {return JSON.stringify([date,account,amount]);}
+function manualMovements(book:Book) {
+  const index=new Map<string,JournalEvent[]>();
+  for(const event of activeEvents(book)) {
+    if(!event.posted||!event.sourceKeys.some(key=>key.startsWith('manual/'))||!['income','expense','transfer'].includes(event.kind)) continue;
+    for(const posting of event.postings) {
+      const key=movementKey(event.posted,posting.account,posting.units);
+      const values=index.get(key)??[];
+      values.push(event);index.set(key,values);
+    }
+  }
+  return (row:BankRow)=>accountFor(book,row)?index.get(movementKey(row.posted,accountKey(row.account),row.amount))??[]:[];
+}
+
+const bankHeaderFor=(item:Located,at:string):Header=>({
+  id:'evidence/'+bankSource(item.row),posted:item.row.posted,recordedAt:at,sourceKeys:[bankSource(item.row)],
+  dates:{activity:item.row.activity,booking:item.row.booking,settled:item.row.settled,value:item.row.value ? {date:item.row.value} : undefined},
+  memo:item.row.description
+});
+
+function bankAliases(book:Book,evidence:Evidence,items:Located[]) {
+  const active=new Map(activeEvents(book).map(event=>[event.id,event]));
+  const aliases=new Map<string,JournalEvent>();
+  for(const item of items) {
+    if(!item.row.review) continue;
+    const decision=latestDecision(evidence,locatorId(item));
+    const event=decision?.event&&['match','keep'].includes(decision.action)?active.get(decision.event):undefined;
+    if(event) aliases.set(bankSource(item.row),event);
+  }
+  return aliases;
+}
+
+
+function payrollMatch(doc:EvidenceDocument,candidates:Located[]) {
+  const detail=doc.payroll;
+  if(!detail) return undefined;
+  const matches=candidates.filter(({row})=>(row.account===detail.account||row.sourceAccount===detail.account)&&row.currency===detail.slip.currency&&
+    (row.reference===detail.slip.bankReference||row.referenceKind==='observed'||
+      doc.exchange?.payrollDetail&&detail.slip.bankReference.startsWith('unmatched/'))&&row.type==='salary'&&
+    row.amount===detail.slip.net&&Math.abs(difference(detail.slip.paidOn.date,row.posted))<=7);
+  return matches.length===1?matches[0]:undefined;
+}
+
+
 export function confirmBatch(book:Book,evidence:Evidence,id:string,at:string, checkTransit=true) {
   const batch = evidence.batches.find(item => item.id === id);
   if (!batch || batch.status === 'reversed') throw new Error('invalidEvidence');
   if (batch.status === 'confirmed') return {book,evidence};
+  const reviewedDocs=confirmedDocs(evidence);
+  const compare=bankOverlap(reviewedDocs);
+  const manual=manualMovements(book);
+  const bookedKeys=new Set(book.events.flatMap(event=>event.sourceKeys));
+  const aliases=bankAliases(book,evidence,locatedRows(reviewedDocs));
+  const pendingIds=new Set(batch.documents);
+  evidence={...evidence,documents:evidence.documents.map(doc=>{
+    if(!pendingIds.has(doc.id)||!doc.rows?.length) return doc;
+    const reviewed=structuredClone(doc);
+    // Rows in the same pending batch are equally authoritative. The conflict
+    // pass below holds both when their provider identifiers disagree on facts.
+    compare(reviewed,false);
+    if(!reviewed.statementCheck||cleanStatement(reviewed)) for(const row of reviewed.rows??[]) {
+      const id=bankSource(row);
+      if(!bookedKeys.has(id)&&!aliases.has(id)&&manual(row).length) row.review='overlap';
+    }
+    return reviewed;
+  })};
   const docs = confirmedDocs(evidence,id);
-  const located = locatedRows(docs).filter(item=>!item.row.review);
+  const located = locatedRows(docs).filter(item=>!item.row.review||aliases.has(bankSource(item.row)));
   const {unique,conflicts} = uniqueBankRows(located);
-  const sources = new Map(book.events.flatMap(event => event.sourceKeys.map(key => [key,event] as const)));
+  const corrected=transferSources(evidence,book);
+  const sources = new Map([...aliases,...book.events.flatMap(event => event.sourceKeys.map(key => [key,event] as const)),...corrected]);
   const priorSources = new Set(sources.keys());
   const approved = new Set(activeEvents(book).map(event => event.id));
   const pendingDocs = new Set(batch.documents);
   const today = singaporeDate(new Date(at));
-  const ready = (item:Located) => !item.row.review && !conflicts.has(bankSource(item.row)) &&
+  const ready = (item:Located) => (!item.row.review||aliases.has(bankSource(item.row))) && !conflicts.has(bankSource(item.row)) &&
     item.row.posted <= today && Boolean(accountFor(book,item.row)) &&
     !accountFor(book,item.row)?.profile?.archived;
   const candidates = [...unique.values()].filter(ready);
@@ -99,13 +164,9 @@ export function confirmBatch(book:Book,evidence:Evidence,id:string,at:string, ch
     sources.set(key,entry.events[0]);
     approved.add(entry.events[0].id);
   };
-  const header = (item:Located):Header => ({
-    id:'evidence/'+bankSource(item.row),posted:item.row.posted,recordedAt:at,sourceKeys:[bankSource(item.row)],
-    dates:{activity:item.row.activity,booking:item.row.booking,settled:item.row.settled,value:item.row.value ? {date:item.row.value} : undefined},
-    memo:item.row.description
-  });
+  const header = (item:Located)=>bankHeaderFor(item,at);
 
-  for (const plan of planTransfers(candidates,book)) {
+  for (const plan of planTransfers(candidates.filter(item=>!corrected.has(bankSource(item.row))),book)) {
     const sides=[...plan.sent,...plan.received];
     if (!sides.some(item => pendingDocs.has(item.document))) continue;
     const prior = sides.map(item => sources.get(bankSource(item.row)));
@@ -173,16 +234,10 @@ export function confirmBatch(book:Book,evidence:Evidence,id:string,at:string, ch
     if (event && approved.has(event.id) && !conflicts.has(bankSource(item.row))) linkOnce(link(item.document,item.locator,event.id));
   }
   for (const relation of matchLinks) linkOnce(relation);
-  for (const doc of docs) {
-    const detail = doc.payroll;
-    if (!detail) continue;
-    const matches = candidates.filter(({row}) => (row.account === detail.account||row.sourceAccount === detail.account) && row.currency === detail.slip.currency &&
-      (row.reference === detail.slip.bankReference || doc.exchange?.payrollDetail && detail.slip.bankReference.startsWith('unmatched/')) && row.type === 'salary' && BigInt(row.amount) === BigInt(detail.slip.net) &&
-      Math.abs(difference(detail.slip.paidOn.date,row.posted)) <= 7);
-    const event = matches.length === 1 ? sources.get(bankSource(matches[0].row)) : undefined;
-    if (event && approved.has(event.id) && (pendingDocs.has(doc.id) || !priorSources.has(bankSource(matches[0].row)))) {
-      linkOnce(link(doc.id,'P1',event.id));
-    }
+  for(const doc of docs) {
+    const matched=payrollMatch(doc,candidates);
+    const key=matched&&bankSource(matched.row),event=key&&sources.get(key);
+    if(event&&approved.has(event.id)&&(pendingDocs.has(doc.id)||!priorSources.has(key))) linkOnce(link(doc.id,'P1',event.id));
   }
   const images=new Map(docs.filter(doc => doc.format === 'image').map(doc => [doc.id,doc]));
   const observations=docs.flatMap(doc => doc.imageExtract ? [doc.imageExtract] : []);
@@ -213,15 +268,33 @@ function latestDecision(evidence:Evidence,id:string) {
 export function exceptions(book:Book,evidence:Evidence):Exception[] {
   const docs = confirmedDocs(evidence);
   const items = locatedRows(docs);
-  const {unique,conflicts} = uniqueBankRows(items.filter(item=>!item.row.review));
+  const aliases=bankAliases(book,evidence,items);
+  const {unique,conflicts} = uniqueBankRows(items.filter(item=>!item.row.review||aliases.has(bankSource(item.row))));
   const active = new Map(activeEvents(book).map(event => [event.id,event]));
   const links = new Map(evidence.links.filter(item => active.has(item.event)).map(item => [item.document+'/'+item.locator,item.event]));
-  const result:Exception[] = items.filter(item=>item.row.review).map(item=>({
-    id:locatorId(item),reason:'duplicate',document:item.document,locator:item.locator,row:item.row
-  }));
+  const manual=manualMovements(book);
+  const claimed=new Map<string,Set<string>>();
+  for(const item of items) {
+    const event=aliases.get(bankSource(item.row));
+    if(!event) continue;
+    const claim=JSON.stringify([event.id,item.row.account]);
+    const keys=claimed.get(claim)??new Set<string>();
+    keys.add(bankSource(item.row));claimed.set(claim,keys);
+  }
+  const booked=new Set(book.events.flatMap(event=>event.sourceKeys));
+  const result:Exception[] = items.filter(item=>item.row.review&&!links.has(locatorId(item))).map(item=>{
+    const possible=manual(item.row);
+    const matches=possible.filter(event=>{
+      const keys=claimed.get(JSON.stringify([event.id,item.row.account]));
+      return !keys||keys.has(bankSource(item.row));
+    });
+    return {id:locatorId(item),reason:'duplicate',document:item.document,locator:item.locator,row:item.row,
+      matches:matches.slice(0,12).map(({id,memo,kind})=>({id,memo,kind})),
+      separate:!booked.has(bankSource(item.row))&&!aliases.has(bankSource(item.row))&&possible.length>0};
+  });
   for (const [key,item] of unique) {
     const event = active.get(links.get(locatorId(item)) ?? '');
-    const reason = item.row.review||conflicts.has(key) ? 'duplicate' : !accountFor(book,item.row) ? 'account' :
+    const reason = conflicts.has(key) ? 'duplicate' : !accountFor(book,item.row) ? 'account' :
       event?.kind === 'unknown' ? (item.row.type === 'transfer' ? 'transfer' : 'unknown') : !event ? 'unposted' : undefined;
     if (reason && (reason === 'duplicate' || !latestDecision(evidence,key)?.event)) {
       result.push({id:key,reason,document:item.document,locator:item.locator,row:item.row,event:event?.id});
@@ -259,14 +332,60 @@ export function decide(book:Book,evidence:Evidence,itemId:string,action:Choice,i
   return {book:next,evidence:validateEvidence({...evidence,links,decisions:[...evidence.decisions,decision]},next)};
 }
 
+export function resolveOverlap(book:Book,evidence:Evidence,itemId:string,action:'match'|'keep',id:string,at:string,target?:string) {
+  const item=exceptions(book,evidence).find(candidate=>candidate.id===itemId&&candidate.reason==='duplicate');
+  if(!item?.row||item.row.posted>singaporeDate(new Date(at))) throw new Error('invalidEvidence');
+  const row=item.row,account=accountFor(book,row);
+  if(!account||account.profile?.archived) throw new Error('invalidEvidence');
+  let next=book;
+  let event:string;
+  if(action==='match') {
+    if(!target||!item.matches?.some(candidate=>candidate.id===target)) throw new Error('invalidEvidence');
+    event=target;
+  } else {
+    if(!item.separate) throw new Error('invalidEvidence');
+    const header=bankHeaderFor({row,document:item.document,locator:item.locator},at);
+    const batch=bankEvent({...header,id,sourceKeys:['review/'+id]},account,row);
+    next=append(book,batch.accounts,batch.events,false);
+    event=id;
+  }
+  const decision:Decision={id,item:itemId,at,action,event};
+  const links=[...evidence.links,{document:item.document,locator:item.locator,event}];
+  const batches=action==='keep'?evidence.batches.map(batch=>batch.documents.includes(item.document)?
+    {...batch,events:[...batch.events,event]}:batch):evidence.batches;
+  const updated={...evidence,links,batches,decisions:[...evidence.decisions,decision]};
+  if(row.type==='salary') {
+    const docs=confirmedDocs(updated),located=locatedRows(docs),aliases=bankAliases(next,updated,located);
+    const {unique,conflicts}=uniqueBankRows(located.filter(candidate=>!candidate.row.review||aliases.has(bankSource(candidate.row))));
+    const candidates=[...unique.values()].filter(candidate=>!conflicts.has(bankSource(candidate.row)));
+    for(const doc of docs) {
+      const match=payrollMatch(doc,candidates);
+      if(match&&bankSource(match.row)===bankSource(row)&&!links.some(link=>link.document===doc.id&&link.locator==='P1')) {
+        links.push({document:doc.id,locator:'P1',event});
+      }
+    }
+  }
+  return {book:next,evidence:validateEvidence(updated,next)};
+}
+
 export function undoDecision(book:Book,evidence:Evidence,itemId:string,id:string,at:string, checkTransit=true) {
   const previous = latestDecision(evidence,itemId);
   if (!previous) throw new Error('invalidEvidence');
   const original = book.events.find(event => event.id === previous.event);
-  const event = original ? reversal(original,id,original.posted!,at) : undefined;
+  const reviewed=previous.action==='match'||previous.action==='keep'?locatedRows(evidence.documents).find(item=>locatorId(item)===itemId):undefined;
+  const key=reviewed&&bankSource(reviewed.row);
+  if(previous.action==='keep'&&key&&latestDecision(evidence,key)?.event) throw new Error('undoClassificationFirst');
+  const event = original&&previous.action!=='match' ? reversal(original,id,original.posted!,at) : undefined;
   const next = event ? append(book,[],[event],checkTransit) : book;
   const decision:Decision = {id,item:itemId,at,action:'undo',event:event?.id,reverses:previous.id};
-  return {book:next,evidence:validateEvidence({...evidence,decisions:[...evidence.decisions,decision]},next)};
+  const affected=key?new Set(locatedRows(evidence.documents).filter(item=>bankSource(item.row)===key).map(locatorId)):undefined;
+  const attachedPayroll=reviewed?.row.type==='salary'?new Set(evidence.documents.filter(doc=>payrollMatch(doc,[reviewed])).map(doc=>doc.id)):undefined;
+  const links=affected?evidence.links.filter(item=>item.event!==previous.event||
+    !affected.has(item.document+'/'+item.locator)&&!(item.locator==='P1'&&attachedPayroll?.has(item.document))):evidence.links;
+  const documents=key?evidence.documents.map(doc=>doc.rows?.some(row=>bankSource(row)===key)?
+    {...doc,rows:doc.rows.map(row=>bankSource(row)===key?{...row,review:'overlap' as const}:row)}:doc):evidence.documents;
+  const batches=previous.action==='keep'?evidence.batches.map(batch=>({...batch,events:batch.events.filter(event=>event!==previous.event)})):evidence.batches;
+  return {book:next,evidence:validateEvidence({...evidence,documents,links,batches,decisions:[...evidence.decisions,decision]},next)};
 }
 
 export function undoBatch(book:Book,evidence:Evidence,id:string,at:string, checkTransit=true) {

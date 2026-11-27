@@ -1,9 +1,11 @@
+import {attributeSecurity} from '../finance/investment-attribution.ts';
+import {datedMarketData,type MarketObservation} from '../finance/market-history.ts';
 import {z} from 'zod';
 import {currencies,singaporeDate,valuation,type Currency,type Fx} from '../core.ts';
 import {eventSchema,type JournalAccount,type JournalEvent} from '../finance/journal.ts';
 import {dailyWealth,wealthPointOn,type DailyPosting,type WealthHistory,type WealthRange} from '../finance/wealth-history.ts';
 import {day,eventId} from '../finance/incremental.ts';
-import {flowValues,summarizedReport,type ReportFlow} from '../finance/report.ts';
+import {cashStatement,flowValues,monthlySavings,summarizedReport,type ReportFlow} from '../finance/report.ts';
 import type {LedgerStorage} from './ledger-storage.ts';
 import type {IncrementalLedger} from './incremental.ts';
 import {dayBefore} from '../finance/history.ts';
@@ -94,7 +96,7 @@ export class LedgerReads {
     const evidence=await new UnifiedEvidence(this.storage,this.ledger).evidence();
     const confirmed=new Set(evidence.batches.filter(batch=>batch.status==='confirmed').flatMap(batch=>batch.documents));
     const accounts=new Set(chart.map(row=>row.id));
-    const sources=evidence.documents.filter(doc=>doc.exchange&&doc.report&&accounts.has('account/'+doc.report.account)&&confirmed.has(doc.id));
+    const sources=evidence.documents.filter(doc=>(doc.exchange||doc.parser==='sg-bank-columns-v2')&&doc.report&&accounts.has('account/'+doc.report.account)&&confirmed.has(doc.id));
     if(!sources.length) return history;
     const checked=await this.ledger.evidenceBalances(sources);
     const spans=new Map<string,Array<{from:string;to:string}>>();
@@ -120,6 +122,32 @@ export class LedgerReads {
       date,net:[...spans.values()].every(intervals=>intervals.some(item=>item.from<=date&&date<=item.to))?
         wealthPointOn(history.points,date)?.net??null:null
     }))};
+  }
+
+  async investmentAttribution(from:string,to:string,base:Currency,quotes:MarketObservation[]) {
+    const session=this.storage.withSession('first-primary');
+    const market=datedMarketData(quotes);
+    const chart=(await session.prepare("SELECT payload FROM ledger_chart WHERE json_type(payload,'$.security')='object'")
+      .all<{payload:string}>()).results.map(row=>JSON.parse(row.payload) as JournalAccount);
+    const accounts=new Map(chart.map(account=>[account.id,[] as JournalEvent[]]));
+    let seq=0;
+    while(chart.length) {
+      const page=(await session.prepare(`SELECT e.seq,e.payload FROM ledger_event e
+        WHERE e.seq>? AND e.posted<=? AND EXISTS (SELECT 1 FROM ledger_line l
+          WHERE l.seq=e.seq AND l.account IN (SELECT value FROM json_each(?)))
+        ORDER BY e.seq LIMIT 256`).bind(seq,to,JSON.stringify([...accounts.keys()]))
+        .all<{seq:number;payload:string}>()).results;
+      for(const {payload} of page) {
+        const event=JSON.parse(payload) as JournalEvent;
+        for(const line of event.postings) accounts.get(line.account)?.push(event);
+      }
+      if(page.length<256) break;
+      seq=page.at(-1)!.seq;
+    }
+    return chart.flatMap(account=>{
+      const attribution=attributeSecurity(account,accounts.get(account.id)!,from,to,base,market);
+      return attribution?[{account:account.id,...attribution}]:[];
+    });
   }
 
   async report(from:string,to:string) {
@@ -173,7 +201,7 @@ export class LedgerReads {
     const previous=summarizedReport(accounts,opening,[],from,from);
     const current=summarizedReport(accounts,balances,flows,from,to,previous.currencies.map(row=>row.currency));
     const byCurrency=new Map(previous.currencies.map(row=>[row.currency,row.net]));
-    return {revision:before.revision,...current,wealth:current.currencies.map(row=>{
+    return {revision:before.revision,...current,cashFlow:cashStatement(accounts,opening,balances),monthlySavings:monthlySavings(flows),wealth:current.currencies.map(row=>{
       const opening=byCurrency.get(row.currency)??'0';
       const change=BigInt(row.net)-BigInt(opening);
       const uncertain=Boolean(current.unclassified||previous.unclassified);

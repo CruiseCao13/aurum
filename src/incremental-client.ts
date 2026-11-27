@@ -1,6 +1,11 @@
 import type {LedgerPage,LedgerPort,LedgerView} from './finance/incremental.ts';
 
-export async function requestV2<T>(path:string,init?:RequestInit,transport:typeof fetch=fetch):Promise<T> {
+let localTransport:typeof fetch|undefined;
+export function installLocalTransport(transport:typeof fetch) {localTransport=transport;}
+export function isLocalLedger() {return !!localTransport;}
+export function workspaceFetch(input:RequestInfo|URL,init?:RequestInit) {return (localTransport??fetch)(input,init);}
+
+export async function requestV2<T>(path:string,init?:RequestInit,transport:typeof fetch=workspaceFetch):Promise<T> {
     const controller=init?.signal?null:new AbortController();
     const timer=controller?setTimeout(()=>controller.abort(),24_000):undefined;
     try {
@@ -14,7 +19,7 @@ export async function requestV2<T>(path:string,init?:RequestInit,transport:typeo
       return await response.json() as T;
     } finally {clearTimeout(timer);}
 }
-export function ledgerHttp(transport:typeof fetch=fetch):LedgerPort {
+export function ledgerHttp(transport:typeof fetch=workspaceFetch):LedgerPort {
   const request=<T>(path:string,init?:RequestInit)=>requestV2<T>(path,init,transport);
   return {
     overview:(month)=>request<LedgerView>('overview?'+new URLSearchParams({month})),
@@ -67,15 +72,34 @@ export function describeLedgerError(error:unknown,zh:boolean) {
   if(error.code==='entry_requires_evidence') return text('Review this entry from its original statement.','请从原始账单处理此交易。');
   if(error.code==='entry_already_corrected') return text('This entry has already been reversed.','这笔交易已冲销。');
   if(error.code==='statement_has_classification') return text('Review or undo the linked classification before deleting this statement.','请先核对或撤销账单的相关分类。');
+  if(error.code==='invalid_rule_preview') return text('The selected rule no longer matches these entries. Review the latest suggestions.','这条规则已不能应用于所选流水，请核对最新范围。');
+  if(error.code==='invalid_transfer_review') return text('These entries could not be matched safely. Check both sides, dates and amounts.','这些记录无法安全匹配，请核对转出、转入、日期和金额。');
   if(error.code==='statement_has_shared_entries') return text('Other confirmed statements share these entries. Review those links first.','其他已确认账单共享这些分录，请先核对关联。');
   if(error.code==='invalid_account') return text('This account change is not allowed. Check the name and account type.','无法保存此账户更改。请核对名称和账户类型。');
   if(error.code==='invalid_posting') return text('The ledger could not verify this entry. Check the date, amount and accounts.','无法核对这笔交易。请检查日期、金额和账户。');
   if(error.code==='statement_account_mismatch') return text('Choose an active account with the same currency as the statement.','请选择与账单币种相同的未归档账户。');
+  if(error.code==='scan_review_required') return text('Verify the scanned rows and printed balances before confirming.','入账前请核对扫描流水和原件余额。');
+  if(error.code==='local_locked') return text('Unlock your on-device ledger first.','请先解锁本机账本。');
+  if(error.code==='local_storage_limit') return text('This device could not save the change. The ledger is unchanged.','设备存储空间不足，账本未变更。');
+  if(error.code==='local_storage_failed') return text('This device could not read or save the ledger.','此设备无法读取或写入账本。');
   const detail=error.detail?' · '+error.detail:'';
   if(['storage_unavailable','encryption_unavailable','r2_get_failed','r2_put_failed'].includes(error.code??'')) return text(
     'Private document storage is unavailable. Your file has not been posted.','私有文件存储暂不可用，文件未入账。')+(detail||' · '+error.code);
+  if(error.code==='bank_correction_invalid') return text('Check the corrected date and original row reference.','请核对纠正后的日期和原件行号。');
+  if(error.code==='bank_correction_unreconciled') return text('The corrected statement does not reconcile. Compare its rows and printed closing balance.','纠正后仍未对平，请核对各笔流水和原件期末余额。');
+  if(error.code==='broker_cash_unreconciled') return text('The opening balance, individual cash entries or closing balance does not reconcile. The report remains pending.','期初、逐笔流水或期末余额未对平，账单仍待确认。');
+  if(error.code==='broker_cash_account') return text('Match each currency section to a separate brokerage cash account.','请为每个币种分配单独的券商现金账户。');
+  if(error.code==='broker_trade_unlinked') return text('Check that each trade is linked to one settlement and its documented fees.','请核对每笔成交是否对应唯一结算及原件手续费。');
+  if(error.code==='broker_fx_unlinked') return text('Check both currency legs and their shared conversion reference.','请核对换汇的两侧流水和共同参考编号。');
+  if(error.code==='broker_cost_unavailable') return text('Earlier trade history or matching holding quantities are missing.','缺少较早成交的成本凭证，或结余数量无法对平。');
+  if(error.code==='broker_cash_unidentified') return text('Classify the unknown cash entries from the original.','请按原件确认未知现金流水类型。');
+  if(error.code==='broker_duplicate_movement'||error.code==='broker_cash_overlap') return text('Some entries overlap existing postings. Review the account and statement range.','部分流水与已有分录重叠，请核对账户和账期。');
+  if(error.code==='broker_correction_invalid') return text('One or more corrections could not be verified. Check their dates and original rows.','部分纠正无法核验，请检查日期和原件行。');
   if(error.code==='broker_account_unavailable') return text('The broker did not return a usable account snapshot. Check the authorization, then try again.','暂时无法读取券商账户，请核对授权后重试。');
   if(error.code==='quote_not_connected') return text('The broker authorization expired. Connect again to continue.','券商授权已失效，请重新连接。');
+  if(error.code==='invalid_market_history') return text('Check that every CSV row has a valid currency, date, amount and source.','请核对 CSV 每行的币种、日期、数值和来源。');
+  if(error.code==='market_history_conflict') return text('An imported value conflicts with an existing value for that date.','导入数据与同日已保存记录冲突。');
+  if(error.code==='market_history_limit') return text('The historical data limit has been reached.','历史数据达到本机容量上限。');
   if(error.code==='market_unavailable') return text('Broker access is temporarily unavailable.','券商连接暂不可用。');
   if(error.code==='backup_unavailable') return text('Encrypted backup is unavailable.','加密备份暂不可用。')+detail;
   if(error.code==='invalid_verification_backup') return text('Recovery failed. Check that the ZIP is complete and its recovery key is available.',

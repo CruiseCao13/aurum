@@ -1,4 +1,4 @@
-import {useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode} from 'react';
+import {lazy, Suspense, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode} from 'react';
 import {createRoot} from 'react-dom/client';
 import {ArrowDownLeft, ArrowRight, ArrowUpRight, Building2, ChartNoAxesCombined, ChevronRight, CirclePlus, Coins, Eye, EyeOff, Layers3, Landmark, Search, Settings2, Upload, Wallet, X} from 'lucide-react';
 import {asOf, balance, convert, currencies, expenseCategories, fixtureFx, incomeCategories, kinds, parseAmount, singaporeDate, valuation, type Account, type Currency, type Entry, type Kind} from './core.ts';
@@ -17,6 +17,7 @@ import {maxCsvSize, parseStatement} from './import.ts';
 import {Trend, type Range} from './Trend.tsx';
 import {downloadArchive, privateArchiveLimit, privateMode as cloudMode, PrivateRequestError, readWorkspace, saveOriginal, writeWorkspace} from './private-client.ts';
 import {BrandIcon, HomeScreenStudy, isHomeScreenStudy} from './Brand.tsx';
+import {BankPdfCheck} from './BankPdfCheck.tsx';
 import {IncrementalWorkspace} from './IncrementalWorkspace.tsx';
 import pdfWorkerUrl from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url';
 import './style.css';
@@ -571,6 +572,7 @@ function App({leaveDemo}:{leaveDemo?:()=>void}={}) {
             <Row key={item.at+index} title={nameOf(item.id)} subtitle={t(item.action === 'save' ? 'correctionSave' : 'correctionArchive')+' · '+dateLabel(item.at)}/>))}
         </>}
         {page === 'capture' && <>
+          {!privateMode&&<BankPdfCheck zh={zh} format={(units,currency)=>money(units,currency,true)}/>}
           <EvidenceCapture book={journal} evidence={evidence} t={t} money={money} accounts={active} accountName={nameOf}
             privateMode={privateMode} saveOriginal={saveOriginal} commit={(book,updated:Evidence) => commit({...state,journal:book,evidence:updated})}/>
           <div className="columns capture-columns legacy-capture">
@@ -699,4 +701,9 @@ function App({leaveDemo}:{leaveDemo?:()=>void}={}) {
     </Modal>}
   </div>;
 }
-createRoot(document.getElementById('root')!).render(cloudMode && import.meta.env.VITE_AURUM_INCREMENTAL === 'true' ? <IncrementalWorkspace demo={exit=><App leaveDemo={exit}/>}/> : <App/>);
+const ownDevice=!cloudMode&&(import.meta.env.VITE_AURUM_LOCAL==='true'||new URLSearchParams(location.search).get('ledger')==='local');
+const LocalWorkspace=lazy(()=>import('./LocalWorkspace.tsx'));
+createRoot(document.getElementById('root')!).render(ownDevice?
+  <Suspense fallback={<main className="login"><div className="login-card"><BrandIcon large/></div></main>}>
+    <LocalWorkspace demo={exit=><App leaveDemo={exit}/>}/>
+  </Suspense>:cloudMode && import.meta.env.VITE_AURUM_INCREMENTAL === 'true' ? <IncrementalWorkspace demo={exit=><App leaveDemo={exit}/>}/> : <App/>);

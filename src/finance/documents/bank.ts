@@ -6,12 +6,12 @@ import {currencies, type Currency} from '../../core.ts';
 const header = ['Transaction Date','Posting Date','Value Date','Transaction Reference','Description','Withdrawal','Deposit','Balance'];
 const accountId = /^[a-zA-Z0-9_.:-]{1,80}$/;
 
-export type ExtractedDocument = Pick<EvidenceDocument,'parser'|'rows'|'report'|'payroll'|'wealth'|'statementCheck'|'reportLocator'|'brokerage'>;
+export type ExtractedDocument = Pick<EvidenceDocument,'parser'|'rows'|'report'|'payroll'|'wealth'|'statementCheck'|'reportLocator'|'brokerage'|'brokerageSections'>;
 
 export function bankStatement(lines:TextLine[]):ExtractedDocument {
   const posb = lines.some(line => /^POSB (?:Bank )?Statement of Account$/i.test(lineText(line)));
   const dbs = lines.some(line => /^DBS (?:Bank )?Statement of Account$/i.test(lineText(line)));
-  if (!posb && !dbs) throw new UnsupportedLayout();
+  if ((!posb && !dbs)||!lines.some(line=>columns(line,header))) throw new UnsupportedLayout();
   if (posb && dbs) throw new Error('ambiguousStatementIssuer');
   const institution = posb ? 'POSB' : 'DBS';
   const account = field(lines,'Account ID:');

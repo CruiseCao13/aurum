@@ -114,7 +114,7 @@ button.row:hover {background:var(--lift)}
 .asset-group header strong {font-size:.92rem;font-weight:600;overflow-wrap:anywhere;text-align:right}
 .asset-group .row-icon {width:35px;height:35px;border-radius:10px;background:var(--field)}
 .search-field {display:flex;flex:1;min-width:0;align-items:center;background:var(--surface);border-radius:11px;color:var(--muted);padding-inline-start:.75rem}
-.search-field input:not([type]) {border:0;background:none;min-width:0;width:100%}
+.search-field input:not([type]),.search-field input[type=search] {border:0;background:none;min-width:0;width:100%}
 .search-field:focus-within {outline:2px solid var(--accent);outline-offset:2px}
 .search-field input:focus-visible {outline:none}
 .footnote {margin-top:1rem;font-size:var(--text-secondary)}
@@ -483,3 +483,6 @@ html[lang=zh-Hans] .finance-heading h1,html[lang=zh-Hans] .section-heading h2 {l
 .backup-history {list-style:none;padding:0;margin:0}
 .backup-history li {display:grid;gap:.45rem;padding:.65rem 0;border-block-start:1px solid var(--line)}
 .backup-history small {color:var(--muted)}
+
+.security-results {list-style:none;padding:0;margin:0}
+.security-results .row {width:100%;text-align:start;min-height:44px}

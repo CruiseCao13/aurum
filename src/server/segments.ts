@@ -25,6 +25,7 @@ const segment=z.strictObject({
 });
 const ascii=new TextEncoder();
 const utf8=new TextDecoder('utf-8',{fatal:true});
+export type SegmentCipher=Pick<Encryption,'open'|'seal'>;
 type Writer={save(record:FileRecord,bytes:Uint8Array<ArrayBuffer>):Promise<void>};
 type Originals=Writer&{read(record:FileRecord):Promise<Uint8Array<ArrayBuffer>>};
 function metadata(snapshot:z.infer<typeof header>) {
@@ -37,13 +38,13 @@ function counts(snapshot:z.infer<typeof header>) {
   const endEvents=chart+Math.ceil(snapshot.through/pageLimit);
   return {chart,endEvents,last:endEvents+(snapshot.originals?.length??0)+1};
 }
-async function open<T>(crypt:Encryption,schema:z.ZodType<T>,id:string,part:number,raw:string):Promise<T> {
+async function open<T>(crypt:SegmentCipher,schema:z.ZodType<T>,id:string,part:number,raw:string):Promise<T> {
     try {
       return schema.parse(JSON.parse(utf8.decode(await crypt.open(raw,id+'/'+part))));
     } catch {throw new HttpError(422,'invalid_segment');}
   }
 type Snapshot=z.infer<typeof header>;
-async function openHeader(crypt:Encryption,id:string,raw:string) {
+async function openHeader(crypt:SegmentCipher,id:string,raw:string) {
   const snapshot=await open(crypt,header,id,0,raw);
   if(new Set(snapshot.accounts.map(item=>item.id)).size!==snapshot.accounts.length) throw new HttpError(422,'invalid_segment');
   const ids=new Set(snapshot.evidence?.documents.map(doc=>doc.id));
@@ -73,7 +74,7 @@ async function verifiedOriginal(original:NonNullable<z.infer<typeof segment>['or
   return {expected,bytes};
 }
 
-async function restorePreview(crypt:Encryption,id:string,parts:Uint8Array[]) {
+async function restorePreview(crypt:SegmentCipher,id:string,parts:Uint8Array[]) {
   const originals:Array<{expected:FileRecord;bytes:Uint8Array<ArrayBuffer>}>=[];
   let book:Book=emptyBook();
   const raw=utf8.decode(parts[0]);
@@ -109,7 +110,7 @@ async function restorePreview(crypt:Encryption,id:string,parts:Uint8Array[]) {
       events:book.events.length,evidence:snapshot.evidence?.documents.length??0,originals:snapshot.originals?.length??0}};
 }
 
-export async function verifyBackupZip(crypt:Encryption,bytes:Uint8Array) {
+export async function verifyBackupZip(crypt:SegmentCipher,bytes:Uint8Array) {
   try {
     const {id,parts}=readBackupZip(bytes,verificationZipLimit);
     return {id,...await restorePreview(crypt,id,parts)};
@@ -119,12 +120,50 @@ export async function verifyBackupZip(crypt:Encryption,bytes:Uint8Array) {
   }
 }
 
+async function backupSnapshot(database:IncrementalLedger) {
+  const snapshot=header.parse({format:'aurum-segmented-1',createdAt:new Date().toISOString(),...await database.backupStart()});
+  await packMetadata(metadata(snapshot));
+  return snapshot;
+}
+
+async function segmentData(database:IncrementalLedger,snapshot:Snapshot,part:number,previous:string,originals?:Pick<Originals,'read'>) {
+  const {chart,endEvents}=counts(snapshot);
+  const after=Math.max(0,(part-1-chart)*pageLimit);
+  const command=part<=chart ? {accounts:snapshot.accounts.slice((part-1)*pageLimit,part*pageLimit),events:[]}
+    : part>endEvents ? null : {accounts:[],events:await database.backupEvents(after,snapshot.through)};
+  const record=snapshot.originals?.[part-endEvents-1];
+  let original;
+  if(record) {
+    if(!originals) throw new HttpError(503,'original_store_unavailable');
+    original={record,bytes:base64(await originals.read(record))};
+  }
+  if(command&&part>chart&&command.events.length!==Math.min(pageLimit,snapshot.through-after)) throw new HttpError(409,'backup_source_changed');
+  return {part,previous,after:Math.min(after,snapshot.through),command,original};
+}
+
+async function sealSegment(crypt:SegmentCipher,id:string,part:number,payload:unknown) {
+  const raw=await crypt.seal(ascii.encode(JSON.stringify(payload)),id+'/'+part);
+  if(raw.length>maxSegmentBytes) throw new HttpError(413,'archive_limit');
+  return raw;
+}
+
+export async function* backupSegments(database:IncrementalLedger,crypt:SegmentCipher,id:string,originals:Pick<Originals,'read'>) {
+  const snapshot=await backupSnapshot(database);
+  let raw=await sealSegment(crypt,id,0,snapshot);
+  yield {part:0,raw};
+  for(let part=1;part<=counts(snapshot).last;part++) {
+    const previous=await sha256(ascii.encode(raw));
+    raw=await sealSegment(crypt,id,part,await segmentData(database,snapshot,part,previous,originals));
+    yield {part,raw};
+  }
+}
+
 export class SegmentedArchives {
   private readonly database:IncrementalLedger;
   private readonly bucket:R2Bucket;
-  private readonly crypt:Encryption;
+  private readonly crypt:SegmentCipher;
   private readonly originals?:Originals;
-  constructor(database:IncrementalLedger,bucket:R2Bucket,crypt:Encryption,originals?:Originals) {
+  constructor(database:IncrementalLedger,bucket:R2Bucket,crypt:SegmentCipher,originals?:Originals) {
     this.database=database;this.bucket=bucket;this.crypt=crypt;this.originals=originals;
   }
   async download(id:string,part:number) {
@@ -138,17 +177,12 @@ export class SegmentedArchives {
     return blob.text();
   }
   private async save(id:string,part:number,payload:unknown) {
-    const bytes=ascii.encode(JSON.stringify(payload));
-    const raw=await this.crypt.seal(bytes,id+'/'+part);
-    if(raw.length>maxSegmentBytes) throw new HttpError(413,'archive_limit');
+    const raw=await sealSegment(this.crypt,id,part,payload);
     await this.bucket.put(keyFor(id,part),raw,{onlyIf:{etagDoesNotMatch:'*'}});
   }
   async start(id:string) {
     if(!await this.bucket.head(keyFor(id,0))) {
-      const state=await this.database.backupStart();
-      const snapshot=header.parse({format:'aurum-segmented-1',createdAt:new Date().toISOString(),...state});
-      await packMetadata(metadata(snapshot));
-      await this.save(id,0,snapshot);
+      await this.save(id,0,await backupSnapshot(this.database));
     }
     return this.status(id);
   }
@@ -159,23 +193,14 @@ export class SegmentedArchives {
   }
   async writePart(id:string,part:number) {
     const snapshot=await open(this.crypt,header,id,0,await this.text(id,0));
-    const {chart,endEvents,last}=counts(snapshot);
+    const {last}=counts(snapshot);
     if(!Number.isSafeInteger(part)||part<1||part>last) throw new HttpError(400,'invalid_segment_index');
     if(!await this.bucket.head(keyFor(id,part))) {
       if(snapshot.revision!==undefined) await this.database.assertSnapshot(snapshot.revision);
       const previous=await sha256(ascii.encode(await this.text(id,part-1)));
-      const after=Math.max(0,(part-1-chart)*pageLimit);
-      const command=part<=chart ? {accounts:snapshot.accounts.slice((part-1)*pageLimit,part*pageLimit),events:[]}
-         : part>endEvents ? null : {accounts:[],events:await this.database.backupEvents(after,snapshot.through)};
-      const record=snapshot.originals?.[part-endEvents-1];
-      let original;
-      if(record) {
-        if(!this.originals) throw new HttpError(503,'original_store_unavailable');
-        original={record,bytes:base64(await this.originals.read(record))};
-      }
-      if(command && part>chart && command.events.length!==Math.min(pageLimit,snapshot.through-after)) throw new HttpError(409,'backup_source_changed');
+      const data=await segmentData(this.database,snapshot,part,previous,this.originals);
       if(snapshot.revision!==undefined) await this.database.assertSnapshot(snapshot.revision);
-      await this.save(id,part,{part,previous,after:Math.min(after,snapshot.through),command,original});
+      await this.save(id,part,data);
     }
     if(part===last&&snapshot.revision!==undefined) await this.database.rememberBackup(id,snapshot.revision,snapshot.createdAt);
     return {part,complete:part===last};
@@ -228,15 +253,15 @@ export class SegmentedArchives {
 
 export class SegmentedRestorer {
   private readonly database:IncrementalLedger;
-  private readonly crypt:Encryption;
+  private readonly crypt:SegmentCipher;
   private readonly originals?:Writer;
-  constructor(database:IncrementalLedger,crypt:Encryption,originals?:Writer) {
+  constructor(database:IncrementalLedger,crypt:SegmentCipher,originals?:Writer) {
     this.database=database;this.crypt=crypt;this.originals=originals;
   }
   async restoreHeader(id:string,raw:string,revision=0) {
     const snapshot=await openHeader(this.crypt,id,raw);
     const head=await this.database.startRestore(id,await sha256(ascii.encode(raw)),snapshot.through,counts(snapshot).chart,
-      await packMetadata(metadata(snapshot)),revision);
+      await packMetadata({...metadata(snapshot),accounts:snapshot.accounts}),revision);
     return {revision:head.revision,part:head.restore_part,parts:counts(snapshot).last+1};
   }
   async restorePart(id:string,part:number,raw:string,revision:number) {
@@ -252,8 +277,11 @@ export class SegmentedRestorer {
     }
     if(state.mode!=='restoring'||state.restore_id!==id||state.restore_part+1!==part) throw new HttpError(409,'restore_sequence');
     const through=state.restore_through!,chart=state.restore_chart_parts!;
-    const {originals,evidence,legacy}=await unpackMetadata(state.restore_metadata) as Pick<Snapshot,'originals'|'evidence'|'legacy'>;
+    const {originals,evidence,legacy,accounts}=await unpackMetadata(state.restore_metadata) as Partial<Pick<Snapshot,'originals'|'evidence'|'legacy'|'accounts'>>;
     const {endEvents,last}=checkPart(item,part,state.sequence,state.restore_hash,chart,through,originals?.length??0);
+    if(accounts&&part<=chart&&JSON.stringify(item.command?.accounts)!==JSON.stringify(accounts.slice((part-1)*pageLimit,part*pageLimit))) {
+      throw new HttpError(422,'invalid_segment');
+    }
     const writes=part===last?await this.database.restoredMetadata(evidence,legacy):[];
     if(item.original) {
       if(!this.originals) throw new HttpError(422,'invalid_archive_evidence');

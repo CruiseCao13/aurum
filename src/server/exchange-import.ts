@@ -1,7 +1,7 @@
 import type {LedgerStorage} from './ledger-storage.ts';
 import {IncrementalLedger,type Move} from './incremental.ts';
 import {UnifiedEvidence} from './unified-evidence.ts';
-import {Files} from './archive.ts';
+import type {OriginalFiles} from './archive.ts';
 import {sha256} from './crypto.ts';
 import {HttpError} from './state.ts';
 import {exchangeVersion} from '../finance/exchange-schema.ts';
@@ -9,7 +9,8 @@ import {
   bankCheck,brokerObservation,classify,dateAfter,ExchangeError,exchangeAliasType,exchangeMoment,exchangePayroll,
   institution,minor,readExchange,sourceHash,type CheckedExchange
 } from '../finance/exchange.ts';
-import {bankSource,validateEvidence,type BankRow,type EvidenceDocument} from '../finance/evidence.ts';
+import {bankOverlap} from '../finance/bank-overlap.ts';
+import {validateEvidence,type BankRow,type EvidenceDocument} from '../finance/evidence.ts';
 import {dayBefore,missingMonths} from '../finance/history.ts';
 import {accountKey,append,exactDecimal,systemAccount,type JournalAccount,type JournalEvent} from '../finance/journal.ts';
 import {confirmBatch,exceptions} from '../finance/reconciliation.ts';
@@ -17,8 +18,6 @@ import {pair} from '../finance/operations.ts';
 import {singaporeDate} from '../core.ts';
 
 const encoder=new TextEncoder();
-const movementId=(row:BankRow)=>JSON.stringify([row.account,row.posted,row.currency,row.amount]);
-const signature=(row:BankRow)=>movementId(row)+'/'+row.description.trim().replace(/\s+/g,' ').toLowerCase();
 const eligible=(account:JournalAccount,kind:'bank'|'investment',currency:string)=>
   account.role==='asset'&&!account.componentOf&&!account.profile?.archived&&account.currency===currency&&(account.profile?.kind===kind||kind==='bank'&&account.profile?.kind==='savings');
 
@@ -34,7 +33,7 @@ export class ExchangeImport {
   async preview(bytes:Uint8Array<ArrayBuffer>,name:string) {
     return (await this.plan(bytes,name)).preview;
   }
-  async commit(move:Move,bytes:Uint8Array<ArrayBuffer>,name:string,files:Files) {
+  async commit(move:Move,bytes:Uint8Array<ArrayBuffer>,name:string,files:OriginalFiles) {
     const repeat=await this.ledger.replay(move);
     if(repeat) return repeat;
     const plan=await this.plan(bytes,name);
@@ -60,9 +59,17 @@ export class ExchangeImport {
     const dateClaims=data.sources.some(source=>source.period_end>today)||
       data.payroll.some(item=>item.credit_date&&item.credit_date>today);
     if(dateClaims) throw new HttpError(422,'exchange_future_dates');
-    const importedSources=new Set(stored.documents.flatMap(doc=>[doc.id,...(doc.exchange?.sourceHash?[doc.exchange.sourceHash]:[])]));
-    const duplicated=data.sources.filter(source=>importedSources.has(sourceHash(source)));
-    const skip=new Set(duplicated.map(source=>source.id));
+    const priorDocs=stored.documents.filter(doc=>stored.batches.some(batch=>batch.status==='confirmed'&&batch.documents.includes(doc.id)));
+    const imported=new Set(priorDocs.flatMap(doc=>doc.exchange?.sourceHash&&doc.exchange.sourceDataHash?
+      [doc.exchange.sourceHash+'/'+doc.exchange.sourceDataHash]:[]));
+    const dataHashes=await Promise.all(data.sources.map(async source=>{
+      const records=[data.bank_statements,data.bank_transactions,data.payroll,data.broker_statements].map(items=>items
+        .filter(item=>item.source_id===source.id)
+        .map(({source_id,...record})=>{void source_id;return stableJson(record);}).sort());
+      return [source.id,await sha256(encoder.encode(JSON.stringify(records)))] as const;
+    }));
+    const bySourceData=new Map(dataHashes);
+    const skip=new Set(data.sources.filter(source=>imported.has(sourceHash(source)+'/'+bySourceData.get(source.id))).map(source=>source.id));
     const mappings=resolveAccounts(input,stored.documents,chart);
     const preview={
       revision:initial.revision,version:exchangeVersion,baseCurrency:data.base_currency,zone:data.timezone,status:data.status,
@@ -86,27 +93,19 @@ export class ExchangeImport {
     const newAccounts=[...new Map([...mappings.values()].filter(map=>map.created).map(map=>[map.account.id,map.account])).values()];
     const pendingDocs:EvidenceDocument[]=[];
     const used=new Set<string>();
+    const existingIds=new Set(stored.documents.map(doc=>doc.id));
     const document=async(sourceId:string,key:string,detail:Partial<EvidenceDocument>):Promise<EvidenceDocument>=>{
       const source=sources.get(sourceId)!;
       const sha=sourceHash(source);
-      const id=used.has(sha)?await sha256(encoder.encode(sha+'/'+key)):sha;
+      const sourceDataHash=bySourceData.get(sourceId)!;
+      const id=used.has(sha)||existingIds.has(sha)?await sha256(encoder.encode(sha+'/'+sourceDataHash+'/'+key)):sha;
       used.add(sha);
       return {id,name:source.filename,importedAt:at,format:'exchange',status:'parsed',parser:exchangeVersion,
-        ...detail,exchange:{sourceHash:sha,packageId:digest,start:source.period_start,end:source.period_end,...detail.exchange}};
+        ...detail,exchange:{sourceHash:sha,sourceDataHash,packageId:digest,start:source.period_start,end:source.period_end,...detail.exchange}};
     };
 
-    const priorDocs=stored.documents.filter(doc=>stored.batches.some(batch=>batch.status==='confirmed'&&batch.documents.includes(doc.id)));
     const bankDocs=priorDocs.filter(doc=>doc.report);
-    const reported=priorDocs.flatMap(doc=>(doc.rows??[]).filter(row=>!row.review).map(row=>({row,observed:row.observedBalance??(doc.exchange?undefined:row.balance)})));
-    const priorKeys=new Map(reported.map(item=>[bankSource(item.row),item.row]));
-    const overlaps=new Map<string,Array<{row:BankRow;observed?:string}>>();
-    const appendCandidate=(row:BankRow,observed?:string)=>{
-      const key=movementId(row);
-      const candidates=overlaps.get(key)??[];
-      candidates.push({row,observed});
-      overlaps.set(key,candidates);
-    };
-    for(const row of reported) appendCandidate(row.row,row.observed);
+    const compare=bankOverlap(bankDocs);
     const mapped=(alias:string)=>mappings.get(alias)!.account;
     const allBank=data.bank_statements.slice().sort((a,b)=>a.period_start.localeCompare(b.period_start)||a.period_end.localeCompare(b.period_end));
     for(const report of allBank) {
@@ -127,6 +126,7 @@ export class ExchangeImport {
         const target=category.counterparty?mapped(category.counterparty):undefined;
         const row:BankRow={
           institution:id,account:accountId,reference:referenceCounts.get(category.reference)!>1?category.reference+'.'+item.page+'.'+item.source_row:category.reference,
+          referenceKind:referenceCounts.get(category.reference)!>1?'observed':category.referenceKind,
           activity:item.activity_date?exchangeMoment(item.activity_date,item.activity_time,data.timezone):undefined,posted:item.posted_date,
           booking:{date:item.posted_date},value:item.value_date??undefined,currency:item.currency,amount:String(minor(item.amount)),
           type:category.type,category:category.category,description:item.description,
@@ -147,39 +147,7 @@ export class ExchangeImport {
       });
       // Incomplete balance-only evidence remains visible without entering the ledger.
       if(check.opening===null||check.closing===null) doc.rows=undefined;
-      const priorMatches=new Set<string>();
-      const keyCounts=new Map<string,number>();
-      for(const row of doc.rows??[]) {
-        const occurrence=signature(row)+'/'+row.observedBalance;
-        keyCounts.set(occurrence,(keyCounts.get(occurrence)??0)+1);
-      }
-      for(const row of doc.rows??[]) {
-        const key=signature(row),candidates=overlaps.get(movementId(row))??[];
-        const direct=candidates.filter(item=>item.row.reference===row.reference&&signature(item.row)===key);
-        const priorById=priorKeys.get(bankSource(row));
-        if(priorById||direct.length&&direct.every(item=>bankSource(item.row)===bankSource(direct[0].row))) {
-          if(priorById&&signature(priorById)!==key) row.review='overlap';
-          else {
-            if(direct[0]) adoptReference(row,direct[0].row);
-            preview.duplicates++;
-          }
-          continue;
-        }
-        if(!candidates.length) continue;
-        const matched=candidates.filter(item=>row.observedBalance!==undefined&&row.observedBalance===item.observed);
-        const balanceKnown=row.observedBalance!==undefined&&candidates.every(item=>item.observed!==undefined);
-        if(balanceKnown&&!matched.length) continue;
-        const target=matched[0];
-        if(target&&signature(target.row)===key&&matched.every(item=>bankSource(item.row)===bankSource(target.row))&&
-            keyCounts.get(key+'/'+row.observedBalance)===1&&!priorMatches.has(bankSource(target.row))) {
-          priorMatches.add(bankSource(target.row));adoptReference(row,target.row);preview.duplicates++;
-        } else row.review='overlap';
-      }
-      if(!check.issue.length) for(const row of doc.rows??[]) {
-        if(row.review) continue;
-        appendCandidate(row,row.observedBalance);
-        priorKeys.set(bankSource(row),row);
-      }
+      preview.duplicates+=compare(doc);
       pendingDocs.push(doc);bankDocs.push(doc);
       preview.statements.push({account:account.label??account.id,from:report.period_start,to:report.period_end,
         closing:report.closing,difference:check.discrepancy?.toString()??null,issue:doc.exchange!.issue!});
@@ -283,11 +251,11 @@ export class ExchangeImport {
 }
 
 function currentInstitution(account:JournalAccount,fallback:string) {return institution(account.profile?.institution??fallback);}
-function adoptReference(row:BankRow,prior:BankRow) {
-  row.institution=prior.institution;
-  row.sourceAccount=prior.sourceAccount;
-  row.reference=prior.reference;
-  if(prior.balance===undefined) row.balance=undefined;
+function stableJson(value:unknown):string {
+  if(Array.isArray(value)) return '['+value.map(stableJson).join(',')+']';
+  if(value&&typeof value==='object') return '{'+Object.entries(value).sort(([a],[b])=>a.localeCompare(b))
+    .map(([key,item])=>JSON.stringify(key)+':'+stableJson(item)).join(',')+'}';
+  return JSON.stringify(value);
 }
 
 function resolveAccounts(input:CheckedExchange,docs:EvidenceDocument[],chart:JournalAccount[]) {

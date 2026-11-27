@@ -158,7 +158,7 @@ export class IncrementalLedger {
     if(!prior) throw new HttpError(404,'not_found');
     const {profile,name}=patch.data;
     if(prior.profile?.deletedAt||profile.deletedAt) throw new HttpError(409,'account_deleted');
-    if(!['asset','liability'].includes(prior.role)||prior.componentOf||
+    if(!['asset','liability'].includes(prior.role)||prior.componentOf||prior.security||
        (profile.kind==='liability')!==(prior.role==='liability')||
        (prior.profile&&prior.profile.kind!==profile.kind)) throw new HttpError(422,'invalid_account');
     return this.commit(move,{},undefined,{writes:[this.db.prepare('UPDATE ledger_chart SET payload=? WHERE id=?')
@@ -169,12 +169,12 @@ export class IncrementalLedger {
     const receipt=await this.replay(move);
     if(receipt) return receipt;
     const prior=await this.account(id);
-    if(!prior||!['asset','liability'].includes(prior.role)||prior.componentOf||prior.profile?.deletedAt) {
+    if(!prior||!['asset','liability'].includes(prior.role)||prior.componentOf||prior.security||prior.profile?.deletedAt) {
       throw new HttpError(409,'invalid_account');
     }
     const balance=await this.db.prepare('SELECT units FROM ledger_total WHERE account=?').bind(id).first<string>('units');
     if(BigInt(balance??'0')!==0n) throw new HttpError(409,'account_has_balance');
-    if(await this.db.prepare("SELECT id FROM ledger_chart WHERE payload->>'$.componentOf'=? LIMIT 1").bind(id).first()) {
+    if(await this.db.prepare("SELECT id FROM ledger_chart WHERE payload->>'$.componentOf'=? OR payload->>'$.security.wallet'=? LIMIT 1").bind(id,id).first()) {
       throw new HttpError(409,'account_has_components');
     }
     const profile={kind:prior.role==='liability'?'liability':prior.ownership?.purpose==='investment'?'investment':'bank',
@@ -217,7 +217,7 @@ export class IncrementalLedger {
     if(head.mode==='restoring'||Number(legacy.results[0].revision)>0) throw new HttpError(409,'workspace_unavailable');
     const proof=await unpackMetadata(String(evidence.results[0].payload)) as Evidence;
     return {through:head.sequence,revision:head.revision,accounts:parseRows<JournalAccount>(chart.results as Row[]).sort((a,b)=>Number(Boolean(a.componentOf))-Number(Boolean(b.componentOf))),
-      evidence:proof.documents.length?proof:undefined,legacy:parseRows<unknown>(metadata.results as Row[])[0],
+      evidence:proof.documents.length||proof.marketHistory?.length||proof.watchlist!==undefined?proof:undefined,legacy:parseRows<unknown>(metadata.results as Row[])[0],
       originals:files.results.length?files.results as unknown as FileRecord[]:undefined};
   }
   restoredOriginal(record:FileRecord,revision:number) {
@@ -228,7 +228,8 @@ export class IncrementalLedger {
     const writes:LedgerStatement[]=[];
     if(evidence) {
       const ids=distinct([...evidence.links.map(link=>link.event),...evidence.batches.flatMap(batch=>batch.events),
-        ...evidence.decisions.flatMap(decision=>decision.event?[decision.event]:[])]);
+        ...evidence.decisions.flatMap(decision=>decision.event?[decision.event]:[]),
+        ...(evidence.transferReviews??[]).flatMap(item=>[...item.events,...item.legs.map(leg=>leg.event)])]);
       const rows=await this.db.prepare('SELECT payload FROM ledger_event WHERE id IN (SELECT value FROM json_each(?))')
         .bind(json(ids)).all<Row>();
       try {validateEvidence(evidence,{version:2,accounts:[],events:parseRows<JournalEvent>(rows.results)});}
@@ -267,17 +268,27 @@ export class IncrementalLedger {
     const keys=distinct(evidence.documents.flatMap(doc=>doc.rows?.map(bankSource)??[]));
     const identities=distinct([...evidence.links.map(link=>link.event),
       ...evidence.batches.flatMap(batch=>batch.events),
-      ...evidence.decisions.flatMap(item=>item.event?[item.event]:[])]);
+      ...evidence.decisions.flatMap(item=>item.event?[item.event]:[]),
+      ...(evidence.transferReviews??[]).flatMap(item=>[...item.events,...item.legs.map(leg=>leg.event)])]);
+    const pending=new Set(evidence.batches.filter(batch=>batch.status==='pending').flatMap(batch=>batch.documents));
+    const scopes=distinct(evidence.documents.flatMap(doc=>doc.rows?.filter(row=>row.review||pending.has(doc.id))
+      .map(row=>json([row.account,row.posted,row.amount]))??[]));
     const selected=this.db.prepare(`WITH picked AS (
       SELECT value AS id FROM json_each(?)
       UNION SELECT s.event_id AS id FROM json_each(?) k JOIN ledger_source s ON s.id=k.value
+      UNION SELECT e.id FROM json_each(?) k
+        JOIN ledger_event e ON e.posted=k.value->>'$[1]'
+        JOIN ledger_line l ON l.seq=e.seq AND l.account='account/'||(k.value->>'$[0]')
+        WHERE e.payload->>'$.sourceKeys[0]' LIKE 'manual/%'
+          AND EXISTS(SELECT 1 FROM json_each(e.payload,'$.postings') p
+            WHERE p.value->>'$.account'=l.account AND p.value->>'$.units'=k.value->>'$[2]')
     ), context AS (
       SELECT id FROM picked
       UNION SELECT e.id FROM picked JOIN ledger_event e ON e.reverses=picked.id
       UNION SELECT e.reverses FROM picked JOIN ledger_event e ON e.id=picked.id WHERE e.reverses IS NOT NULL
     )
     SELECT e.seq,e.payload FROM context JOIN ledger_event e ON e.id=context.id ORDER BY e.seq`)
-      .bind(json(identities),json(keys));
+      .bind(json(identities),json(keys),json(scopes));
     const [chart,matching]=await this.db.batch<Row&{seq?:number}>([
       this.db.prepare('SELECT payload FROM ledger_chart ORDER BY id'),selected
     ]);
@@ -301,6 +312,9 @@ export class IncrementalLedger {
   async evidenceBalances(documents:EvidenceDocument[]) {
     const ranges=documents.flatMap(doc=>doc.report?[{id:doc.id,account:'account/'+doc.report.account,
       currency:doc.report.currency,from:doc.report.from,to:doc.report.to}]:[]);
+    return this.rangeBalances(ranges);
+  }
+  async rangeBalances(ranges:Array<{id:string;account:string;currency:JournalAccount['currency'];from:string;to:string}>) {
     const balances=new Map(ranges.map(item=>[item.id,{opening:0n,movement:0n,available:false,hasEarlier:false}]));
     if(!ranges.length) return balances;
     const rows=await this.db.prepare(`SELECT r.value->>'$.id' AS id,d.day,d.units FROM json_each(?) r

@@ -1,19 +1,29 @@
 import {currencies,type Currency} from '../../core.ts';
 import {payroll,payrollTotals} from '../payroll.ts';
 import type {ExtractedDocument} from './bank.ts';
-import {amount,calendar,cellsFor,columns,field,lineText} from './layout.ts';
+import {amount,calendar,cellsFor,columns,field,lineText,namedColumns} from './layout.ts';
 import {UnsupportedLayout,type TextLine} from './pdf-text.ts';
 
+function matchingField(lines:TextLine[],labels:string[]) {
+  for(const label of labels) {
+    if(lines.some(line=>lineText(line).startsWith(label))) return field(lines,label);
+  }
+  throw new Error('invalidDocumentHeader');
+}
+
 export function ocbcWealth(lines:TextLine[]):ExtractedDocument {
-  if (!lines.some(line => /^OCBC Wealth Report$/i.test(lineText(line)))) throw new UnsupportedLayout();
-  const asOf = calendar(field(lines,'Report Date:'));
+  const imprint=lines.filter(line=>line.page===1).slice(0,30).map(lineText);
+  if(!imprint.some(line=>/^OCBC\b/i.test(line))||!lines.some(line=>
+    columns(line,['Account ID','Product','Currency','Reported Balance'])||
+    columns(line,['Account Number','Product','Currency','Balance']))) throw new UnsupportedLayout();
+  const asOf=calendar(matchingField(lines,['Report Date:','Statement Date:','As at:']));
   const positions:NonNullable<ExtractedDocument['wealth']>['positions'] = [];
   let edges:number[] | null = null;
   let page = 0;
   let row = 0;
   for (const line of lines) {
     if (line.page !== page) {page=line.page;row=0;edges=null;}
-    const found = columns(line,['Account ID','Product','Currency','Reported Balance']);
+    const found=columns(line,['Account ID','Product','Currency','Reported Balance'])??columns(line,['Account Number','Product','Currency','Balance']);
     if (found) {edges=found;continue;}
     if (/^(?:End of Wealth Report|Page \d+)/.test(lineText(line))) {edges=null;continue;}
     if (!edges) continue;
@@ -31,14 +41,16 @@ const payTypes = {
   'thirteenth month':'thirteenth','salary arrears':'arrears','deduction':'deduction'
 } as const;
 export function smrtPayslip(lines:TextLine[]):ExtractedDocument {
-  if (!lines.some(line => line.page === 1 && /^SMRT Payslip$/i.test(lineText(line)))) throw new UnsupportedLayout();
+  const imprint=lines.filter(line=>line.page===1).slice(0,30).map(lineText);
+  if(!imprint.some(line=>/^SMRT\b/i.test(line))||!imprint.some(line=>/\b(?:pay ?slip|salary statement|payroll statement)\b/i.test(line))) throw new UnsupportedLayout();
   if (lines.some(line => line.page !== 1)) throw new Error('unsupportedPayslipPages');
   const payLines = [];
   let edges:number[] | null = null;
   for (const line of lines) {
-    const found = columns(line,['Description','Work Month','Hours','Multiplier','Rate','Amount']);
+    const found=namedColumns(line,[['description','pay item','earnings description'],['work month','work period'],
+      ['hours','hours worked'],['multiplier','rate factor'],['rate','unit rate'],['amount','paid amount']]);
     if (found) {edges=found;continue;}
-    if (/^(?:Gross Pay:|Deductions:|Net Pay:|Page \d+)/.test(lineText(line))) {edges=null;continue;}
+    if (/^(?:Gross Pay:|Gross Earnings:|Deductions:|Net Pay:|Net Salary:|Page \d+)/.test(lineText(line))) {edges=null;continue;}
     if (!edges) continue;
     const [description,workMonth,hours,multiplier,rate,value] = cellsFor(line,edges);
     const type = payTypes[description.toLowerCase() as keyof typeof payTypes];
@@ -47,9 +59,9 @@ export function smrtPayslip(lines:TextLine[]):ExtractedDocument {
     payLines.push({type,workMonth,hours:hours || undefined,multiplier:multiplier || undefined,rate:rate || undefined,paid:String(paid)});
   }
   const slip = payroll.parse({
-    id:field(lines,'Payroll ID:'),currency:field(lines,'Currency:'),paidOn:{date:calendar(field(lines,'Paid On:'))},
-    bankReference:field(lines,'Bank Reference:'),gross:String(amount(field(lines,'Gross Pay:'))),
-    net:String(amount(field(lines,'Net Pay:'))),lines:payLines
+    id:field(lines,'Payroll ID:'),currency:field(lines,'Currency:'),paidOn:{date:calendar(matchingField(lines,['Paid On:','Payment Date:','Pay Date:']))},
+    bankReference:field(lines,'Bank Reference:'),gross:String(amount(matchingField(lines,['Gross Pay:','Gross Earnings:']))),
+    net:String(amount(matchingField(lines,['Net Pay:','Net Salary:']))),lines:payLines
   });
   const totals=payrollTotals(slip);
   if (totals.gross-totals.net !== amount(field(lines,'Deductions:'))) throw new Error('invalidPayslipDeductions');
