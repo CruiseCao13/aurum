@@ -1,0 +1,10 @@
+name = "aurum"
+compatibility_date = "2026-11-01"
+preview_urls = false
+
+# Cloudflare Access for the existing production hostname is managed in the dashboard.
+[build]
+command = "npm run build"
+
+[assets]
+directory = "./dist"
