@@ -23,3 +23,7 @@ Market and FX fixtures are synthetic. Open-source software licenses do not grant
 ## Round 4
 
 The static build includes Mozilla PDF.js `pdfjs-dist` 5.4.624 (Apache-2.0), including its worker and [license](public/licenses/pdfjs.txt). The optional local OCR script calls a separately installed Tesseract executable. The browser bundle does not distribute Tesseract or the ReportLab/Pillow fixture-generation tools.
+
+## Round 5 additions
+
+`jose` 6.2.3 (MIT) verifies signed Access claims in the Worker. The pinned Wrangler 4.168.0 and Workers types 5.20261127.1 (MIT or Apache-2.0) support local binding verification. Wrangler brings Miniflare 5.20261123.1-beta (MIT) to the local integration harness. These development tools are outside the distributed static ZIP. Moomoo API documentation was consulted for wire compatibility and authentication. No broker-supplied UI assets or account data are used. Market data terms require separate acceptance before any live feed.

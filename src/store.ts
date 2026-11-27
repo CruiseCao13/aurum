@@ -2,7 +2,7 @@ import {z} from 'zod';
 import {accounts, entries} from './fixtures.ts';
 import {currencies, expenseCategories, incomeCategories, isDate, kinds} from './core.ts';
 import type {Account, Entry} from './core.ts';
-import {bookSchema,restoreBook} from './finance/journal.ts';
+import {bookSchema,emptyBook,restoreBook} from './finance/journal.ts';
 import {evidenceSchema,validateEvidence} from './finance/evidence.ts';
 import {migrateLegacy} from './finance/migration.ts';
 import type {SavedSnapshot} from './ledger.ts';
@@ -27,7 +27,7 @@ const entry = z.strictObject({
   category:z.enum([...incomeCategories,...expenseCategories]).optional(),link:id.optional(),reverses:id.optional()
 }) satisfies z.ZodType<Entry>;
 const snapshot = z.strictObject({
-  id,date:day,recordedAt:z.iso.datetime(),source:z.literal('local-demo'),
+  id,date:day,recordedAt:z.iso.datetime(),source:z.enum(['local-demo','private-ledger']),
   balances:z.array(z.strictObject({account:id,currency,kind,opening:minor})),
   fx:z.strictObject({SGD:rate.optional(),USD:rate.optional(),CNY:rate.optional()})
 }) satisfies z.ZodType<SavedSnapshot>;
@@ -50,6 +50,10 @@ const stateSchema = z.strictObject({
 
 export type State = z.infer<typeof stateSchema>;
 export type StoragePort = Pick<Storage, 'getItem' | 'setItem'>;
+export function emptyState():State {
+  return {schema:1,prefs:{theme:'system',language:'system',currency:'SGD',privacy:false},
+    accounts:[],entries:[],journal:emptyBook(),history:[],feedback:[],snapshots:[]};
+}
 export function initial(): State {
   return {schema:1,prefs:{theme:'system',language:'system',currency:'SGD',privacy:false},accounts,entries,history:[],feedback:[],snapshots:[]};
 }

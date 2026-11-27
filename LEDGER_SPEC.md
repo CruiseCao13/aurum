@@ -21,3 +21,7 @@ Positive posting is a debit and negative posting is a credit. Each transaction b
 - Bank date drives reconstruction. Value date, original activity date with optional offset/zone, settlement time and correction timestamp remain independent fields. All demo display cutoffs use Singapore dates.
 
 See `tests/journal.test.ts` for SQLite rollback/reopen, uniqueness, 40 transfer-split cases, cross-month FX/fees, ownership and reversals. `tests/reconciliation.test.ts` exercises Level 1 evidence confirmation and recovery.
+
+## Round 5 persistence
+
+The same journal validator gates the Worker commit. D1 enforces unique event/source IDs and transactionally persists the same confirmed journal through relational mirrors. Revision and idempotency constraints prevent multiple devices from duplicating actions while keeping the history append-only. See [database](DATABASE_SPEC.md), [API](API_SPEC.md) and the Workerd integration test.

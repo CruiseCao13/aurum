@@ -22,3 +22,10 @@ Next decisions after the interactive demo opens: compare the three identity vari
 ## Round 4
 
 V0.2.4 adds text-PDF adapters for the independently tested DBS/POSB, OCBC and SMRT layouts, local screenshot observations, trusted account opening and coverage, grouped transfer matching and Level 1 review rules. Next, expand the synthetic layout corpus, add Tiger/Moomoo when adequate samples exist, and measure provider coverage before security acceptance and real data import.
+
+## Round 5 follow-through
+
+1. Await owner authorization for isolated Cloudflare D1, private R2 and Access audience verification. Exercise real hosted limits, concurrency, reload and an independent encrypted restore on synthetic data.
+2. Add smaller journal commands, paginated queries, bounded streaming archive and retention rehearsal before approving full historical migrations. Run 1K, 10K and 100K hosted workload targets without changing the deployed branch.
+3. Extend the synthetic import corpus, document identity-field minimization and run iPhone Safari/PWA safety tests before any controlled real statements.
+4. After official and owner validation, wire Moomoo quote-only consent and refresh, then assess separate read-only account sync. Keep the core shared for future iOS clients. See [iOS roadmap](IOS_ROADMAP.md).

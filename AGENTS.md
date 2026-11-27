@@ -35,3 +35,7 @@ Preserve the PR #2 branch and commit the audit, journal, import, reconciliation 
 ## Round 4 verification
 
 Keep the PR #3 base untouched. Report parser and matching denominators against checked-in synthetic data. Check PDF upload through the bundled same-origin worker in Chromium and WebKit. Package only verified static output. No real financial input or cloud configuration changes are part of synthetic verification.
+
+## Round 5 private foundation
+
+Keep the deployed branch and its Access policy intact. Validate private changes in isolated Workerd with synthetic identity and data. Prove D1 batch rollback, concurrent revision safety, exact replay and independent recovery. Production resources, real documents, paid services and actual broker consent require a separate owner decision. Preserve the private API and ledger compatibility through releases, and label browser emulation and hosted tests separately.

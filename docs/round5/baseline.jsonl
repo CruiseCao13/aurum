@@ -1,0 +1,3 @@
+{"count":1000,"analytics":{"medianMs":0.908,"worstMs":3.16},"history":{"medianMs":0.082,"worstMs":0.114},"rssMB":69.8}
+{"count":10000,"analytics":{"medianMs":9.923,"worstMs":18.314},"history":{"medianMs":1.033,"worstMs":2.484},"rssMB":97.4}
+{"count":100000,"analytics":{"medianMs":59.606,"worstMs":131.957},"history":{"medianMs":7.292,"worstMs":7.61},"rssMB":247.6}

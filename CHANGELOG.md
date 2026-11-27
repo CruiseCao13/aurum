@@ -36,3 +36,9 @@
 - Added PDF/CSV/image evidence links, explicit opening anchors and checked historical account balances.
 - Expanded transfer matching and added bulk confirmations, deferrals and user-confirmed classification rules.
 - Added a checked ZIP export for Cloudflare Workers Static Assets.
+
+## V0.3.0-alpha.1
+
+- Added an isolated private Worker API, Access JWT verification, D1 migrations and atomic/idempotent revision commits. Added private R2 document encryption and independently verifiable portable archives.
+- Added an online private UI, empty initial workspace, explicit pending and conflict states, refined type and reusable journal projections, and a waiting update notice for the synthetic PWA.
+- Added a dormant quote-only Moomoo adapter validated with synthetic replies and an iOS client roadmap. See [Round 5 verification](docs/ROUND5-VERIFICATION.md) for acceptance boundaries.

@@ -55,3 +55,7 @@ Evidence first, ledger first, automation first, exceptions only, and selection o
 ## Round 4 product scope
 
 Support deterministic, supported-layout text PDF extraction and local screenshot observations in V0.2.4. Treat unknown bank layouts and contradictory statements as exceptions. Verify first-period anchors and maintain Level 1 confirmations. The distributable is a static preview restricted to synthetic data pending storage, identity and security acceptance.
+
+## V0.3-alpha.1 private baseline
+
+Preserve the approved brand, themes, navigation and evidence workflow. The separate online private build starts empty, reads the authenticated server ledger and shows pending entries until D1 commits. Private totals use confirmed balances and never borrow demo FX, market holdings or trend points. For real financial files, hosted authentication, private document storage, backups and restore drills must pass before validation. See [database](DATABASE_SPEC.md), [release](RELEASE_SPEC.md) and [verification](docs/ROUND5-VERIFICATION.md).

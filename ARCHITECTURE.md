@@ -47,3 +47,7 @@ SQLite is the tested durable local candidate for a single-user private instance:
 ## V0.2.4 document intelligence
 
 Format adapters live in `src/finance/documents`, connecting PDF.js positional text to the existing evidence schema. `history.ts` validates documentary period coverage and controls explicit anchors. `transfer-plan.ts` produces verified groups for existing append-only movements, and `review.ts` handles atomic bulk decisions and narrowly scoped suggestions. The deployable ZIP is generated from an allowlist of Vite output by `scripts/package-static.py`.
+
+## V0.3-alpha.1 private cloud layer
+
+Workers serves the online private build and gates API requests using Access JWT plus owner-subject authorization. D1 persists one revisioned and fully validated workspace with append-only relational mirrors for the journal and evidence. Immutable originals live in private application-encrypted R2. The browser keeps private state in memory, uses exact revision checks and restores from the primary. The demo stays isolated and remains the deployed baseline. See [database](DATABASE_SPEC.md), [API](API_SPEC.md), [backup](BACKUP_RECOVERY_SPEC.md), [performance](PERFORMANCE_SPEC.md) and [release](RELEASE_SPEC.md). Hosting, capacity and real data acceptance are pending.

@@ -1,0 +1,73 @@
+Unit
+✔ confirmed batches post exact split, merged and cross-currency movements with no suspense (100.233505ms)
+ℹ tests 41
+ℹ suites 0
+ℹ pass 41
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 9271.598996
+
+Chromium and Linux WebKit regression
+  ✓  43 [webkit-iphone] › tests/app.spec.ts:243:1 › evidence-first workflow confirms once, opens exceptions, and shows the account statement (3.1s)
+  ✓  45 [webkit-iphone] › tests/app.spec.ts:313:1 › Round 4 bulk confirmation saves a scoped rule and requires confirmation for its suggestion (1.9s)
+  ✓  44 [webkit-iphone] › tests/app.spec.ts:275:1 › Round 4 PDF worker, three-format evidence, anchored history and reload work in the PWA (4.2s)
+
+  45 passed (1.2m)
+
+Private Worker and Linux WebKit
+(Use `node --trace-warnings ...` to show where the warning was created)
+Workerd/D1 migration, competing writers, rollback/retry, encrypted R2, restart and independently keyed restore passed.
+{"browser":"27.2","viewport":"390×844","timings":[{"type":"Income","pendingMs":7,"convergenceMs":31.3},{"type":"Expenses","pendingMs":3,"convergenceMs":5.6}]}
+✔ D1 Worker authentication, migration, guarded batches, replay, recovery and encrypted file restore (13777.958612ms)
+ℹ tests 1
+ℹ suites 0
+ℹ pass 1
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 14378.556335
+
+Private Worker and Chromium
+(Use `node --trace-warnings ...` to show where the warning was created)
+Workerd/D1 migration, competing writers, rollback/retry, encrypted R2, restart and independently keyed restore passed.
+{"browser":"156.0.8078.79","viewport":"390×844","timings":[{"type":"Income","pendingMs":7.7,"convergenceMs":28},{"type":"Expenses","pendingMs":2.5,"convergenceMs":6.8}]}
+✔ D1 Worker authentication, migration, guarded batches, replay, recovery and encrypted file restore (16038.427235ms)
+ℹ tests 1
+ℹ suites 0
+ℹ pass 1
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 16525.530469
+
+Static build packaging
+18 static files; index.html at archive root; 784708 bytes
+
+Private Wrangler dry run
+────────────────────
+✨ Read 25 files from the assets directory /tmp/aurum-private-dist
+Total Upload: 967.92 KiB / gzip: 158.53 KiB
+Your Worker has access to the following bindings:
+Binding                                         Resource
+env.LEDGER (aurum-local-synthetic)              D1 Database
+env.PRIVATE_FILES (aurum-local-synthetic)       R2 Bucket
+env.ASSETS                                      Assets
+env.APP_ORIGIN ("https://example.test")         Environment Variable
+
+--dry-run: exiting now.
+
+Explicit untrusted input regression in D1 and Linux WebKit
+{"browser":"27.2","viewport":"390×844","timings":[{"type":"Income","pendingMs":7,"convergenceMs":37},{"type":"Expenses","pendingMs":4,"convergenceMs":6.8}]}
+✔ D1 Worker authentication, migration, guarded batches, replay, recovery and encrypted file restore (15379.15126ms)
+ℹ tests 1
+ℹ suites 0
+ℹ pass 1
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 16257.451174

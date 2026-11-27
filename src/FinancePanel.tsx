@@ -11,7 +11,8 @@ import type {Key,Translate} from './labels.ts';
 
 type Format = (value:bigint,currency:Currency,original?:boolean) => string;
 type Model = {book:Book;evidence:Evidence;t:Translate;money:Format};
-type Props = Model & {accounts:Account[];accountName:(id:string) => string;commit:(book:Book,evidence:Evidence) => boolean};
+type Props = Model & {accounts:Account[];accountName:(id:string) => string;commit:(book:Book,evidence:Evidence) => Promise<boolean>;
+  privateMode:boolean;saveOriginal:(id:string,file:File,mime:string)=>Promise<void>};
 const fileStates:Record<FileResult['state'],Key> = {
   parsed:'fileParsed',unsupported:'fileUnsupported',duplicate:'fileDuplicate',failed:'fileFailed'
 };
@@ -20,7 +21,7 @@ const reasons:Record<Exception['reason'],Key> = {
   payroll:'unmatchedPayroll',unposted:'notPosted'
 };
 
-export function EvidenceCapture({book,evidence,t,money,accounts,accountName,commit}:Props) {
+export function EvidenceCapture({book,evidence,t,money,accounts,accountName,commit,privateMode,saveOriginal}:Props) {
   const [progress,setProgress] = useState<{total:number;files:FileResult[]} | null>(null);
   const [busy,setBusy] = useState(false);
   const [failure,setFailure] = useState<Key | null>(null);
@@ -32,11 +33,11 @@ export function EvidenceCapture({book,evidence,t,money,accounts,accountName,comm
   const activeDecisions = [...new Map(evidence.decisions.filter(decision => decision.action !== 'undo' && !undone.has(decision.id))
     .map(decision => [decision.item,decision])).values()];
   const hidden = new Set(activeDecisions.filter(item => item.action === 'defer').map(item => item.item));
-  const update = (run:() => {book:Book;evidence:Evidence}) => {
+  const update = async (run:() => {book:Book;evidence:Evidence}) => {
     setFailure(null);
     try {
       const next = run();
-      if (!commit(next.book,next.evidence)) setFailure('evidenceChanged');
+      if (!await commit(next.book,next.evidence)) setFailure('evidenceChanged');
     } catch (error) {
       setFailure(error instanceof Error && error.message === 'undoClassificationFirst' ? 'undoClassification' : 'invalidEvidence');
     }
@@ -48,9 +49,26 @@ export function EvidenceCapture({book,evidence,t,money,accounts,accountName,comm
     setBusy(true);
     setProgress({total:files.length,files:[]});
     try {
-      const next = await stageBatch(evidence,files,crypto.randomUUID(),new Date().toISOString(),result =>
-        setProgress(current => current && {...current,files:[...current.files,result]}));
-      if (next !== evidence && !commit(book,next)) setFailure('evidenceChanged');
+      const results:FileResult[]=[];
+      const next = await stageBatch(evidence,files,crypto.randomUUID(),new Date().toISOString(),result => {
+        results.push(result);
+        setProgress(current => current && {...current,files:[...current.files,result]});
+      });
+      if (next !== evidence && !await commit(book,next)) {setFailure('evidenceChanged');return;}
+      if(privateMode) {
+        let missingOriginal=false;
+        for(const [index,result] of results.entries()) {
+          const file=files[index];
+          const suffix=file.name.split('.').at(-1)?.toLowerCase();
+          const mime=suffix==='pdf' ? 'application/pdf' : suffix==='png' ? 'image/png' :
+            suffix==='jpeg' || suffix==='jpg' ? 'image/jpeg' : undefined;
+          if(result.document && mime) {
+            try {await saveOriginal(result.document,file,mime);}
+            catch {missingOriginal=true;}
+          }
+        }
+        if(missingOriginal) setFailure('cloudOriginal');
+      }
     } catch {setFailure('invalidEvidence');}
     finally {setBusy(false);}
   }
@@ -71,16 +89,16 @@ export function EvidenceCapture({book,evidence,t,money,accounts,accountName,comm
     <section className="panel">
       <h2 className="section-title">{t('evidenceTitle')}</h2>
       <div className="form">
-        <p className="muted">{t('evidenceIntro')}</p>
+        <p className="muted">{t(privateMode?'cloudEvidence':'evidenceIntro')}</p>
         <label className="file-trigger primary compact"><Upload size={17}/>{t('uploadEvidence')}
           <input type="file" aria-label={t('uploadEvidence')} accept=".csv,.json,.pdf,.png,.jpg,.jpeg,.webp" multiple disabled={busy}
             onChange={event => {const files = Array.from(event.currentTarget.files ?? []);event.currentTarget.value='';void upload(files);}}/>
         </label>
-        <div className="file-actions">
+        {!privateMode && <div className="file-actions">
           <a className="secondary compact" href="/samples/round3-bank.csv" download>{t('sampleStatement')}</a>
           <a className="secondary compact" href="/samples/round3-payroll.json" download>{t('samplePayroll')}</a>
           <a className="secondary compact" href="/samples/round3-balance.json" download>{t('sampleBalance')}</a>
-        </div>
+        </div>}
         {progress && <div aria-live="polite" className="evidence-progress">
           <p>{t('fileProgress')} {progress.files.length}/{progress.total}</p>
           <progress value={progress.files.length} max={progress.total} aria-label={t('fileProgress')}/>
@@ -191,7 +209,7 @@ export function EvidenceCapture({book,evidence,t,money,accounts,accountName,comm
 }
 
 export function AccountEvidence({book,evidence,t,money,account,accountName,onAnchor}:Model & {
-  account:Account;accountName:(id:string) => string;onAnchor:(documentId:string) => boolean
+  account:Account;accountName:(id:string) => string;onAnchor:(documentId:string) => Promise<boolean>
 }) {
   const [date,setDate]=useState('');
   const [anchorError,setAnchorError]=useState(false);
@@ -225,7 +243,7 @@ export function AccountEvidence({book,evidence,t,money,account,accountName,onAnc
           </>}
         </dl>
         {!sound && <p className="message error">{t('documentDifference')} · {doc.statementCheck!.mismatch.join(', ')}</p>}
-        {canAnchor(book,evidence,doc,singaporeDate()) && <button className="secondary compact" onClick={() => setAnchorError(!onAnchor(doc.id))}>{t('acceptOpening')}</button>}
+        {canAnchor(book,evidence,doc,singaporeDate()) && <button className="secondary compact" onClick={async () => setAnchorError(!await onAnchor(doc.id))}>{t('acceptOpening')}</button>}
         {anchorError && <p role="alert">{t('invalidEvidence')}</p>}
       </details>;
     })}

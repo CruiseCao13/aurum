@@ -135,7 +135,7 @@ export interface SavedSnapshot {
   recordedAt: string;
   balances: Array<Snapshot['balances'][number] & {account: string}>;
   fx: Partial<Record<Currency,string>>;
-  source: 'local-demo';
+  source: 'local-demo' | 'private-ledger';
 }
 export function takeSnapshot(id: string, date: string, recordedAt: string, accounts: Account[], entries: Entry[]): SavedSnapshot {
   const balances = accounts.filter(account => !account.archived).map(account => ({

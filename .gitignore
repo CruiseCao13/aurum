@@ -5,3 +5,8 @@ test-results/
 .env*
 *.sqlite*
 *.pem
+
+.wrangler/
+.dev.vars*
+
+.wrangler.private.toml

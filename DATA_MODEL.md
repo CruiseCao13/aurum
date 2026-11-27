@@ -17,3 +17,7 @@ SQLite integration tests use a temporary database with versioned DDL, transactio
 ## V0.2.4 additions
 
 Bank evidence can retain reported running balance, page/row/Y and explicit execution quote with source. Statement documents retain exact closing discrepancy and mismatched locators. Wealth reports hold original account balances without postings. Image observations identify image bytes by SHA-256 and link exact bank evidence at I1. Verified rules retain the originating decision ID, scope and disable timestamp. Existing backups are additive. Statement anchors are ordinary, auditable opening events with explicit source keys and evidence relations.
+
+## Round 5 private schema
+
+Migration `migrations/0001_private_ledger.sql` defines the singleton revision, guarded receipts, chart, events, exact decimal unit postings, source IDs, evidence links and stored-object index. State schema 1 remains the portable archive representation. The journal remains schema 2. Existing evidence and snapshot metadata stay in the authenticated revision. See [database](DATABASE_SPEC.md) and [backup](BACKUP_RECOVERY_SPEC.md).
