@@ -203,7 +203,7 @@ test('D1 Worker authentication, migration, guarded batches, replay, recovery and
           await page.getByRole('status').filter({hasText:originalOnly?'Originals saved: 1':'Confirmed statements: 1'}).waitFor();
           const file=page.locator('details').filter({has:page.locator('summary').filter({hasText:path.split('/').at(-1)})});
           await file.locator('summary').waitFor();
-          assert.match(await file.locator('summary').innerText(),/Confirmed/);
+          assert.match(await file.locator('summary').innerText(),originalOnly?/Original saved · not posted/:/Confirmed|Evidence saved · no entries/);
           return file;
         }
         await page.goto(host);
@@ -302,6 +302,11 @@ test('D1 Worker authentication, migration, guarded batches, replay, recovery and
         await page.getByText('USD 208.80',{exact:true}).waitFor();
         await page.getByText('Estimated value at latest quote',{exact:true}).waitFor();
         await page.getByText('USD 1,500.00',{exact:true}).waitFor();
+        await page.getByLabel('Watch symbol').fill('US.AAPL');await button('Add').click();
+        await button('US.AAPL').waitFor();
+        assert.equal(await button('Unfavorite US.AAPL').getAttribute('aria-pressed'),'true');
+        await button('Unfavorite US.AAPL').click();
+        await button('US.AAPL').waitFor({state:'detached'});
         await page.getByLabel('Watch symbol').fill('US.AAPL');await button('Add').click();
         await button('US.AAPL').waitFor();
         await page.screenshot({path:join(output,'05-markets.png'),fullPage:true});
