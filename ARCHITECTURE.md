@@ -51,3 +51,11 @@ Format adapters live in `src/finance/documents`, connecting PDF.js positional te
 ## V0.3-alpha.1 private cloud layer
 
 Workers serves the online private build and gates API requests using Access JWT plus owner-subject authorization. D1 persists one revisioned and fully validated workspace with append-only relational mirrors for the journal and evidence. Immutable originals live in private application-encrypted R2. The browser keeps private state in memory, uses exact revision checks and restores from the primary. The demo stays isolated and remains the deployed baseline. See [database](DATABASE_SPEC.md), [API](API_SPEC.md), [backup](BACKUP_RECOVERY_SPEC.md), [performance](PERFORMANCE_SPEC.md) and [release](RELEASE_SPEC.md). Hosting, capacity and real data acceptance are pending.
+
+## 纯本机私人工作区
+
+静态构建可以独立运行私人工作区。共用账本路由在本机直接执行；Worker 入口仍负责原有 Access、网络及权限验证。浏览器使用 sql.js 的 SQLite 和与 D1 相同的迁移、账本、报表及凭证逻辑。每次写入从同一修订的 SQLite 快照工作，将加密后账本、原件一起在 Dexie 事务中更新。事务内比较快照代号，拒绝其他标签页的并发覆盖。只在成功落盘后显示提交。每次保存重写状态快照，设备容量需单独验收。
+
+本机密码通过 PBKDF2-SHA-256 派生不可导出的 AES-256-GCM 密钥。每次加密有新的随机 nonce，认证上下文区分账本修订、原件和备份。浏览器只持久化密文和必要索引。密钥在内存中随锁定和关闭会话失效。清除站点数据后需从独立备份恢复。
+
+备份以单个 64 MiB 上限的 .aurum 文件交付，包含逻辑账本、原件、凭证和分类规则。恢复校验内容及哈希，在已知迁移的新 SQLite 数据库中重新计算派生财务数据，然后一次性替换本机账本。替换前自动保存一份同密码保护的本机恢复副本。Worker 分段备份格式仍由现有云工作区处理。 [验收记录](docs/IMPORT-PROGRESS.md)

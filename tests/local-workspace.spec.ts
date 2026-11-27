@@ -1,0 +1,105 @@
+import {chromium,expect,test,webkit,type Page} from '@playwright/test';
+import {mkdtemp,rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {bankHeader} from '../src/finance/evidence.ts';
+
+const password='synthetic device password';
+const backupPassword='synthetic archive password';
+const nav=(page:Page,name:string)=>page.getByRole('navigation').getByRole('link',{name,exact:true}).click();
+
+test('static private workspace reopens, works offline and restores ledger plus originals without an API',async({browserName,baseURL},info)=>{
+  test.setTimeout(100_000);
+  const root=await mkdtemp(join(tmpdir(),'aurum-static-profile-'));
+  const options={viewport:info.project.name==='desktop'?{width:1440,height:900}:{width:390,height:844},
+    isMobile:info.project.name!=='desktop',hasTouch:info.project.name!=='desktop',locale:'en-SG'};
+  const launch=(folder:string)=>browserName==='webkit'?
+    webkit.launchPersistentContext(folder,{...options,executablePath:process.env.WEBKIT_PATH}):
+    chromium.launchPersistentContext(folder,{...options,executablePath:process.env.CHROMIUM_PATH});
+  const context=await launch(join(root,'saved'));
+  try {
+    const page=context.pages()[0]??await context.newPage();
+    const requests:string[]=[];
+    context.on('request',request=>{if(new URL(request.url()).pathname.startsWith('/api/')) requests.push(request.url());});
+    await page.goto(baseURL+'/?ledger=local');
+    await page.getByLabel('Ledger password',{exact:true}).fill(password);
+    await page.getByLabel('Repeat ledger password').fill(password);
+    await page.getByRole('button',{name:'Create private ledger'}).click();
+    await page.getByRole('button',{name:'Add your first account'}).click();
+    const sheet=page.getByRole('dialog');
+    await sheet.getByLabel('Account name').fill('Synthetic device account');
+    await sheet.getByLabel('Opening balance').fill('20');
+    await sheet.getByRole('button',{name:'Save account'}).click();
+    await expect(page.locator('.net-number')).toContainText('20.00');
+
+    await nav(page,'Capture');
+    await page.getByRole('button',{name:'Manual entry'}).click();
+    await sheet.getByRole('button',{name:'Expense',exact:true}).click();
+    await sheet.getByLabel('Account',{exact:true}).selectOption({label:'Synthetic device account · SGD'});
+    await sheet.getByLabel('Amount',{exact:true}).fill('2');
+    await sheet.getByRole('button',{name:'Review entry',exact:true}).click();
+    await sheet.getByRole('button',{name:'Confirm',exact:true}).click();
+    await expect(page.getByText('Entry posted.',{exact:true})).toBeVisible();
+
+    const posted=new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Singapore',dateStyle:'short'}).format(new Date());
+    const source=bankHeader+'\nPOSB,device-test,LOCAL-001,'+posted+','+posted+',,SGD,5.21,income,Synthetic file entry,,';
+    const doc={name:'local-synthetic.csv',mimeType:'text/csv',buffer:Buffer.from(source)};
+    await page.getByLabel('Choose files').setInputFiles(doc);
+    await page.getByLabel('Statement account').selectOption({label:'Synthetic device account · SGD'});
+    await page.getByRole('button',{name:'Confirm import'}).click();
+    await expect(page.getByText('Confirmed statements: 1',{exact:true})).toBeVisible();
+    await nav(page,'Overview');
+    await expect(page.locator('.net-number')).toContainText('23.21');
+    await nav(page,'Settings');
+    await page.getByText('Backup and recovery',{exact:true}).click();
+    await page.getByLabel('New backup password').fill(backupPassword);
+    const download=page.waitForEvent('download');
+    await page.getByRole('button',{name:'Download encrypted backup'}).click();
+    const backup=join(root,'backup.aurum');
+    await (await download).saveAs(backup);
+    await page.evaluate(()=>navigator.serviceWorker.ready.then(()=>true));
+    assertNoRequests(requests);
+    await context.close();
+
+    const restarted=await launch(join(root,'saved'));
+    try {
+      await restarted.setOffline(true);
+      const offline=restarted.pages()[0]??await restarted.newPage();
+      await offline.goto(baseURL+'/?ledger=local');
+      await offline.getByLabel('Ledger password',{exact:true}).fill(password);
+      await offline.getByRole('button',{name:'Unlock ledger'}).click();
+      await expect(offline.locator('.net-number')).toContainText('23.21',{timeout:20_000});
+      await nav(offline,'Capture');
+      await offline.getByText('local-synthetic.csv',{exact:true}).click();
+      const exported=offline.waitForEvent('download');
+      await offline.getByRole('button',{name:'Download original'}).click();
+      expect(await (await exported).path()).toBeTruthy();
+    } finally {await restarted.close();}
+
+    const fresh=await launch(join(root,'fresh'));
+    try {
+      const offline=fresh.pages()[0]??await fresh.newPage();
+      await offline.goto(baseURL+'/?ledger=local');
+      await offline.getByLabel('Ledger password',{exact:true}).fill(password);
+      await offline.getByLabel('Repeat ledger password').fill(password);
+      await offline.getByRole('button',{name:'Create private ledger'}).click();
+      await nav(offline,'Settings');
+      await offline.getByText('Backup and recovery',{exact:true}).click();
+      await offline.getByLabel('Select a local backup').setInputFiles(backup);
+      await offline.getByLabel('Backup password',{exact:true}).fill(backupPassword);
+      await offline.getByRole('button',{name:'Verify backup'}).click();
+      await expect(offline.getByText(/Verified backup.*1 originals/)).toBeVisible();
+      await offline.getByLabel('Confirm with ledger password').fill(password);
+      await offline.getByRole('button',{name:'Replace and restore'}).click();
+      await nav(offline,'Overview');
+      await expect(offline.locator('.net-number')).toContainText('23.21');
+      await nav(offline,'Capture');
+      await offline.getByText('local-synthetic.csv',{exact:true}).click();
+      const restored=offline.waitForEvent('download');
+      await offline.getByRole('button',{name:'Download original'}).click();
+      expect(await (await restored).path()).toBeTruthy();
+    } finally {await fresh.close();}
+  } finally {await context.close().catch(()=>{});await rm(root,{recursive:true,force:true});}
+});
+
+function assertNoRequests(requests:string[]) {expect(requests).toEqual([]);}

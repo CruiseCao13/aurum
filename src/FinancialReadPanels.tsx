@@ -1,3 +1,4 @@
+import {LedgerOriginal} from './LedgerOriginal.tsx';
 import type {ExchangeSnapshot} from './finance/exchange-portfolio.ts';
 import {minor} from './finance/exchange.ts';
 import {useState,type FormEvent} from 'react';
@@ -105,7 +106,7 @@ export function TransactionPanel({chart,zh,format,revision,refresh}:{chart:Journ
           </div>}
           <button className="secondary compact" onClick={()=>void showProof(event.id)}>{tr('View evidence','查看凭证')}</button>
           {proof[event.id]?.map(link=><div key={link.document+link.locator}>
-            {link.available?<a className="secondary compact" href={'/api/v2/evidence/originals/'+link.document} download={link.name}>{link.name} · {link.locator}</a>:
+            {link.available?<LedgerOriginal className="secondary compact" id={link.document} name={link.name}>{link.name} · {link.locator}</LedgerOriginal>:
               <p className="muted">{link.name} · {link.locator} · {tr('Original unavailable','原件缺失')}</p>}
             {link.source&&<p className="muted">{link.source.reference}{link.source.counterparty?' · '+link.source.counterparty:''}
               {momentInstant(link.source.activity)?' · '+momentInstant(link.source.activity):''}</p>}
@@ -261,7 +262,7 @@ export function ReportPanel({zh,format,masked,currency}:{zh:boolean;format:Forma
             <p>{tr('Realized','已实现损益')} · {row.realized===null?'—':format(BigInt(row.realized),row.currency)}</p>
             <p>{tr('Unrealized','未实现损益')} · {row.unrealized===null?'—':format(BigInt(row.unrealized),row.currency)}</p>
             {row.status!=='verified'&&<p className="muted">{tr('Some cost history or valuation is unavailable.','缺少部分成本历史或同日估值。')}</p>}
-            <a className="secondary compact" href={'/api/v2/evidence/originals/'+row.source} download>{row.sourceKind==='exchange'?tr('Source package','来源数据包'):tr('Source statement','原始结单')}</a>
+            <LedgerOriginal className="secondary compact" id={row.source}>{row.sourceKind==='exchange'?tr('Source package','来源数据包'):tr('Source statement','原始结单')}</LedgerOriginal>
           </div>
         </details>)}
         {report.categories.length>0&&<h4 className="section-title">{tr('Expenses by category','分类支出')}</h4>}

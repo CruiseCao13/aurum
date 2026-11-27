@@ -44,3 +44,7 @@ Use the three bundled samples in Capture to exercise evidence upload, explicit c
 ## V0.2.4 static ZIP
 
 After `npm ci`, run `npm run build` and `python scripts/package-static.py /path/to/aurum-v0.2.4.zip`. See [the Cloudflare upload guide](docs/PREVIEW.md) and [document evidence and acceptance](docs/ROUND4-VERIFICATION.md).
+
+### On-device private build
+
+`npm run build:local` builds the encrypted private workspace for an HTTPS static host. The build contains its SQLite WASM and document engines. First run creates an empty encrypted ledger and uses the same five workspace pages as the online edition. No cloud setup is required. Backups are portable .aurum files and use a password chosen during download. Existing Worker deployments use the unchanged incremental build command. [Architecture and format](ARCHITECTURE.md)

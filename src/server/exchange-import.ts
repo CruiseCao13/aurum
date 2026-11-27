@@ -1,7 +1,7 @@
 import type {LedgerStorage} from './ledger-storage.ts';
 import {IncrementalLedger,type Move} from './incremental.ts';
 import {UnifiedEvidence} from './unified-evidence.ts';
-import {Files} from './archive.ts';
+import type {OriginalFiles} from './archive.ts';
 import {sha256} from './crypto.ts';
 import {HttpError} from './state.ts';
 import {exchangeVersion} from '../finance/exchange-schema.ts';
@@ -33,7 +33,7 @@ export class ExchangeImport {
   async preview(bytes:Uint8Array<ArrayBuffer>,name:string) {
     return (await this.plan(bytes,name)).preview;
   }
-  async commit(move:Move,bytes:Uint8Array<ArrayBuffer>,name:string,files:Files) {
+  async commit(move:Move,bytes:Uint8Array<ArrayBuffer>,name:string,files:OriginalFiles) {
     const repeat=await this.ledger.replay(move);
     if(repeat) return repeat;
     const plan=await this.plan(bytes,name);

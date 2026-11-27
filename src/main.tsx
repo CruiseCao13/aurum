@@ -1,4 +1,4 @@
-import {useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode} from 'react';
+import {lazy, Suspense, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode} from 'react';
 import {createRoot} from 'react-dom/client';
 import {ArrowDownLeft, ArrowRight, ArrowUpRight, Building2, ChartNoAxesCombined, ChevronRight, CirclePlus, Coins, Eye, EyeOff, Layers3, Landmark, Search, Settings2, Upload, Wallet, X} from 'lucide-react';
 import {asOf, balance, convert, currencies, expenseCategories, fixtureFx, incomeCategories, kinds, parseAmount, singaporeDate, valuation, type Account, type Currency, type Entry, type Kind} from './core.ts';
@@ -701,4 +701,9 @@ function App({leaveDemo}:{leaveDemo?:()=>void}={}) {
     </Modal>}
   </div>;
 }
-createRoot(document.getElementById('root')!).render(cloudMode && import.meta.env.VITE_AURUM_INCREMENTAL === 'true' ? <IncrementalWorkspace demo={exit=><App leaveDemo={exit}/>}/> : <App/>);
+const ownDevice=!cloudMode&&(import.meta.env.VITE_AURUM_LOCAL==='true'||new URLSearchParams(location.search).get('ledger')==='local');
+const LocalWorkspace=lazy(()=>import('./LocalWorkspace.tsx'));
+createRoot(document.getElementById('root')!).render(ownDevice?
+  <Suspense fallback={<main className="login"><div className="login-card"><BrandIcon large/></div></main>}>
+    <LocalWorkspace demo={exit=><App leaveDemo={exit}/>}/>
+  </Suspense>:cloudMode && import.meta.env.VITE_AURUM_INCREMENTAL === 'true' ? <IncrementalWorkspace demo={exit=><App leaveDemo={exit}/>}/> : <App/>);

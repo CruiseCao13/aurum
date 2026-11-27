@@ -44,3 +44,9 @@ The V0.8 staging gate uses `@sparticuz/chromium` 158.0.0 (MIT) as a test-only de
 - Monopoly `6f7e6881` · AGPL-3.0. Consulted bank and provider structure. The distribution contains no Monopoly code or models. [Pinned license](https://github.com/benjamin-awd/monopoly/blob/6f7e688125a556cc191b221e42568644e47a3740/LICENSE)
 - Tesseract.js 7.0.0 and Tesseract Core 7.0.0 · Apache-2.0. The local worker and core retain [JS](public/licenses/tesseract-js.txt), [core](public/licenses/tesseract-core.txt), [worker](public/licenses/tesseract-worker.txt) and [runtime dependency notices](public/licenses/tesseract-dependencies.txt). [Upstream source](https://github.com/naptha/tesseract.js/tree/a1ca80d)
 - English integer LSTM data · npm distribution package `@tesseract.js-data/eng` 1.0.0 (MIT package metadata), with [Apache-2.0 model license](public/licenses/tesseract-model.txt). The worker, core and English model are served from the application origin. [Model repository](https://github.com/tesseract-ocr/tessdata_best)
+
+## On-device private ledger
+
+- Dexie 4.4.4 · Apache-2.0 · [notice](public/licenses/dexie.txt).
+- sql.js 1.17.0 · MIT · [notice](public/licenses/sql-js.txt). Bundles SQLite as WebAssembly. SQLite itself is public domain.
+- fast-check and fake-indexeddb are development-only packages. Their licenses are shipped with their packages; they are outside the static runtime.

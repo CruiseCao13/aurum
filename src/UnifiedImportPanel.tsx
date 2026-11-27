@@ -1,3 +1,4 @@
+import {LedgerOriginal} from './LedgerOriginal.tsx';
 import {CheckCircle2,FileText,Upload} from 'lucide-react';
 import {useEffect,useRef,useState,type ChangeEvent} from 'react';
 import {BankPdfCheck} from './BankPdfCheck.tsx';
@@ -335,7 +336,7 @@ export function UnifiedImportPanel({revision,refresh,zh,format,chart,newAccount,
             const sourceMismatch=!!doc.statementCheck?.mismatch.length;
             const ledgerMismatch=batch.status==='confirmed'&&report?.result?.status==='unresolved';
             return <div key={doc.id}>
-              {context.originals.includes(doc.id)?<a className="secondary compact" href={'/api/v2/evidence/originals/'+doc.id} download={doc.name}>{tr('Download original','下载原件')}</a>:
+              {context.originals.includes(doc.id)?<LedgerOriginal className="secondary compact" id={doc.id} name={doc.name}>{tr('Download original','下载原件')}</LedgerOriginal>:
                 <p className="muted">{tr('Original unavailable','原件缺失')}</p>}
               <p>{doc.status==='parsed'?
                 doc.brokerage?tr(doc.brokerage.broker+' · '+doc.brokerage.fills.length+' executions',doc.brokerage.broker+' · '+doc.brokerage.fills.length+' 笔成交'):

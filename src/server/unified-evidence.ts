@@ -2,7 +2,7 @@ import {packMetadata,unpackMetadata} from './evidence-metadata.ts';
 import {z} from 'zod';
 import type {LedgerSession,LedgerStorage} from './ledger-storage.ts';
 import type {FileRecord} from './repository.ts';
-import {Files,maxUnifiedFileBytes,supportedFile} from './archive.ts';
+import {type OriginalFiles,maxUnifiedFileBytes,supportedFile} from './archive.ts';
 import {decode,sha256} from './crypto.ts';
 import {HttpError} from './state.ts';
 import {bankRows,documentSchema,geometryBankParser,emptyEvidence,evidenceSchema,rowLocator,stageBatch,validateEvidence,type Evidence} from '../finance/evidence.ts';
@@ -105,7 +105,7 @@ export class UnifiedEvidence {
     if(encoder.encode(raw).length>maxMetadata) throw new HttpError(413,'evidence_metadata_limit');
     return this.db.prepare('INSERT INTO ledger_legacy_metadata VALUES (1,?)').bind(raw);
   }
-  async stage(move:Move,raw:unknown,files:Files) {
+  async stage(move:Move,raw:unknown,files:OriginalFiles) {
     const prior=await this.ledger.replay(move);
     if(prior) return prior;
     const input=stageSchema.safeParse(raw);
@@ -233,7 +233,7 @@ export class UnifiedEvidence {
       legacy:{accounts:result.book.accounts.slice(book.accounts.length),events:result.book.events.slice(book.events.length)}
     });
   }
-  async migrate(move:Move,state:State,originals:Array<{file:FileRecord;bytes:Uint8Array<ArrayBuffer>}>,files:Files) {
+  async migrate(move:Move,state:State,originals:Array<{file:FileRecord;bytes:Uint8Array<ArrayBuffer>}>,files:OriginalFiles) {
     const replay=await this.ledger.replay(move);
     if(replay) return replay;
     if((await this.ledger.head()).mode!=='empty'||await this.ledger.isLegacy()) throw new HttpError(409,'migration_requires_empty_workspace');

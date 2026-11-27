@@ -1,0 +1,120 @@
+import 'fake-indexeddb/auto';
+import assert from 'node:assert/strict';
+import {readdirSync,readFileSync} from 'node:fs';
+import {test} from 'node:test';
+import fc from 'fast-check';
+import initSqlJs from 'sql.js';
+import {BrowserLedgerStorage} from '../src/local/sqlite.ts';
+import {LocalDatabase,LocalVault} from '../src/local/vault.ts';
+import {decryptBackup,encryptBackup} from '../src/local/backup.ts';
+import {IncrementalLedger} from '../src/server/incremental.ts';
+import {accountKey,systemAccount} from '../src/finance/journal.ts';
+import {pair} from '../src/finance/operations.ts';
+import {singaporeDate} from '../src/core.ts';
+import {bankHeader,prepareEvidenceFile} from '../src/finance/evidence.ts';
+import {base64} from '../src/server/crypto.ts';
+
+const migrations=readdirSync('migrations').filter(name=>/^\d+_.*\.sql$/.test(name)).sort().map(name=>readFileSync('migrations/'+name,'utf8'));
+const sql=await initSqlJs();
+const phrase='synthetic test passphrase';
+const at=new Date().toISOString(),posted=singaporeDate(new Date(at));
+const account={id:accountKey('test'),label:'Synthetic example',role:'asset' as const,currency:'SGD' as const,
+  ownership:{registration:[],beneficial:'personal' as const,ppm:1_000_000,scope:'included' as const,purpose:'cash'}};
+
+const request=(path:string,body?:unknown,revision?:number,key:string=crypto.randomUUID())=>new Request('https://local.invalid/api/v2'+path,body===undefined?{}:{
+  method:'POST',body:JSON.stringify(body),headers:{'Content-Type':'application/json','If-Match':'"'+revision+'"','Idempotency-Key':key}
+});
+const send=(vault:LocalVault,path:string,body?:unknown,revision?:number,key?:string)=>vault.dispatch(path.split('?')[0],request(path,body,revision,key));
+
+test('browser SQLite migrates earlier on-device schema and rolls back a failed batch',async()=>{
+  const early=new BrowserLedgerStorage(sql,migrations.slice(0,7));
+  const raw=early.snapshot();
+  early.close();
+  const db=new BrowserLedgerStorage(sql,migrations,raw);
+  try {
+    assert.ok(db.migrated);
+    assert.equal(db.scalar('PRAGMA user_version'),migrations.length);
+    const session=db.withSession();
+    await assert.rejects(session.batch([
+      session.prepare("UPDATE ledger_head SET revision=11"),
+      session.prepare('INSERT INTO missing_table VALUES (1)')
+    ]));
+    assert.equal((await new IncrementalLedger(db).head()).revision,0);
+  } finally {db.close();}
+});
+
+test('local vault encrypts bank evidence and supports CAS, idempotency, backup and isolated recovery',async()=>{
+  const name='aurum-test-'+crypto.randomUUID();
+  let db=new LocalDatabase(name);
+  try {
+    const vault=await LocalVault.open(db,sql,migrations,phrase,true);
+    const other=await LocalVault.open(db,sql,migrations,phrase);
+    const opening=await send(vault,'/commands',{accounts:[account],events:[]},0);
+    assert.equal(opening.status,200,await opening.text());
+    assert.equal((await send(other,'/commands',{accounts:[{...account,id:accountKey('stale')}],events:[]},0)).status,409);
+    const csv=bankHeader+'\nPOSB,test,REF-100,'+posted+','+posted+',,SGD,4.21,income,Private synthetic receipt,,';
+    const {bytes,digest,document}=await prepareEvidenceFile(new File([csv],'sample.csv'),at);
+    const draft={document,batch:'paper',mime:'text/csv',bytes:base64(new Uint8Array(bytes)),account:account.id};
+    const stage=await send(vault,'/evidence/stage',draft,1);
+    assert.equal(stage.status,200,await stage.text());
+    const key=crypto.randomUUID();
+    const confirm={action:'confirm',id:'paper'};
+    assert.equal((await send(vault,'/evidence/action',confirm,2,key)).status,200);
+    assert.equal((await (await send(vault,'/evidence/action',confirm,2,key)).json()).replayed,true);
+    assert.equal((await send(vault,'/evidence/stage',{...draft,batch:'repeat'},3)).status,409);
+    const encrypted=(await db.originals.get(digest))!;
+    assert.ok(!new TextDecoder().decode(encrypted.ciphertext).includes('Private synthetic receipt'));
+    assert.ok(!new TextDecoder().decode((await db.vault.get('ledger'))!.ciphertext).includes(account.label));
+    const archive=await encryptBackup(await vault.exportPacket(),phrase);
+    const broken=new Uint8Array(await archive.arrayBuffer());broken[broken.length-1]^=1;
+    await assert.rejects(decryptBackup(new Blob([broken]),phrase));
+    await assert.rejects(decryptBackup(archive,'incorrect backup password'));
+    vault.lock();
+    assert.equal((await send(vault,'/overview?month='+posted.slice(0,7))).status,423);
+    db.close();
+    db=new LocalDatabase(name);
+    await assert.rejects(LocalVault.open(db,sql,migrations,'incorrect vault password'));
+    const reopened=await LocalVault.open(db,sql,migrations,phrase);
+    const source=(await decryptBackup(archive,phrase)).data;
+    assert.equal(source.book.events.length,1);
+    assert.equal(source.evidence.links.length,1);
+    assert.equal(await (await send(reopened,'/evidence/originals/'+digest)).text(),csv);
+
+    const second=new LocalDatabase(name+'-restore');
+    try {
+      const restore=await LocalVault.open(second,sql,migrations,phrase,true);
+      await restore.replace(source,await restore.restorePoint(),phrase);
+      assert.equal(await (await send(restore,'/evidence/originals/'+digest)).text(),csv);
+      const report=await (await send(restore,'/reports?from='+posted+'&to='+posted)).json();
+      assert.equal(report.currencies[0].net,'421');
+      assert.equal(report.currencies[0].income,'421');
+      assert.ok(await restore.hasRecovery());
+      await restore.recoverPrevious(phrase);
+      assert.equal((await (await send(restore,'/overview?month='+posted.slice(0,7))).json()).sequence,0);
+      await restore.recoverPrevious(phrase);
+      assert.equal(await (await send(restore,'/evidence/originals/'+digest)).text(),csv);
+    } finally {await second.delete();}
+  } finally {await db.delete();}
+});
+
+test('exact postings, transfer invariance and historical correction survive a SQLite snapshot',async()=>{
+  await fc.assert(fc.asyncProperty(fc.bigInt({min:1n,max:10n**18n}),fc.bigInt({min:1n,max:10n**18n}),async (amount,replacement)=>{
+    const storage=new BrowserLedgerStorage(sql,migrations);
+    const another={...account,id:accountKey('second')};
+    const other=systemAccount('income','SGD','income/manual');
+    const ledger=new IncrementalLedger(storage);
+    const entry=pair({id:'in',posted,recordedAt:at,sourceKeys:['manual/in']},'income',account,other,amount);
+    const transfer=pair({id:'transfer',posted,recordedAt:at,sourceKeys:['manual/transfer']},'transfer',another,account,amount);
+    await ledger.commit({id:'initial',revision:0,hash:'initial'},{accounts:[account,another,other],events:[entry,transfer]});
+    await ledger.changeManualEntry({id:'correction',revision:1,hash:'corrected'},entry.id,{amount:String(replacement),posted,memo:'Corrected entry'});
+    const copy=new BrowserLedgerStorage(sql,migrations,storage.snapshot());
+    storage.close();
+    try {
+      const result=await new IncrementalLedger(copy).overview(posted.slice(0,7));
+      assert.equal(result.sequence,4);
+      assert.equal(result.monthly.find(item=>item.kind==='income')?.units,String(replacement));
+      assert.ok(!result.monthly.some(item=>item.kind==='expense'));
+      assert.equal(result.balances.filter(item=>[account.id,another.id].includes(item.account)).reduce((sum,item)=>sum+BigInt(item.units),0n),replacement);
+    } finally {copy.close();}
+  }),{numRuns:18});
+});

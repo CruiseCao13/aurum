@@ -31,7 +31,12 @@ export function supportedFile(bytes:Uint8Array,mime:string,limit=maxFileBytes) {
   }
   return mime==='image/jpeg' && signature([255,216,255]);
 }
-export class Files {
+export interface OriginalFiles {
+  save(file:FileRecord,bytes:Uint8Array<ArrayBuffer>):Promise<void>;
+  read(file:FileRecord):Promise<Uint8Array<ArrayBuffer>>;
+}
+
+export class Files implements OriginalFiles {
   private readonly bucket:R2Bucket;
   private readonly encryption:Encryption;
   private readonly limit:number;

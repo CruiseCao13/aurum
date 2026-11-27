@@ -1,3 +1,4 @@
+import {LedgerOriginal} from './LedgerOriginal.tsx';
 import type {ExchangeSnapshot} from './finance/exchange-portfolio.ts';
 import {minor} from './finance/exchange.ts';
 import {useEffect,useRef,useState,type FormEvent,type ReactNode} from 'react';
@@ -29,15 +30,15 @@ const monthNow=()=>singaporeDate().slice(0,7);
 const prefsKey='aurum.private.preferences';
 const field=(data:FormData,key:string)=>String(data.get(key)??'').trim();
 
-function preferences():Preferences {
+function preferences(local=false):Preferences {
   const defaults:Preferences={language:'system',theme:'system',currency:'SGD',masked:false,watchlist:[]};
   try {
-    const saved=JSON.parse(localStorage.getItem(prefsKey)??'null');
+    const saved=JSON.parse(localStorage.getItem(local?prefsKey+'.local':prefsKey)??'null');
     if(!saved) return defaults;
     return {language:['system','en','zh'].includes(saved.language)?saved.language:defaults.language,
       theme:['system','light','dark','aurum'].includes(saved.theme)?saved.theme:defaults.theme,
       currency:currencies.includes(saved.currency)?saved.currency:defaults.currency,masked:saved.masked===true,
-      watchlist:Array.isArray(saved.watchlist)?saved.watchlist.filter((symbol:unknown)=>typeof symbol==='string'&&/^[A-Z]{2}\.[A-Z0-9][A-Z0-9.\-]{0,18}$/.test(symbol)).slice(0,20):[]};
+      watchlist:!local&&Array.isArray(saved.watchlist)?saved.watchlist.filter((symbol:unknown)=>typeof symbol==='string'&&/^[A-Z]{2}\.[A-Z0-9][A-Z0-9.\-]{0,18}$/.test(symbol)).slice(0,20):[]};
   } catch {return defaults;}
 }
 function money(units:bigint,code:Currency,numbers:Intl.NumberFormat) {
@@ -45,9 +46,9 @@ function money(units:bigint,code:Currency,numbers:Intl.NumberFormat) {
   return (units<0n?'−':'')+code+' '+numbers.format(BigInt(whole))+'.'+fraction;
 }
 
-export function IncrementalWorkspace({demo}:{demo:(exit:()=>void)=>ReactNode}) {
+export function IncrementalWorkspace({demo,local}:{demo:(exit:()=>void)=>ReactNode;local?:{data:ReactNode;lock:()=>void}}) {
   const [tab,setTab]=useState(currentTab);
-  const [prefs,setPrefs]=useState(preferences);
+  const [prefs,setPrefs]=useState(()=>preferences(Boolean(local)));
   const [view,setView]=useState<LedgerView|null>(null);
   const [sheet,setSheet]=useState<Sheet|null>(null);
   const [selected,setSelected]=useState('');
@@ -105,7 +106,7 @@ export function IncrementalWorkspace({demo}:{demo:(exit:()=>void)=>ReactNode}) {
   useEffect(()=>{
     if(!demoOpen) {document.documentElement.lang=zh?'zh-Hans':'en';document.documentElement.dataset.theme=prefs.theme;}
   },[demoOpen,zh,prefs.theme]);
-  useEffect(()=>{try {localStorage.setItem(prefsKey,JSON.stringify(prefs));}catch { /* Use preferences in memory. */ }},[prefs]);
+  useEffect(()=>{try {localStorage.setItem(local?prefsKey+'.local':prefsKey,JSON.stringify(local?{...prefs,watchlist:[]}:prefs));}catch { /* Use preferences in memory. */ }},[prefs,local]);
   useEffect(()=>{void load();},[]);
   const revision=view?.revision;
   useEffect(()=>{
@@ -380,7 +381,7 @@ export function IncrementalWorkspace({demo}:{demo:(exit:()=>void)=>ReactNode}) {
         {tab==='markets'&&<WorkspaceMarkets tr={tr} masked={prefs.masked} format={format} watchlist={prefs.watchlist} setWatchlist={watchlist=>changePrefs({watchlist})}
           importFiles={statementImport} newAccount={()=>navigate('assets')} revision={view.revision} ledgerBalance={groups(eligible.filter(row=>kindOf(row)==='investment'&&view.balances.some(amount=>amount.account===row.id)))}/>}
         {tab==='settings'&&<WorkspaceSettings prefs={prefs} setPrefs={changePrefs} tr={tr} openDemo={enterDemo}
-          connections={()=>navigate('markets')} showReadiness={openReadiness} signOut={()=>open('logout')} onReset={next=>{setView(next);setRecent(null);setReturns([]);setBrokerSnapshots([]);setStatement(null);setConflict(false);}}/>}
+          connections={()=>navigate('markets')} showReadiness={openReadiness} localData={local?.data} signOut={local?local.lock:()=>open('logout')} onReset={next=>{setView(next);setRecent(null);setReturns([]);setBrokerSnapshots([]);setStatement(null);setConflict(false);}}/>}
       </div>
     </main>
     {sheet&&<WorkspaceSheet title={operation?tr('Review','核对'):title} tr={tr} close={close}>
@@ -432,7 +433,7 @@ function AccountEvidenceDetail({id,currency,zh,format,openImport}:{id:string;cur
   },[id]);
   return <section className="account-evidence-detail"><h3>{tr('Statements and balance history','账单与历史余额')}</h3>
     {rows?.length?rows.map(row=><div className="row" key={row.id}>
-      <span className="row-label">{row.original?<a className="text-action" href={'/api/v2/evidence/originals/'+row.id} download={row.name}>{row.name}</a>:row.name}
+      <span className="row-label">{row.original?<LedgerOriginal className="text-action" id={row.id} name={row.name}>{row.name}</LedgerOriginal>:row.name}
         <small>{row.to} · {row.status==='verified'?tr('Reconciled','已对账'):row.status==='unresolved'?tr('Needs review','待核对'):tr('Pending','待确认')}</small></span>
       <strong className="row-value">{format(BigInt(row.closing),currency)}</strong>
     </div>):<p className="muted">{failed?tr('Statements could not be loaded.','暂时无法加载账单。'):rows?tr('Upload a statement to check recorded balances.','上传账单可核对历史余额。'):tr('Loading statements…','正在加载账单…')}</p>}

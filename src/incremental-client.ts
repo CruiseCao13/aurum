@@ -1,6 +1,11 @@
 import type {LedgerPage,LedgerPort,LedgerView} from './finance/incremental.ts';
 
-export async function requestV2<T>(path:string,init?:RequestInit,transport:typeof fetch=fetch):Promise<T> {
+let localTransport:typeof fetch|undefined;
+export function installLocalTransport(transport:typeof fetch) {localTransport=transport;}
+export function isLocalLedger() {return !!localTransport;}
+export function workspaceFetch(input:RequestInfo|URL,init?:RequestInit) {return (localTransport??fetch)(input,init);}
+
+export async function requestV2<T>(path:string,init?:RequestInit,transport:typeof fetch=workspaceFetch):Promise<T> {
     const controller=init?.signal?null:new AbortController();
     const timer=controller?setTimeout(()=>controller.abort(),24_000):undefined;
     try {
@@ -14,7 +19,7 @@ export async function requestV2<T>(path:string,init?:RequestInit,transport:typeo
       return await response.json() as T;
     } finally {clearTimeout(timer);}
 }
-export function ledgerHttp(transport:typeof fetch=fetch):LedgerPort {
+export function ledgerHttp(transport:typeof fetch=workspaceFetch):LedgerPort {
   const request=<T>(path:string,init?:RequestInit)=>requestV2<T>(path,init,transport);
   return {
     overview:(month)=>request<LedgerView>('overview?'+new URLSearchParams({month})),
@@ -71,6 +76,9 @@ export function describeLedgerError(error:unknown,zh:boolean) {
   if(error.code==='invalid_account') return text('This account change is not allowed. Check the name and account type.','无法保存此账户更改。请核对名称和账户类型。');
   if(error.code==='invalid_posting') return text('The ledger could not verify this entry. Check the date, amount and accounts.','无法核对这笔交易。请检查日期、金额和账户。');
   if(error.code==='statement_account_mismatch') return text('Choose an active account with the same currency as the statement.','请选择与账单币种相同的未归档账户。');
+  if(error.code==='local_locked') return text('Unlock your on-device ledger first.','请先解锁本机账本。');
+  if(error.code==='local_storage_limit') return text('This device could not save the change. The ledger is unchanged.','设备存储空间不足，账本未变更。');
+  if(error.code==='local_storage_failed') return text('This device could not read or save the ledger.','此设备无法读取或写入账本。');
   const detail=error.detail?' · '+error.detail:'';
   if(['storage_unavailable','encryption_unavailable','r2_get_failed','r2_put_failed'].includes(error.code??'')) return text(
     'Private document storage is unavailable. Your file has not been posted.','私有文件存储暂不可用，文件未入账。')+(detail||' · '+error.code);

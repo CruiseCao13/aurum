@@ -1,3 +1,4 @@
+import {LedgerOriginal} from './LedgerOriginal.tsx';
 import {ArrowUpRight,ChartNoAxesCombined,ChevronRight,Plus,Star,Trash2} from 'lucide-react';
 import {useEffect,useState,type FormEvent} from 'react';
 import type {Currency} from './core.ts';
@@ -99,7 +100,7 @@ export function WorkspaceMarkets({tr,masked,format,watchlist,setWatchlist,import
           <dd><span>{format(mark,row.currency)}</span><small>{tr('Using the quantity from ','持仓数量来自 ')+row.asOf}</small></dd>
         </div></dl>}
         {quoteRow(row.symbol)}
-        <a className="text-action" href={'/api/v2/evidence/originals/'+row.source} download>{row.sourceKind==='exchange'?tr('Download source package','下载来源数据包'):tr('Open source statement','打开原始结单')}<ArrowUpRight size={15}/></a>
+        <LedgerOriginal className="text-action" id={row.source}>{row.sourceKind==='exchange'?tr('Download source package','下载来源数据包'):tr('Open source statement','打开原始结单')}<ArrowUpRight size={15}/></LedgerOriginal>
       </details>;})}</div>
     </section>}
     {!!snapshots.length&&<section className="finance-section"><h2>{tr('Tiger statements','Tiger 结单摘要')}</h2>
