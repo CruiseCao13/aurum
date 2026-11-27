@@ -11,9 +11,9 @@ import {exportJWK, generateKeyPair, SignJWT} from 'jose';
 import {emptyState} from '../src/server/state.ts';
 import {append, balancesOn} from '../src/finance/journal.ts';
 import {migrateLegacy} from '../src/finance/migration.ts';
-import {bankHeader,stageBatch} from '../src/finance/evidence.ts';
+import {bankHeader,stageBatch,emptyEvidence} from '../src/finance/evidence.ts';
 import {confirmBatch,decide,exceptions} from '../src/finance/reconciliation.ts';
-import {valueOn} from '../src/finance/operations.ts';
+import {exchange,movement,valueOn} from '../src/finance/operations.ts';
 
 const host='http://127.0.0.1:3195';
 const issuer='https://synthetic.cloudflareaccess.com';
@@ -223,6 +223,199 @@ test('D1 Worker authentication, migration, guarded batches, replay, recovery and
     assert.deepEqual(Buffer.from(await restored.arrayBuffer()),fixture);
     assert.equal((await change(recovered,'restore',1,backup,{method:'POST',type:'application/octet-stream'})).status,409);
     console.log('Workerd/D1 migration, competing writers, rollback/retry, encrypted R2, restart and independently keyed restore passed.');
+
+    // Exercise the unified UI data plane against real local Worker/D1/R2 requests.
+    migrate('unified-source');
+    const old=boot('unified-source');
+    const priorState=emptyState();
+    priorState.accounts=[
+      {id:'overseas',name:'Synthetic SGD',kind:'bank',currency:'SGD',opening:'120000'},
+      {id:'reserve',name:'Synthetic USD',kind:'bank',currency:'USD',opening:'0'}
+    ];
+    const opening=migrateLegacy(priorState.accounts,[]);
+    const [sgd,usd]=[opening.accounts[0],opening.accounts[1]];
+    const send=movement({id:'test-send',posted:'2026-11-16',recordedAt:asOf,sourceKeys:['test/send']},'send',sgd,'synthetic-fx',10000n);
+    const convert=exchange({id:'test-fx',posted:'2026-11-16',recordedAt:asOf,sourceKeys:['test/fx']},'synthetic-fx','SGD','USD',10000n,7400n,'0.74','synthetic');
+    const receive=movement({id:'test-receive',posted:'2026-11-17',recordedAt:asOf,sourceKeys:['test/receive']},'receive',usd,'synthetic-fx',7400n);
+    const reserve=append(opening,[...send.accounts,...convert.accounts,...receive.accounts],[...send.events,...convert.events,...receive.events]);
+    const pdf=()=>new File([fixture],'synthetic-posb.pdf');
+    const priorEvidence=await stageBatch(emptyEvidence(),[pdf()],'old-batch',asOf,()=>{});
+    const reconciled=confirmBatch(reserve,priorEvidence,'old-batch',asOf);
+    const legacyUnified={...priorState,journal:reconciled.book,evidence:reconciled.evidence,
+      snapshots:[{id:'synthetic-oct',date:'2026-10-31',recordedAt:asOf,source:'private-ledger',
+        balances:[{account:'overseas',currency:'SGD',kind:'bank',opening:'120000'}],fx:{SGD:'1000000'}}]};
+    assert.equal((await change(old,'migrate',0,legacyUnified,{method:'POST'})).status,200);
+    assert.equal((await change(old,'files/'+fileId,1,fixture,{type:'application/pdf'})).status,201);
+    const oldArchive=await (await request(old,'backup',{headers:headers()})).text();
+    assert.equal((await read(old)).state.journal.events.length,reconciled.book.events.length);
+
+    migrate('unified-target');
+    const unified=boot('unified-target',randomBytes(32).toString('base64'),'unified-file');
+    const r7=(hosted,path,init={})=>hosted.dispatchFetch(host+'/api/v2/'+path,init);
+    const get7=(hosted,path)=>r7(hosted,path,{headers:headers()});
+    const write7=(hosted,path,revision,body,method='POST',contentType='application/json')=>r7(hosted,path,{
+      method,headers:{...headers(),Origin:host,'X-Aurum-Intent':'write','If-Match':`"${revision}"`,
+        'Idempotency-Key':randomUUID(),'Content-Type':contentType},
+      body:body===undefined?undefined:contentType==='application/json'?JSON.stringify(body):body
+    });
+    async function ok(response,status=200) {
+      const raw=await response.text();
+      assert.equal(response.status,status,raw);
+      return JSON.parse(raw);
+    }
+    const converted=await ok(await write7(unified,'migrate',0,oldArchive,'POST','application/octet-stream'));
+    assert.equal(converted.revision,1);
+    assert.equal((await r7(unified,'evidence/originals/'+fileId)).status,401);
+    assert.equal((await get7(unified,'evidence/originals/'+fileId)).headers.get('cache-control'),'private, no-store');
+    assert.deepEqual(Buffer.from(await (await get7(unified,'evidence/originals/'+fileId)).arrayBuffer()),fixture);
+    const initial7=await ok(await get7(unified,'overview?month=2026-11'));
+    const expected=balancesOn(reconciled.book);
+    assert.equal(initial7.sequence,reconciled.book.events.length);
+    for(const row of initial7.balances) assert.equal(row.units,String(expected.get(row.account)));
+    const oldRange=await ok(await get7(unified,'reports?from=2026-10-01&to=2026-11-16'));
+    const inTransit=reconciled.book.accounts.find(row=>row.currency==='USD'&&row.role==='transit');
+    assert.equal(balancesOn(reconciled.book,'2026-11-16').get(inTransit.id),7400n);
+    assert.equal(oldRange.currencies.find(row=>row.currency==='USD').assets,'7400');
+    const imported=await ok(await get7(unified,'evidence'));
+    assert.deepEqual(imported.evidence.links,legacyUnified.evidence.links);
+    assert.equal((await write7(unified,'migrate',1,oldArchive,'POST','application/octet-stream')).status,409);
+
+    const overlapped=readFileSync('tests/fixtures/round4/overlap.csv');
+    const csv=new File([overlapped],'overlap.csv');
+    const overlap=await stageBatch(emptyEvidence(),[csv],'new-overlap',asOf,()=>{});
+    const stage={batch:'new-overlap',mime:'text/csv',bytes:overlapped.toString('base64'),document:overlap.documents[0]};
+    assert.equal((await ok(await write7(unified,'evidence/stage',1,stage))).revision,2);
+    assert.equal((await write7(unified,'evidence/stage',2,stage)).status,409);
+    assert.equal((await ok(await write7(unified,'evidence/action',2,{action:'confirm',id:stage.batch}))).revision,3);
+    assert.equal((await ok(await get7(unified,'overview?month=2026-11'))).sequence,initial7.sequence);
+    const timedHeader=bankHeader+',activity_time,activity_zone,posted_time,posted_zone,settled_date,settled_time,settled_zone';
+    const timed=Buffer.from(timedHeader+'\n'+[
+      'POSB','overseas','ROUND7-TIMED','2026-11-19','2026-11-20','','SGD','-15.05','unknown','Synthetic timed expense','','',
+      '2026-11-19T07:05:31+08:00','Asia/Singapore','2026-11-20T12:16:58+08:00','Asia/Singapore','2026-11-21','',''
+    ].join(',')+'\n'+' '.repeat(280_000));
+    assert.ok(timed.length>256*1024);
+    const typed=await stageBatch(emptyEvidence(),[new File([timed],'timed.csv')],'timed',asOf,()=>{});
+    assert.equal(typed.documents.length,1);
+    assert.equal((await ok(await write7(unified,'evidence/stage',3,{batch:'timed',mime:'text/csv',bytes:timed.toString('base64'),document:typed.documents[0]}))).revision,4);
+    assert.equal((await ok(await write7(unified,'evidence/action',4,{action:'confirm',id:'timed'}))).revision,5);
+    const review7=await ok(await get7(unified,'evidence'));
+    const unknown=review7.exceptions.find(row=>row.reason==='unknown'&&row.row.reference==='ROUND7-TIMED');
+    assert.ok(unknown);
+    assert.equal((await ok(await write7(unified,'evidence/action',5,{action:'resolve',id:unknown.id,choice:'expense'}))).revision,6);
+    const tradeSearch=await ok(await get7(unified,'transactions?search=ROUND7-TIMED&currency=SGD&account=account%2Foverseas'));
+    assert.equal(tradeSearch.events.length,1);
+    assert.equal(tradeSearch.events[0].event.dates.activity.instant,'2026-11-19T07:05:31+08:00');
+    assert.equal(tradeSearch.events[0].event.dates.booking.instant,'2026-11-20T12:16:58+08:00');
+    assert.deepEqual(tradeSearch.events[0].event.dates.settled,{date:'2026-11-21'});
+    const report7=await ok(await get7(unified,'reports?from=2026-11-01&to=2026-11-27'));
+    assert.equal(report7.currencies.find(row=>row.currency==='SGD').expenses,'3991');
+
+    let currentRevision=6;
+    for(const [id,parts] of [
+      ['cross-send',['POSB','overseas','R7-X-FROM','2026-11-23','2026-11-23','','SGD','-20.00','transfer','Synthetic cross-account send','reserve','R7-CROSS','0.74','synthetic']],
+      ['cross-receive',['Tiger','reserve','R7-X-TO','2026-11-24','2026-11-24','','USD','14.80','transfer','Synthetic cross-account receipt','overseas','R7-CROSS','','']]
+    ]) {
+      const file=Buffer.from(bankHeader+',fx_rate,fx_source\n'+parts.join(','));
+      const parsed=await stageBatch(emptyEvidence(),[new File([file],id+'.csv')],id,asOf,()=>{});
+      currentRevision=(await ok(await write7(unified,'evidence/stage',currentRevision,{
+        batch:id,mime:'text/csv',document:parsed.documents[0],bytes:file.toString('base64')
+      }))).revision;
+      currentRevision=(await ok(await write7(unified,'evidence/action',currentRevision,{action:'confirm',id}))).revision;
+    }
+    const fxSearch=await ok(await get7(unified,'transactions?kind=exchange'));
+    assert.equal(fxSearch.events.length,2);
+    assert.equal(fxSearch.events[0].event.fx.received,'1480');
+    const reportAfterFX=await ok(await get7(unified,'reports?from=2026-11-01&to=2026-11-27'));
+    assert.equal(reportAfterFX.currencies.find(row=>row.currency==='SGD').expenses,'3991');
+    assert.equal(reportAfterFX.currencies.find(row=>row.currency==='USD').income,'0');
+
+    const archive7=await ok(await write7(unified,'archives',currentRevision,undefined),201);
+    migrate('unified-restore');
+    const cloned=boot('unified-restore',randomBytes(32).toString('base64'),'restored-file');
+    const fileArchiveRoot=join(temporary,'unified-portable');
+    mkdirSync(join(fileArchiveRoot,archive7.id),{recursive:true,mode:0o700});
+    for(let part=0,revision=0;part<archive7.parts;part++) {
+      if(part) await ok(await write7(unified,'archives/'+archive7.id+'/'+part,currentRevision,undefined,'PUT'));
+      const raw=await (await get7(unified,'archives/'+archive7.id+'/'+part)).text();
+      writeFileSync(join(fileArchiveRoot,archive7.id,part+'.ae1'),raw,{mode:0o600});
+      const applied=await ok(await write7(cloned,'restore/'+archive7.id+'/'+part,revision,raw,'PUT','application/octet-stream'));
+      revision=applied.revision;
+      if(part===0) assert.equal((await get7(cloned,'evidence/originals/'+fileId)).status,409);
+    }
+    assert.deepEqual((await ok(await get7(cloned,'evidence'))).evidence,(await ok(await get7(unified,'evidence'))).evidence);
+    assert.deepEqual((await ok(await get7(cloned,'overview?month=2026-11'))).balances,(await ok(await get7(unified,'overview?month=2026-11'))).balances);
+    assert.deepEqual(Buffer.from(await (await get7(cloned,'evidence/originals/'+fileId)).arrayBuffer()),fixture);
+    const archivedMeta=await (await cloned.getD1Database('LEDGER')).prepare('SELECT payload FROM ledger_legacy_metadata').first('payload');
+    assert.deepEqual(JSON.parse(archivedMeta).snapshots,legacyUnified.snapshots);
+    const offline7=join(temporary,'round7-offline.sqlite');
+    const restore7=execFileSync(process.execPath,['scripts/restore-segments.ts',fileArchiveRoot,archive7.id,keyPath,offline7],{encoding:'utf8'});
+    assert.equal(JSON.parse(restore7).events,(await ok(await get7(unified,'overview?month=2026-11'))).sequence);
+    assert.deepEqual(readFileSync(join(offline7+'.originals',fileId)),fixture);
+    console.log('Unified V1 migration, historical FX transit, authenticated PDF original, repeat import, timed large CSV, cross-account FX, report and segmented original recovery passed.');
+
+    if(process.env.AURUM_UNIFIED_BROWSER) {
+      migrate('unified-browser');
+      const live=boot('unified-browser',fileKey,'f1',true);
+      await live.ready;
+      const account={id:'account/overseas',label:'Synthetic POSB',role:'asset',currency:'SGD',
+        ownership:{registration:[],beneficial:'personal',ppm:1000000,scope:'included',purpose:'cash'}};
+      await ok(await write7(live,'commands',0,{accounts:[account],events:[]}));
+      const {chromium,webkit}=await import('@playwright/test');
+      const browser=process.env.AURUM_WEBKIT?await webkit.launch({executablePath:process.env.WEBKIT_PATH}):
+        await chromium.launch({executablePath:process.env.CHROMIUM_PATH});
+      try {
+        const output=process.env.EVIDENCE_DIR??'test-results/unified';
+        mkdirSync(output,{recursive:true});
+        const context=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true,
+          extraHTTPHeaders:headers(),locale:'en-SG',colorScheme:'light',reducedMotion:'reduce'});
+        const page=await context.newPage();
+        page.setDefaultTimeout(10000);
+        const start=performance.now();
+        await page.goto(host);
+        await page.getByRole('button',{name:'Open workspace'}).click();
+        await page.locator('.net-number').waitFor();
+        const openMs=+(performance.now()-start).toFixed(1);
+        await page.locator('nav a[href="#capture"]').click();
+        await page.getByRole('button',{name:'Import statements'}).click();
+        await page.locator('input[type=file]').setInputFiles('tests/fixtures/round4/posb-monthly.pdf');
+        await page.getByText(/Saved 1 files/).waitFor();
+        await page.locator('summary').filter({hasText:'posb-monthly.pdf'}).click();
+        await page.getByText('4 extracted transaction rows',{exact:true}).waitFor();
+        await page.screenshot({path:join(output,'01-pdf-review.png')});
+        const accepted=performance.now();
+        await page.getByRole('button',{name:'Confirm statement'}).click();
+        await page.getByText('Ledger updated.',{exact:true}).waitFor();
+        const postMs=+(performance.now()-accepted).toFixed(1);
+        await page.locator('nav a[href="#overview"]').click();
+        assert.equal(await page.locator('.net-number').textContent(),'SGD 351.54');
+        await page.getByRole('button',{name:'Personal statement'}).click();
+        await page.getByRole('button',{name:'Generate statement'}).click();
+        await page.locator('#financial-report').getByText('SGD 376.40',{exact:true}).waitFor();
+        await page.screenshot({path:join(output,'02-personal-statement.png'),fullPage:true});
+        await page.locator('nav a[href="#assets"]').click();
+        await page.getByRole('button',{name:'All transactions'}).click();
+        await page.getByRole('button',{name:'Show transactions'}).click();
+        await page.locator('summary').filter({hasText:'SALARY Synthetic'}).click();
+        await page.getByRole('button',{name:'View evidence'}).click();
+        await page.getByRole('link',{name:/posb-monthly.pdf/}).waitFor();
+        assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth-document.documentElement.clientWidth),0);
+        await page.screenshot({path:join(output,'03-transaction-evidence.png'),fullPage:true});
+        const desktop=await browser.newPage({viewport:{width:1280,height:900},extraHTTPHeaders:headers(),locale:'en-SG',
+          colorScheme:'light',reducedMotion:'reduce'});
+        await desktop.goto(host);
+        await desktop.getByRole('button',{name:'Open workspace'}).click();
+        await desktop.getByRole('button',{name:'Personal statement'}).click();
+        await desktop.getByRole('button',{name:'Generate statement'}).click();
+        await desktop.locator('#financial-report').waitFor();
+        await desktop.screenshot({path:join(output,'04-desktop-report.png'),fullPage:true});
+        if(!process.env.AURUM_WEBKIT) {
+          await desktop.evaluate(()=>document.body.classList.add('print-financial-report'));
+          await desktop.pdf({path:join(output,'synthetic-personal-statement.pdf'),format:'A4',printBackground:true});
+        }
+        console.log(JSON.stringify({unifiedBrowser:browser.version(),localOpenMs:openMs,statementConfirmAndRefreshMs:postMs}));
+      } finally {await browser.close();}
+    }
+
     if(process.env.AURUM_CLOUD_BROWSER) {
       migrate('browser');
       const live=boot('browser',fileKey,'f1',true);

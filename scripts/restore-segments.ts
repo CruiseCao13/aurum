@@ -1,4 +1,4 @@
-import {open,readFile,stat} from 'node:fs/promises';
+import {mkdir,open,readFile,stat,writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {Encryption} from '../src/server/crypto.ts';
 import {IncrementalLedger} from '../src/server/incremental.ts';
@@ -22,11 +22,16 @@ async function restore(folder:string,id:string,keyFile:string,output:string) {
   await file.close();
   const storage=new LocalLedgerStorage(output);
   try {
-    for(const name of ['0001_private_ledger.sql','0002_incremental_ledger.sql']) {
+    for(const name of ['0001_private_ledger.sql','0002_incremental_ledger.sql','0004_unified_evidence.sql']) {
       storage.execute(await readFile(new URL('../migrations/'+name,import.meta.url),'utf8'));
     }
     const ledger=new IncrementalLedger(storage);
-    const runner=new SegmentedRestorer(ledger,key);
+    let originalDir=false;
+    const runner=new SegmentedRestorer(ledger,key,{async save(record,bytes) {
+      const folder=output+'.originals';
+      if(!originalDir) {await mkdir(folder,{mode:0o700});originalDir=true;}
+      await writeFile(join(folder,record.id),bytes,{mode:0o600,flag:'wx'});
+    }});
     const start=await runner.restoreHeader(id,header);
     let revision=start.revision;
     for(let part=1;part<start.parts;part++) revision=(await runner.restorePart(id,part,await read(part),revision)).revision;

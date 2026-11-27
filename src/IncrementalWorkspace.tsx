@@ -1,5 +1,7 @@
 import {useEffect,useMemo,useRef,useState,type FormEvent} from 'react';
 import {ArrowRight,ChartNoAxesCombined,CirclePlus,Layers3,Settings2,Wallet} from 'lucide-react';
+import {ReportPanel,TransactionPanel} from './FinancialReadPanels.tsx';
+import {UnifiedImportPanel} from './UnifiedImportPanel.tsx';
 import {QuotePanel} from './QuotePanel.tsx';
 import {BrandIcon} from './Brand.tsx';
 import {asDecimal,currencies,parseAmount,singaporeDate,type Currency} from './core.ts';
@@ -26,6 +28,9 @@ function owned(id:string,label:string,currency:Currency):JournalAccount {
 
 export function IncrementalWorkspace() {
   const [tab,setTab]=useState(currentTab);
+  const [showReports,setShowReports]=useState(false);
+  const [showTransactions,setShowTransactions]=useState(false);
+  const [showImport,setShowImport]=useState(false);
   const [view,setView]=useState<LedgerView|null>(null);
   const [language,setLanguage]=useState<Language>('system');
   const [theme,setTheme]=useState<Theme>('system');
@@ -133,7 +138,9 @@ export function IncrementalWorkspace() {
     const data=new FormData(event.currentTarget);
     const name=note(data,'name'),code=note(data,'currency') as Currency;
     if(!name||!currencies.includes(code)) return;
-    const item=owned(crypto.randomUUID(),name,code);
+    const alias=note(data,'alias');
+    if(alias&&!/^[a-zA-Z0-9_.:-]{1,80}$/.test(alias)) {setError(t('invalidAccount'));return;}
+    const item=owned('account/'+(alias||crypto.randomUUID()),name,code);
     setProposal({id:crypto.randomUUID(),command:{accounts:[item],events:[]},label:name});
   }
   function capture(event:FormEvent<HTMLFormElement>) {
@@ -185,6 +192,9 @@ export function IncrementalWorkspace() {
               <strong className="row-value">{format(BigInt(row.units),row.currency)}</strong></div>)
               :<p className="section-title muted">{tr('No activity this month','本月暂无交易')}</p>}
           </section>
+          <div className="form"><button className="secondary" aria-expanded={showReports} onClick={()=>setShowReports(value=>!value)}>
+            {tr('Personal statement','个人财报')}</button></div>
+          {showReports&&<ReportPanel zh={zh} format={format} masked={masked}/>}
         </>}
         {tab==='assets'&&<>
           <section className="panel"><h2 className="section-title">{t('assets')}</h2>
@@ -209,12 +219,16 @@ export function IncrementalWorkspace() {
           <section className="panel incremental-section"><h2 className="section-title">{tr('Add a cash account','添加现金账户')}</h2>
             <form className="form" onSubmit={create}>
               <label>{t('name')}<input name="name" required maxLength={80}/></label>
+              <label>{tr('Statement account alias (optional)','账单账户别名（可选）')}<input name="alias" maxLength={80}/></label>
               <label>{t('currency')}<select name="currency" defaultValue={currency}>{currencies.map(code=><option key={code}>{code}</option>)}</select></label>
               <button className="primary" disabled={pending||needsSync}>{t('review')}</button>
             </form>
           </section>
+          <div className="form"><button className="secondary" aria-expanded={showTransactions} onClick={()=>setShowTransactions(value=>!value)}>
+            {tr('All transactions','全部交易')}</button></div>
+          {showTransactions&&<TransactionPanel chart={chart} zh={zh} format={format}/>}
         </>}
-        {tab==='capture'&&<section className="panel"><h2 className="section-title">{t('capture')}</h2>
+        {tab==='capture'&&<><section className="panel"><h2 className="section-title">{t('capture')}</h2>
           <form className="form" onSubmit={capture} key={captureReset}>
             <div className="segments" role="group" aria-label={t('capture')}>{(['income','expense','transfer'] as const).map(item=>
               <button key={item} type="button" aria-pressed={captureType===item} onClick={()=>setCaptureType(item)}>{t(item)}</button>)}</div>
@@ -223,7 +237,11 @@ export function IncrementalWorkspace() {
             <label>{t('amount')}<input name="amount" inputMode="decimal" required maxLength={13}/></label>
             <label>{t('note')}<input name="memo" maxLength={120}/></label>
             <button className="primary" disabled={!cash.length||pending||needsSync}>{t('review')}</button>
-          </form></section>}
+          </form></section>
+          <div className="form"><button className="secondary" aria-expanded={showImport} onClick={()=>setShowImport(value=>!value)}>
+            {tr('Import statements','导入账单')}</button></div>
+          {showImport&&<UnifiedImportPanel zh={zh} masked={masked} chart={chart} revision={view.revision} refresh={async()=>setView(await ledger.overview(currentMonth()))}/>}
+        </>}
         {tab==='markets'&&<QuotePanel zh={zh} masked={masked}/>}
         {tab==='settings'&&<section className="panel"><h2 className="section-title">{t('settings')}</h2>
           <label className="setting-row">{t('theme')}<select value={theme} onChange={event=>setTheme(event.target.value as Theme)}>

@@ -31,7 +31,7 @@ const snapshot = z.strictObject({
   balances:z.array(z.strictObject({account:id,currency,kind,opening:minor})),
   fx:z.strictObject({SGD:rate.optional(),USD:rate.optional(),CNY:rate.optional()})
 }) satisfies z.ZodType<SavedSnapshot>;
-const stateSchema = z.strictObject({
+export const stateSchema = z.strictObject({
   schema:z.literal(1),
   journal:bookSchema.optional(),
   evidence:evidenceSchema.optional(),

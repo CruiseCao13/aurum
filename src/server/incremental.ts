@@ -1,13 +1,15 @@
 import type {LedgerSession,LedgerStatement,LedgerStorage} from './ledger-storage.ts';
 import {singaporeDate} from '../core.ts';
-import {append,type JournalAccount,type JournalEvent} from '../finance/journal.ts';
+import {append,type Book,type JournalAccount,type JournalEvent} from '../finance/journal.ts';
 import {commandSchema,pageLimit,type FlowKind,type LedgerCommand,type LedgerPage,type LedgerView} from '../finance/incremental.ts';
+import {validateEvidence,type Evidence} from '../finance/evidence.ts';
+import type {FileRecord} from './repository.ts';
 import {HttpError} from './state.ts';
 
-type Head={revision:number;sequence:number;mode:'empty'|'active'|'restoring';restore_id:string|null;restore_part:number;restore_hash:string|null;restore_through:number|null;restore_chart_parts:number|null};
+type Head={revision:number;sequence:number;mode:'empty'|'active'|'restoring';restore_id:string|null;restore_part:number;restore_hash:string|null;restore_through:number|null;restore_chart_parts:number|null;restore_metadata:string};
 type Receipt={revision:number;digest:string};
 type Row={payload:string};
-type Move={id:string;hash:string;revision:number};
+export type Move={id:string;hash:string;revision:number};
 type Restore={id:string;part:number;hash:string;final:boolean};
 const json=JSON.stringify;
 const monthPattern=/^\d{4}-(0[1-9]|1[0-2])$/;
@@ -27,7 +29,7 @@ export class IncrementalLedger {
   async isLegacy() {
     return (await this.db.prepare('SELECT revision FROM workspace').first<number>('revision')??0)>0;
   }
-  private async requireReadable() {
+  async assertReadable() {
     const [head,legacy]=await Promise.all([this.head(),this.isLegacy()]);
     if(head.mode==='restoring') throw new HttpError(409,'restore_in_progress');
     if(legacy) throw new HttpError(409,'legacy_workspace');
@@ -49,7 +51,7 @@ export class IncrementalLedger {
       balances:balances.results as unknown as LedgerView['balances'],monthly:monthly.results as unknown as LedgerView['monthly']};
   }
   async activity(input:{before?:number;through?:number;account?:string;limit?:number}):Promise<LedgerPage> {
-    const head=await this.requireReadable();
+    const head=await this.assertReadable();
     const through=input.through??head.sequence;
     const before=input.before??through+1;
     const limit=input.limit??50;
@@ -87,22 +89,26 @@ export class IncrementalLedger {
     if(record.digest!==move.hash || record.revision!==move.revision+1) throw new HttpError(409,'idempotency_conflict');
     return {revision:record.revision,replayed:true};
   }
-  async commit(move:Move,input:unknown,restore?:Restore) {
+  async commit(move:Move,input:unknown,restore?:Restore,extra?:{
+    writes:LedgerStatement[]; legacy?:LedgerCommand; empty?:boolean
+  }) {
     const existing=await this.replay(move);
     if(existing) return existing;
     const head=await this.head();
+    if(extra?.empty&&(head.mode!=='empty'||head.revision!==0)) throw new HttpError(409,'migration_requires_empty_workspace');
     if(head.revision!==move.revision) throw new HttpError(409,'revision_conflict');
     if(restore ? head.mode!=='restoring'||head.restore_id!==restore.id||head.restore_part+1!==restore.part
       : head.mode==='restoring') throw new HttpError(409,'restore_conflict');
     if(head.mode==='empty' && await this.isLegacy()) throw new HttpError(409,'legacy_workspace');
     const parse=commandSchema.safeParse(input);
-    if(!parse.success && !restore?.final) throw new HttpError(422,'invalid_command');
-    const command=parse.success?parse.data:{accounts:[],events:[]};
+    if(!parse.success && !restore?.final && !extra) throw new HttpError(422,'invalid_command');
+    const command=extra?.legacy??(parse.success?parse.data:{accounts:[],events:[]});
     const writes=await this.plan(command,head.sequence,Boolean(restore));
+    if(restore?.final) await this.verifyTransit();
     const statements=[this.db.prepare('INSERT INTO ledger_receipt VALUES(?,?,?,?)').bind(move.id,head.revision+1,move.hash,head.mode),
-      ...writes,
-      this.db.prepare('UPDATE ledger_head SET revision=revision+1,sequence=sequence+?,mode=?,restore_id=?,restore_part=?,restore_hash=?')
-        .bind(command.events.length,restore&&!restore.final?'restoring':'active',restore?.id??null,restore?.part??0,restore?.hash??null)];
+      ...writes,...(extra?.writes??[]),
+      this.db.prepare("UPDATE ledger_head SET revision=revision+1,sequence=sequence+?,mode=?,restore_id=?,restore_part=?,restore_hash=?,restore_metadata=CASE WHEN ? THEN '{}' ELSE restore_metadata END")
+        .bind(command.events.length,restore&&!restore.final?'restoring':'active',restore?.id??null,restore?.part??0,restore?.hash??null,restore?.final?1:0)];
     try {await this.db.batch(statements);}
     catch(error) {
       const replay=await this.replay(move);
@@ -116,27 +122,85 @@ export class IncrementalLedger {
   }
   /** A backup fixes both the account chart and append-only sequence in one transaction. */
   async backupStart() {
-    const [header,legacy,chart]=await this.db.batch<Record<string,unknown>>([
+    const [header,legacy,chart,evidence,metadata,files]=await this.db.batch<Record<string,unknown>>([
       this.db.prepare('SELECT * FROM ledger_head'),
       this.db.prepare('SELECT revision FROM workspace'),
-      this.db.prepare('SELECT payload FROM ledger_chart ORDER BY id')
+      this.db.prepare('SELECT payload FROM ledger_chart ORDER BY id'),
+      this.db.prepare('SELECT payload FROM ledger_evidence'),
+      this.db.prepare('SELECT payload FROM ledger_legacy_metadata'),
+      this.db.prepare('SELECT id,mime,size,stored_at FROM ledger_original ORDER BY id')
     ]);
     const head=header.results[0] as unknown as Head;
     if(head.mode==='restoring'||Number(legacy.results[0].revision)>0) throw new HttpError(409,'workspace_unavailable');
-    return {through:head.sequence,accounts:parseRows<JournalAccount>(chart.results as Row[]).sort((a,b)=>Number(Boolean(a.componentOf))-Number(Boolean(b.componentOf)))};
+    const proof=parseRows<Evidence>(evidence.results as Row[])[0];
+    return {through:head.sequence,accounts:parseRows<JournalAccount>(chart.results as Row[]).sort((a,b)=>Number(Boolean(a.componentOf))-Number(Boolean(b.componentOf))),
+      evidence:proof.documents.length?proof:undefined,legacy:parseRows<unknown>(metadata.results as Row[])[0],
+      originals:files.results.length?files.results as unknown as FileRecord[]:undefined};
+  }
+  restoredOriginal(record:FileRecord,revision:number) {
+    return this.db.prepare('INSERT INTO ledger_original (id,mime,size,stored_at,revision) VALUES (?,?,?,?,?)')
+      .bind(record.id,record.mime,record.size,record.stored_at,revision);
+  }
+  async restoredMetadata(evidence?:Evidence,legacy?:unknown) {
+    const writes:LedgerStatement[]=[];
+    if(evidence) {
+      const ids=distinct([...evidence.links.map(link=>link.event),...evidence.batches.flatMap(batch=>batch.events),
+        ...evidence.decisions.flatMap(decision=>decision.event?[decision.event]:[])]);
+      const rows=await this.db.prepare('SELECT payload FROM ledger_event WHERE id IN (SELECT value FROM json_each(?))')
+        .bind(json(ids)).all<Row>();
+      try {validateEvidence(evidence,{version:2,accounts:[],events:parseRows<JournalEvent>(rows.results)});}
+      catch {throw new HttpError(422,'invalid_archive_evidence');}
+      writes.push(this.db.prepare('UPDATE ledger_evidence SET payload=?').bind(json(evidence)));
+    }
+    if(legacy) writes.push(this.db.prepare('INSERT INTO ledger_legacy_metadata VALUES(1,?)').bind(json(legacy)));
+    return writes;
   }
   async backupEvents(after:number,through:number) {
     return parseRows<JournalEvent>((await this.db.prepare('SELECT payload FROM ledger_event WHERE seq>? AND seq<=? ORDER BY seq LIMIT ?')
       .bind(after,through,pageLimit).all<Row>()).results);
   }
-  async startRestore(id:string,hash:string,through:number,chartParts:number) {
-    const result=await this.db.prepare("UPDATE ledger_head SET mode='restoring',restore_id=?,restore_hash=?,restore_through=?,restore_chart_parts=? WHERE mode='empty' AND revision=0 AND (SELECT revision FROM workspace)=0 RETURNING revision")
-      .bind(id,hash,through,chartParts).first();
+  async startRestore(id:string,hash:string,through:number,chartParts:number,metadata='{}') {
+    const result=await this.db.prepare("UPDATE ledger_head SET mode='restoring',restore_id=?,restore_hash=?,restore_through=?,restore_chart_parts=?,restore_metadata=? WHERE mode='empty' AND revision=0 AND (SELECT revision FROM workspace)=0 RETURNING revision")
+      .bind(id,hash,through,chartParts,metadata).first();
     if(!result) {
       const head=await this.head();
       if(head.mode!=='restoring'||head.restore_id!==id||head.restore_part===0&&head.restore_hash!==hash) throw new HttpError(409,'restore_requires_empty_workspace');
     }
     return this.head();
+  }
+  async matchingBook():Promise<Book> {
+    const head=await this.assertReadable();
+    if(head.sequence>5000) throw new HttpError(413,'matching_history_limit');
+    return this.bookAt(head.sequence);
+  }
+  async bookAt(through:number):Promise<Book> {
+    if(through>5000) throw new HttpError(413,'matching_history_limit');
+    const [chart,events]=await this.db.batch<Row>([
+      this.db.prepare('SELECT payload FROM ledger_chart ORDER BY id'),
+      this.db.prepare('SELECT payload FROM ledger_event WHERE seq<=? ORDER BY seq').bind(through)
+    ]);
+    return {version:2,accounts:parseRows<JournalAccount>(chart.results),events:parseRows<JournalEvent>(events.results)};
+  }
+  private async transitDays(ids:string[]) {
+    const rows=(await this.db.prepare('SELECT account,day,units FROM ledger_day WHERE account IN (SELECT value FROM json_each(?)) ORDER BY account,day LIMIT 10001')
+      .bind(json(ids)).all<{account:string;day:string;units:string}>()).results;
+    if(rows.length>10000) throw new HttpError(413,'transit_history_limit');
+    return rows;
+  }
+  private checkTransit(ids:string[],rows:Array<{account:string;day:string;units:string}>) {
+    const available=new Map(ids.map(id=>[id,0n]));
+    for(const row of rows.sort((a,b)=>a.day<b.day?-1:a.day>b.day?1:0)) {
+      const old=available.get(row.account);
+      if(old===undefined) continue;
+      const next=old+BigInt(row.units);
+      if(next<0n) throw new HttpError(422,'unfunded_transit');
+      available.set(row.account,next);
+    }
+  }
+  private async verifyTransit() {
+    const rows=await this.db.prepare("SELECT id FROM ledger_chart WHERE json_extract(payload,'$.role')='transit'").all<{id:string}>();
+    const ids=rows.results.map(row=>row.id);
+    if(ids.length) this.checkTransit(ids,await this.transitDays(ids));
   }
   private async plan(command:LedgerCommand,sequence:number,restoring:boolean):Promise<LedgerStatement[]> {
     const {accounts,events}=command;
@@ -157,8 +221,7 @@ export class IncrementalLedger {
     try {
       const today=restoring?null:singaporeDate();
       if(today&&events.some(event=>event.posted!==null && event.posted>today)) throw new Error('future_event');
-      if([...chart,...accounts].some(account=>account.role==='transit')) throw new Error('transit_requires_import');
-      book=append({version:2,accounts:chart,events:existingEvents},accounts,events);
+      book=append({version:2,accounts:chart,events:existingEvents},accounts,events,false);
       if(book.events.length!==existingEvents.length+events.length) throw new Error('duplicate_event');
     } catch {throw new HttpError(422,'invalid_posting');}
     const inserted=book.accounts.filter(account=>!priorIds.has(account.id));
@@ -199,6 +262,19 @@ export class IncrementalLedger {
     for(const item of oldTotals.results) add(totals,String(item.account),BigInt(String(item.units)));
     for(const item of oldDays.results) add(days,key(String(item.account),String(item.day)),BigInt(String(item.units)));
     for(const item of oldMonths.results) add(months,key(String(item.month),String(item.currency),String(item.kind)),BigInt(String(item.units)));
+    if(!restoring) {
+      const transit=book.accounts.filter(account=>account.role==='transit'&&totals.has(account.id)).map(account=>account.id);
+      if(transit.length) {
+        const touched=new Set(days.keys());
+        const history=await this.transitDays(transit);
+        for(const row of history) if(!touched.has(key(row.account,row.day))) days.set(key(row.account,row.day),BigInt(row.units));
+        this.checkTransit(transit,[...days].map(([id,units])=>{
+          const [account,day]=JSON.parse(id) as [string,string];return {account,day,units:String(units)};
+        }));
+        // Only rows touched by this command belong in its write set.
+        for(const id of days.keys()) if(!touched.has(id)) days.delete(id);
+      }
+    }
     for(const [id,units] of totals) {
       const account=byAccount.get(id)!;
       if((account.role==='liability' && units>0n)||(account.ownership?.purpose==='receivable' && units<0n)) throw new HttpError(422,'negative_debt');

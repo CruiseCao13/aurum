@@ -23,7 +23,7 @@ const kinds = ['opening','income','expense','transfer','send','receive','refund'
 export const decimal = z.string().regex(/^(0|[1-9]\d{0,19})(\.\d{1,16})?$/);
 export const eventSchema = z.strictObject({
   id:key, kind:z.enum(kinds), posted:day.nullable(), recordedAt:stamp,
-  dates:z.strictObject({activity:moment.optional(),value:moment.optional(),settled:moment.optional()}).optional(),
+  dates:z.strictObject({activity:moment.optional(),booking:moment.optional(),value:moment.optional(),settled:moment.optional()}).optional(),
   sourceKeys:z.array(key), postings:z.array(posting).min(2), flow:key.optional(),
   reverses:key.optional(), revises:key.optional(),
   memo:z.string().max(400).optional(),
@@ -36,6 +36,10 @@ export type JournalAccount = z.infer<typeof chartAccount>;
 export type JournalEvent = z.infer<typeof eventSchema>;
 export type Book = z.infer<typeof bookSchema>;
 export type Moment = z.infer<typeof moment>;
+
+export function momentInstant(value?:Moment) {
+  return value&&'instant' in value?value.instant:undefined;
+}
 
 export const accountKey = (id: string) => 'account/'+id;
 export function systemAccount(role: JournalAccount['role'], currency: Currency, name: string = role): JournalAccount {
@@ -62,7 +66,7 @@ export function balancesOn(book: Book, date?: string) {
   return result;
 }
 
-export function append(book: Book, accounts: JournalAccount[], events: JournalEvent[]): Book {
+export function append(book: Book, accounts: JournalAccount[], events: JournalEvent[], checkTransit = true): Book {
   const chart = new Map(book.accounts.map(account => [account.id,account]));
   for (const raw of accounts) {
     const account = chartAccount.parse(raw);
@@ -129,6 +133,7 @@ export function append(book: Book, accounts: JournalAccount[], events: JournalEv
     next.push(event);
   }
   const result = {version:2 as const,accounts:[...chart.values()],events:next};
+  if (!checkTransit) return result;
   const transit = new Set(result.accounts.filter(account => account.role === 'transit').map(account => account.id));
   const movements = new Map<string,Map<string,bigint>>();
   for (const event of next) {
