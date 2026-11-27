@@ -27,3 +27,7 @@ The static build includes Mozilla PDF.js `pdfjs-dist` 5.4.624 (Apache-2.0), incl
 ## Round 5 additions
 
 `jose` 6.2.3 (MIT) verifies signed Access claims in the Worker. The pinned Wrangler 4.168.0 and Workers types 5.20261127.1 (MIT or Apache-2.0) support local binding verification. Wrangler brings Miniflare 5.20261123.1-beta (MIT) to the local integration harness. These development tools are outside the distributed static ZIP. Moomoo API documentation was consulted for wire compatibility and authentication. No broker-supplied UI assets or account data are used. Market data terms require separate acceptance before any live feed.
+
+## Round 6 license review
+
+`npm sbom --sbom-format spdx --omit=dev` enumerated 11 installed runtime components on Linux beyond the private Aurum project itself. No dependency or lockfile package version was added. The component declarations were MIT, ISC for Lucide, and Apache-2.0 for PDF.js. Browser builds retain the existing PDF.js license file. Re-run the inventory on the actual distribution target and review bundled notices and optional binary components before commercial distribution. Verify market-feed rights independently. No public license or ownership change is created by this review. [Portability and software assets](docs/PLATFORM_PORTABILITY.md)

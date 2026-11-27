@@ -11,7 +11,7 @@ export const moment = z.union([
   z.strictObject({date:day, instant:stamp, zone:key})
 ]);
 export const chartAccount = z.strictObject({
-  id:key, currency, role:z.enum(['asset','liability','income','expense','equity','transit','exchange','suspense']),
+  id:key, label:z.string().trim().min(1).max(80).optional(), currency, role:z.enum(['asset','liability','income','expense','equity','transit','exchange','suspense']),
   ownership:z.strictObject({
     registration:z.array(key), beneficial:z.enum(['personal','joint','custodial','unknown']),
     ppm:z.number().int().min(0).max(1000000).nullable(), scope:z.enum(['included','excluded']), purpose:key

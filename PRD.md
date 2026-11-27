@@ -59,3 +59,7 @@ Support deterministic, supported-layout text PDF extraction and local screenshot
 ## V0.3-alpha.1 private baseline
 
 Preserve the approved brand, themes, navigation and evidence workflow. The separate online private build starts empty, reads the authenticated server ledger and shows pending entries until D1 commits. Private totals use confirmed balances and never borrow demo FX, market holdings or trend points. For real financial files, hosted authentication, private document storage, backups and restore drills must pass before validation. See [database](DATABASE_SPEC.md), [release](RELEASE_SPEC.md) and [verification](docs/ROUND5-VERIFICATION.md).
+
+## V0.4-alpha.1 scale acceptance
+
+The V2 staging workstream begins with bounded appends, indexed activity, exact balances and monthly totals, statement reconciliation and an encrypted portable restore. Ordinary income, expense, transfer and reversal stay responsive without replaying the ledger. Keep the V1 review and import workstream independently available while planning complete migration. Live access, capacity, brokerage rights and real-document acceptance require separately approved tests. [Round 6 staging](docs/ROUND6-STAGING.md)

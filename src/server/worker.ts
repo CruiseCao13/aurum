@@ -1,6 +1,10 @@
 import type {D1Database,R2Bucket,Fetcher,ExecutionContext,ScheduledController} from '@cloudflare/workers-types';
 import type {JWTVerifyGetKey} from 'jose';
 import {authenticate,type IdentityConfig} from './auth.ts';
+import {day,decimalUnits,eventId} from '../finance/incremental.ts';
+import {IncrementalLedger} from './incremental.ts';
+import {archiveId,maxSegmentBytes,SegmentedArchives} from './segments.ts';
+import {MarketVault} from './market-vault.ts';
 import {D1Repository} from './repository.ts';
 import {HttpError,maxStateBytes,validateState} from './state.ts';
 import {Encryption,sha256} from './crypto.ts';
@@ -11,6 +15,7 @@ export interface Env extends IdentityConfig {
   APP_ORIGIN?:string; FILE_KEY_ID?:string; FILE_KEYS?:string;
   BACKUP_KEY_ID?:string; BACKUP_KEYS?:string;
   SCHEDULED_BACKUPS?:string;
+  MOOMOO_CONNECTION?:string;MOOMOO_CLIENT_ID?:string;MARKET_KEY_ID?:string;MARKET_KEYS?:string;
 }
 const csp="default-src 'none'; script-src 'self' 'sha256-nZawsLVTkwdI+TFGMxLW1/jRKSZcR5Q4i6cyMq2ypM8='; worker-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
 const decoder=new TextDecoder('utf-8',{fatal:true});
@@ -76,12 +81,107 @@ function fileStore(env:Env) {
   if(!env.PRIVATE_FILES)throw new HttpError(503,'storage_unavailable');
   return new Files(env.PRIVATE_FILES,new Encryption('file',env.FILE_KEY_ID,env.FILE_KEYS));
 }
-function backupKey(env:Env) {
+export function backupKey(env:Env) {
   if(!env.BACKUP_KEY_ID || env.BACKUP_KEY_ID===env.FILE_KEY_ID) throw new HttpError(503,'backup_unavailable');
   // Reject reuse even if the same key material is assigned another identifier.
   const old=Object.values(JSON.parse(env.FILE_KEYS??'{}'));
   if(Object.values(JSON.parse(env.BACKUP_KEYS??'{}')).some(value=>old.includes(value))) throw new HttpError(503,'backup_unavailable');
   return new Encryption('backup',env.BACKUP_KEY_ID,env.BACKUP_KEYS);
+}
+
+function number(value:string|null) {
+  if(value===null) return undefined;
+  if(!/^\d{1,15}$/.test(value)) throw new HttpError(400,'invalid_cursor');
+  return Number(value);
+}
+function segmented(env:Env,ledger:IncrementalLedger) {
+  if(!env.PRIVATE_FILES) throw new HttpError(503,'storage_unavailable');
+  return new SegmentedArchives(ledger,env.PRIVATE_FILES,backupKey(env));
+}
+function market(env:Env) {
+  if(env.MOOMOO_CONNECTION!=='enabled'||!env.LEDGER||!env.MOOMOO_CLIENT_ID||!env.APP_ORIGIN?.startsWith('https://')) return null;
+  const old=[...Object.values(JSON.parse(env.FILE_KEYS??'{}')),...Object.values(JSON.parse(env.BACKUP_KEYS??'{}'))];
+  if(Object.values(JSON.parse(env.MARKET_KEYS??'{}')).some(value=>old.includes(value))) throw new HttpError(503,'market_unavailable');
+  return new MarketVault(env.LEDGER,new Encryption('market',env.MARKET_KEY_ID,env.MARKET_KEYS));
+}
+async function incremental(request:Request,env:Env,path:string) {
+  if(!env.LEDGER) throw new HttpError(503,'storage_unavailable');
+  const ledger=new IncrementalLedger(env.LEDGER);
+  const query=new URL(request.url).searchParams;
+  if(path.startsWith('/markets/moomoo/')) {
+    const vault=market(env);
+    if(path==='/markets/moomoo/status'&&request.method==='GET') return json({available:!!vault,connected:vault?await vault.connected():false});
+    if(!vault) throw new HttpError(503,'market_disabled');
+    if(path==='/markets/moomoo/connect'&&request.method==='POST') return json(await vault.begin(env.MOOMOO_CLIENT_ID!,env.APP_ORIGIN!));
+    if(path==='/markets/moomoo/disconnect'&&request.method==='POST') {
+      await vault.disconnect();
+      return json({connected:false});
+    }
+    if(path==='/markets/moomoo/callback'&&request.method==='GET') {
+      if(new URL(request.url).origin!==env.APP_ORIGIN) throw new HttpError(403,'origin_denied');
+      await vault.accept(query.get('state')??'',query.get('code')??'');
+      return new Response(null,{status:303,headers:privateHeaders({Location:'/#markets'})});
+    }
+    if(path==='/markets/moomoo/quotes'&&request.method==='GET') return json({quotes:await vault.quotes(query.getAll('symbol'))});
+    throw new HttpError(404,'not_found');
+  }
+  if(request.method==='GET'&&path==='/overview') {
+    const view=await ledger.overview(query.get('month')??'');
+    return json({api:2,...view},200,{ETag:`"${view.revision}"`});
+  }
+  if(request.method==='GET'&&path==='/events') {
+    const raw=query.get('account');
+    if(raw!==null&&!eventId.safeParse(raw).success) throw new HttpError(400,'invalid_account');
+    return json(await ledger.activity({account:raw??undefined,before:number(query.get('before')),
+      through:number(query.get('through')),limit:number(query.get('limit'))}));
+  }
+  if(request.method==='GET'&&path==='/reconciliation') {
+    const account=eventId.safeParse(query.get('account')),from=day.safeParse(query.get('from')),to=day.safeParse(query.get('to'));
+    if(!account.success||!from.success||!to.success||from.data>to.data) throw new HttpError(400,'invalid_range');
+    const result=await ledger.reconciliation(account.data,from.data,to.data);
+    const statement=query.get('closing');
+    if(statement===null) return json(result);
+    const closing=decimalUnits.safeParse(statement);
+    if(!closing.success) throw new HttpError(400,'invalid_statement_balance');
+    const difference=BigInt(result.closing)-BigInt(closing.data);
+    return json({...result,statementClosing:closing.data,difference:String(difference),matched:difference===0n});
+  }
+  if(request.method==='POST'&&path==='/commands') {
+    requireType(request,'application/json');
+    const op=operation(request,path);
+    const body=await bounded(request,256*1024);
+    let input:unknown;
+    try {input=JSON.parse(decoder.decode(body));} catch {throw new HttpError(400,'invalid_json');}
+    return json(await ledger.commit({id:op.key,revision:op.base,hash:await sha256(body)},input));
+  }
+  if(request.method==='POST'&&path==='/archives') {
+    return json(await segmented(env,ledger).start(crypto.randomUUID()),201);
+  }
+  const archiveStatus=/^\/archives\/([^/]+)$/.exec(path);
+  if(archiveStatus&&request.method==='GET'&&archiveId.safeParse(archiveStatus[1]).success) {
+    return json(await segmented(env,ledger).status(archiveStatus[1]));
+  }
+  const archive=/^\/(archives|restore)\/([^/]+)\/(\d{1,9})$/.exec(path);
+  if(archive) {
+    const [,action,id,rawPart]=archive;
+    if(!archiveId.safeParse(id).success) throw new HttpError(404,'not_found');
+    const part=Number(rawPart);
+    const store=segmented(env,ledger);
+    if(action==='archives'&&request.method==='PUT') return json(await store.writePart(id,part));
+    if(action==='archives'&&request.method==='GET') {
+      const object=await store.download(id,part);
+      return new Response(object.body as unknown as ReadableStream<Uint8Array>,{headers:privateHeaders({'Content-Type':'application/octet-stream','Content-Disposition':'attachment'})});
+    }
+    if(action==='restore'&&request.method==='PUT') {
+      requireType(request,'application/octet-stream');
+      const body=await bounded(request,maxSegmentBytes);
+      let raw:string;
+      try {raw=decoder.decode(body);} catch {throw new HttpError(422,'invalid_segment');}
+      if(part===0) return json(await store.restoreHeader(id,raw));
+      return json(await store.restorePart(id,part,raw,operation(request,path).base));
+    }
+  }
+  throw new HttpError(404,'not_found');
 }
 
 export function createWorker(localKeys?:JWTVerifyGetKey) {
@@ -97,12 +197,15 @@ export function createWorker(localKeys?:JWTVerifyGetKey) {
         });
       }
       try {
-        if(!path.startsWith('/api/v1/')) throw new HttpError(404,'not_found');
+        if(!path.startsWith('/api/v1/')&&!path.startsWith('/api/v2/')) throw new HttpError(404,'not_found');
         await authenticate(request,env,localKeys);
         const repo=repository(env);
         const read=request.method==='GET';
         if (!read) requireMutation(request,env);
         await repo.throttle(path==='/api/v1/backup'?'backup':read?'read':'write',path==='/api/v1/backup'?4:read?90:30);
+        if(path==='/api/v2/markets/moomoo/quotes') await repo.throttle('quotes',12);
+        if(path.startsWith('/api/v2/')) return await incremental(request,env,path.slice(7));
+        if(env.LEDGER&&(await new IncrementalLedger(env.LEDGER).head()).mode!=='empty') throw new HttpError(409,'use_incremental_api');
         if(read && path==='/api/v1/state') {
           const result=await repo.read();
           return json({api:1,...result},200,{ETag:`"${result.revision}"`});
@@ -157,9 +260,14 @@ export function createWorker(localKeys?:JWTVerifyGetKey) {
       }
     },
     async scheduled(_event:ScheduledController,env:Env,context:ExecutionContext) {
-      if(env.SCHEDULED_BACKUPS!=='enabled' || !env.PRIVATE_FILES)return;
+      if(!env.PRIVATE_FILES)return;
       const bucket=env.PRIVATE_FILES;
       const day=new Date().toISOString().slice(0,10);
+      if(env.SCHEDULED_BACKUPS==='segmented'&&env.LEDGER) {
+        context.waitUntil(segmented(env,new IncrementalLedger(env.LEDGER)).tick(day));
+        return;
+      }
+      if(env.SCHEDULED_BACKUPS!=='enabled')return;
       context.waitUntil((async()=>{
         const result=await exportArchive(repository(env),fileStore(env),backupKey(env));
         await bucket.put('backups/'+day+'.ae1',result,{onlyIf:{etagDoesNotMatch:'*'}});

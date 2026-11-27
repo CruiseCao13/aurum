@@ -13,3 +13,15 @@ D1 exports a consistent state and indexed object-list read. R2 objects are immut
 - For an approved remote installation, schedule an encrypted daily copy via an explicit Cron Trigger and `SCHEDULED_BACKUPS=enabled`. The implementation writes at most one immutable object per UTC date. Start with 14 daily copies plus a manually downloaded monthly independent archive retained according to recovery needs. Configure retention only on `backups/` after calculating usage and obtaining authorization. The cron and retention are disabled in the committed example. Treat D1 Time Travel and restricted SQL export as supplemental operational tools. SQL alone misses file bytes. An automatic backup on the hosted service and the retention lifecycle still require a remote recovery drill.
 
 Roll back application releases with a compatible API and database schema. Restore data into isolated storage first if corruption requires it. A rollback must never overwrite or delete confirmed newer records.
+
+## Round 6 segmented ledger archive
+
+V2 checkpoints immutable events at a monotonically increasing sequence and authenticates the chart in part 0. Chart and ledger data are sealed in 128-record AES-256-GCM segments with archive ID plus part number in associated data. Each part records the previous ciphertext SHA-256. The final authenticated seal confirms the sequence and complete part count. Generation advances one part at a time and can be resumed. The daily cron uses private R2 objects and an ETag-guarded cursor. Incomplete daily archives remain visibly incomplete and can be resumed by ID. Retention must affect only verified generations according to an approved lifecycle policy.
+
+In an empty destination, the header starts quarantine and the repository commits each verified part atomically. Restored rows are invisible to financial API reads until the last seal. Authentication failure, wrong order or wrong key leaves that part uncommitted. An exact previously accepted part can be replayed. Preserve prior key versions across rotation. A fully restored target can use independent D1/R2; Cloudflare-independent operations can also save the parts as `<root>/<archive-id>/<part>.ae1` and run:
+
+```sh
+node scripts/restore-segments.ts /private/archives ARCHIVE_ID /private/backup-keys.json /private/new-ledger.sqlite
+```
+
+Keep keyring permissions at 0600 and target files on encrypted storage. The tool writes a new local SQLite file. Only its verified completion output marks usable restoration. The archive format covers the V2 journal and chart, which reconstruct summaries. V1 originals, document manifests and review decisions remain in the separate V1 archive. Accounts, statements and preferences introduced later will need versioned archive coverage before cutover. Market credentials are intentionally out of financial archives. See [staging verification](docs/ROUND6-STAGING.md).

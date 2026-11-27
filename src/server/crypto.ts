@@ -20,9 +20,9 @@ const envelopeSchema=z.strictObject({
 });
 export class Encryption {
   private keys:Record<string,string>;
-  private readonly purpose:'file'|'backup';
+  private readonly purpose:'file'|'backup'|'market';
   private readonly active:string;
-  constructor(purpose:'file'|'backup',active:string|undefined,raw:string|undefined) {
+  constructor(purpose:'file'|'backup'|'market',active:string|undefined,raw:string|undefined) {
     try {
       const keymap=z.record(z.string().regex(/^[a-zA-Z0-9_-]{1,40}$/),z.string()).parse(JSON.parse(raw??'{}'));
       if(!active || !Object.hasOwn(keymap,active) || Object.values(keymap).some(value=>decode(value).length!==32)) throw new Error();

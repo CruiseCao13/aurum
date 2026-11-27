@@ -1,0 +1,81 @@
+Final 100,000-transaction Workerd and independent SQLite run
+(Use `node --trace-warnings ...` to show where the warning was created)
+Independent SQLite restore verified.
+{"count":100000,"batchSize":128,"loadMs":53586,"writePerBatchMs":{"count":782,"p50":57.82,"p95":128.66,"max":297.36},"competingSingleWriteHTTPMs":36.11,"activity50Ms":{"count":10,"p50":22.27,"p95":43.38,"max":43.38},"overviewMs":{"count":10,"p50":10.81,"p95":19.86,"max":19.86},"reconciliation8DaysMs":{"count":10,"p50":11.65,"p95":17.67,"max":17.67},"archive":{"parts":785,"bytes":29350027,"ms":22615},"restoreMs":80379,"rssMiB":517}
+✔ incremental Workerd ledger, pinned pages, exact reconciliation, sealed archive and isolated restore (176580.199574ms)
+ℹ tests 1
+ℹ suites 0
+ℹ pass 1
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 177220.465158
+
+V2 browser in Linux WebKit
+{"count":512,"batchSize":128,"loadMs":701,"writePerBatchMs":{"count":4,"p50":173.97,"p95":224.71,"max":224.71},"competingSingleWriteHTTPMs":21.91,"activity50Ms":{"count":10,"p50":22.09,"p95":75.34,"max":75.34},"overviewMs":{"count":10,"p50":14.68,"p95":41.43,"max":41.43},"reconciliation8DaysMs":{"count":10,"p50":22.22,"p95":87.45,"max":87.45},"archive":{"parts":7,"bytes":148645,"ms":389},"restoreMs":1320,"rssMiB":323}
+{"browser":"27.2","privateApi":"v2-only","requestBytes":[238,238,409,411,369],"timings":[{"type":"Income","ackMs":60.68},{"type":"Expenses","ackMs":70.99},{"type":"Transfer","ackMs":72.14}]}
+✔ incremental Workerd ledger, pinned pages, exact reconciliation, sealed archive and isolated restore (25780.038741ms)
+ℹ tests 1
+ℹ suites 0
+ℹ pass 1
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 27167.996672
+
+V2 browser in Chromium
+{"count":512,"batchSize":128,"loadMs":454,"writePerBatchMs":{"count":4,"p50":111.3,"p95":128.72,"max":128.72},"competingSingleWriteHTTPMs":14.74,"activity50Ms":{"count":10,"p50":20.83,"p95":47.36,"max":47.36},"overviewMs":{"count":10,"p50":12.86,"p95":20.15,"max":20.15},"reconciliation8DaysMs":{"count":10,"p50":12.31,"p95":20.81,"max":20.81},"archive":{"parts":7,"bytes":148645,"ms":235},"restoreMs":766,"rssMiB":318}
+{"browser":"156.0.8078.79","privateApi":"v2-only","requestBytes":[238,238,409,411,369],"timings":[{"type":"Income","ackMs":42.19},{"type":"Expenses","ackMs":40.02},{"type":"Transfer","ackMs":37.67}]}
+✔ incremental Workerd ledger, pinned pages, exact reconciliation, sealed archive and isolated restore (15336.390462ms)
+ℹ tests 1
+ℹ suites 0
+ℹ pass 1
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 15865.1626
+
+V1 Workerd
+Workerd/D1 migration, competing writers, rollback/retry, encrypted R2, restart and independently keyed restore passed.
+✔ D1 Worker authentication, migration, guarded batches, replay, recovery and encrypted file restore (12402.039004ms)
+ℹ tests 1
+ℹ suites 0
+ℹ pass 1
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 13707.340868
+
+Unit and financial tests
+ℹ tests 42
+ℹ suites 0
+ℹ pass 42
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 7335.00049
+
+V1 Chromium and Linux WebKit PWA
+  ✓  43 [webkit-iphone] › tests/app.spec.ts:243:1 › evidence-first workflow confirms once, opens exceptions, and shows the account statement (3.9s)
+  ✓  44 [webkit-iphone] › tests/app.spec.ts:275:1 › Round 4 PDF worker, three-format evidence, anchored history and reload work in the PWA (4.4s)
+  ✓  45 [webkit-iphone] › tests/app.spec.ts:313:1 › Round 4 bulk confirmation saves a scoped rule and requires confirmation for its suggestion (2.3s)
+
+  45 passed (1.3m)
+
+Wrangler staged dry run
+────────────────────
+✨ Read 20 files from the assets directory /tmp/aurum6-incremental-dist
+Total Upload: 1005.31 KiB / gzip: 166.97 KiB
+Your Worker has access to the following bindings:
+Binding                                         Resource
+env.LEDGER (aurum-local-synthetic)              D1 Database
+env.PRIVATE_FILES (aurum-local-synthetic)       R2 Bucket
+env.ASSETS                                      Assets
+env.APP_ORIGIN ("https://example.test")         Environment Variable
+
+--dry-run: exiting now.

@@ -21,7 +21,7 @@ export interface BrokerConnector {
 }
 type Transport=typeof fetch;
 type OAuth={clientId:string;redirectUri:string};
-type Pending=OAuth&{state:string;verifier:string;until:number};
+export type Pending=OAuth&{state:string;verifier:string;until:number};
 function redirectUri(value:string) {
   const uri=new URL(value);
   if(uri.protocol!=='https:' || uri.username || uri.password || uri.hash || uri.search) throw new Error('invalid_oauth_redirect');
@@ -49,13 +49,20 @@ async function responseText(response:Response,max:number) {
   }
 }
 // Caller consumes the server-side, owner-bound pending record before this exchange.
-export async function exchangeQuoteAuthorization(pending:Pending,code:string,state:string,transport:Transport=fetch,now=Date.now()) {
+export async function exchangeQuoteGrant(pending:Pending,code:string,state:string,transport:Transport=fetch,now=Date.now()) {
   if(now>pending.until || state!==pending.state || !code || code.length>2048) throw new Error('invalid_oauth_callback');
   const response=await transport(new URL('/oauth2/token',endpoint),{method:'POST',redirect:'error',signal:AbortSignal.timeout(5000),
     body:new URLSearchParams({grant_type:'authorization_code',code,client_id:pending.clientId,redirect_uri:pending.redirectUri,code_verifier:pending.verifier})});
   const token=grant.parse(JSON.parse(await responseText(response,32_768)));
   if(token.scope.trim()!=='quote:read') throw new Error('unsafe_broker_scope');
-  return new MoomooQuoteProvider(token.access_token,now+token.expires_in*1000,transport);
+  return {token:token.access_token,expires:now+token.expires_in*1000,scope:'quote:read' as const};
+}
+export async function exchangeQuoteAuthorization(pending:Pending,code:string,state:string,transport:Transport=fetch,now=Date.now()) {
+  return quoteProvider(await exchangeQuoteGrant(pending,code,state,transport,now),transport);
+}
+export function quoteProvider(session:{token:string;expires:number;scope:string},transport:Transport=fetch):MarketDataProvider {
+  if(session.scope!=='quote:read'||typeof session.token!=='string'||!Number.isSafeInteger(session.expires)) throw new Error('unsafe_broker_scope');
+  return new MoomooQuoteProvider(session.token,session.expires,transport);
 }
 class MoomooQuoteProvider implements MarketDataProvider {
   private readonly token:string;

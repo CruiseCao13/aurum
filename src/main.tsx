@@ -17,6 +17,7 @@ import {maxCsvSize, parseStatement} from './import.ts';
 import {Trend, type Range} from './Trend.tsx';
 import {downloadArchive, privateArchiveLimit, privateMode, PrivateRequestError, readWorkspace, saveOriginal, writeWorkspace} from './private-client.ts';
 import {BrandIcon, HomeScreenStudy, isHomeScreenStudy} from './Brand.tsx';
+import {IncrementalWorkspace} from './IncrementalWorkspace.tsx';
 import pdfWorkerUrl from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url';
 import './style.css';
 
@@ -689,4 +690,4 @@ function App() {
     </Modal>}
   </div>;
 }
-createRoot(document.getElementById('root')!).render(<App/>);
+createRoot(document.getElementById('root')!).render(privateMode && import.meta.env.VITE_AURUM_INCREMENTAL === 'true' ? <IncrementalWorkspace/> : <App/>);

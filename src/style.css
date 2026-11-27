@@ -265,3 +265,9 @@ dialog > .message {margin:.65rem}
 button:disabled {opacity:.65}
 .sync-message {font-size:var(--text-secondary)}
 dialog > .recovery-action {margin:0 .65rem .65rem}
+
+.incremental-section {margin-block-start:1rem}
+.incremental .hero .net-number {line-height:1.12;max-inline-size:100%;font-weight:620}
+.incremental .row strong {white-space:normal}
+.incremental .segments button[aria-pressed=true] {background:var(--accent-soft);color:var(--accent)}
+.incremental .form p[role=status] {margin:0}
