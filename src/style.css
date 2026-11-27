@@ -271,3 +271,17 @@ dialog > .recovery-action {margin:0 .65rem .65rem}
 .incremental .row strong {white-space:normal}
 .incremental .segments button[aria-pressed=true] {background:var(--accent-soft);color:var(--accent)}
 .incremental .form p[role=status] {margin:0}
+
+.unified-evidence-row {padding:.85rem 1.15rem;border-top:1px solid var(--line);overflow-wrap:anywhere}
+.unified-evidence-row summary {cursor:pointer;min-height:2rem}
+.unified-evidence-row summary small {display:block;color:var(--muted);font-variant-numeric:tabular-nums}
+#financial-report .row {justify-content:space-between}
+#financial-report h4 {margin-block:1rem .35rem}
+
+@media print {
+  body.print-financial-report * {visibility:hidden}
+  body.print-financial-report #financial-report,
+  body.print-financial-report #financial-report * {visibility:visible;color:#17181b;background:#fff}
+  body.print-financial-report #financial-report {position:absolute;inset:0 auto auto 0;width:100%;padding:1.2rem}
+  body.print-financial-report #financial-report .row {break-inside:avoid}
+}

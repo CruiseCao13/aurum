@@ -1,0 +1,89 @@
+Independent 100,000-entry regression
+(node:56698) ExperimentalWarning: Transform Types is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+Independent SQLite restore verified.
+{"count":100000,"batchSize":128,"loadMs":42982,"writePerBatchMs":{"count":782,"p50":49.83,"p95":82.84,"max":183.39},"competingSingleWriteHTTPMs":10.67,"activity50Ms":{"count":10,"p50":12.02,"p95":39.36,"max":39.36},"overviewMs":{"count":10,"p50":6.94,"p95":29.68,"max":29.68},"reconciliation8DaysMs":{"count":10,"p50":7.69,"p95":13.43,"max":13.43},"archive":{"parts":785,"bytes":29350027,"ms":21191},"restoreMs":63218,"rssMiB":577}
+✔ incremental Workerd ledger, pinned pages, exact reconciliation, sealed archive and isolated restore (148453.590277ms)
+ℹ tests 1
+ℹ suites 0
+ℹ pass 1
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 149271.827954
+
+Concurrent observation
+(Use `node --trace-warnings ...` to show where the warning was created)
+Independent SQLite restore verified.
+{"count":100000,"batchSize":128,"loadMs":58446,"writePerBatchMs":{"count":782,"p50":61.06,"p95":153.02,"max":304.93},"competingSingleWriteHTTPMs":10.22,"activity50Ms":{"count":10,"p50":10.51,"p95":11.74,"max":11.74},"overviewMs":{"count":10,"p50":5.93,"p95":6.57,"max":6.57},"reconciliation8DaysMs":{"count":10,"p50":6.66,"p95":7.9,"max":7.9},"archive":{"parts":785,"bytes":29350027,"ms":21967},"restoreMs":172166,"rssMiB":624}
+✔ incremental Workerd ledger, pinned pages, exact reconciliation, sealed archive and isolated restore (282129.600767ms)
+ℹ tests 1
+ℹ suites 0
+ℹ pass 1
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 283993.736126
+
+Final closed loop in Linux WebKit
+(node:57157) ExperimentalWarning: Transform Types is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+Workerd/D1 migration, competing writers, rollback/retry, encrypted R2, restart and independently keyed restore passed.
+Unified V1 migration, historical FX transit, authenticated PDF original, repeat import, timed large CSV, cross-account FX, report and segmented original recovery passed.
+{"unifiedBrowser":"27.2","localOpenMs":308.7,"statementConfirmAndRefreshMs":134}
+✔ D1 Worker authentication, migration, guarded batches, replay, recovery and encrypted file restore (26458.738579ms)
+ℹ tests 1
+ℹ suites 0
+ℹ pass 1
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 27239.888268
+
+Final closed loop in Chromium
+(node:57655) ExperimentalWarning: Transform Types is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+Workerd/D1 migration, competing writers, rollback/retry, encrypted R2, restart and independently keyed restore passed.
+Unified V1 migration, historical FX transit, authenticated PDF original, repeat import, timed large CSV, cross-account FX, report and segmented original recovery passed.
+{"unifiedBrowser":"156.0.8078.79","localOpenMs":361,"statementConfirmAndRefreshMs":123.5}
+✔ D1 Worker authentication, migration, guarded batches, replay, recovery and encrypted file restore (24198.52405ms)
+ℹ tests 1
+ℹ suites 0
+ℹ pass 1
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 24686.955298
+
+Unit tests
+ℹ tests 42
+ℹ suites 0
+ℹ pass 42
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 5995.990813
+
+PWA browser regression
+  ✓  44 [webkit-iphone] › tests/app.spec.ts:275:1 › Round 4 PDF worker, three-format evidence, anchored history and reload work in the PWA (8.0s)
+  ✓  45 [webkit-iphone] › tests/app.spec.ts:313:1 › Round 4 bulk confirmation saves a scoped rule and requires confirmation for its suggestion (3.8s)
+
+  45 passed (1.8m)
+
+Wrangler dry run
+────────────────────
+✨ Read 21 files from the assets directory /tmp/aurum7-private
+Total Upload: 2152.67 KiB / gzip: 383.73 KiB
+Your Worker has access to the following bindings:
+Binding                                         Resource
+env.LEDGER (aurum-local-synthetic)              D1 Database
+env.PRIVATE_FILES (aurum-local-synthetic)       R2 Bucket
+env.ASSETS                                      Assets
+env.APP_ORIGIN ("https://example.test")         Environment Variable
+
+--dry-run: exiting now.

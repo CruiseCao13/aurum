@@ -12,7 +12,7 @@ const minor = z.string().regex(/^-?(0|[1-9]\d{0,23})$/);
 const accountCurrency = z.enum(currencies);
 const row = z.strictObject({
   institution:identifier, account:identifier, reference:identifier, activity:moment,
-  posted:date, value:date.optional(), currency:accountCurrency, amount:minor.refine(value => BigInt(value) !== 0n),
+  posted:date, booking:moment.optional(), settled:moment.optional(), value:date.optional(), currency:accountCurrency, amount:minor.refine(value => BigInt(value) !== 0n),
   type:z.enum(['salary','interest','income','expense','transfer','unknown','refund','dividend','fee','tax']),
   balance:minor.optional(),
   fx:z.strictObject({rate:decimal.refine(value => exactDecimal(value).coefficient > 0n),source:identifier}).optional(),
@@ -31,7 +31,7 @@ const imageExtract=z.strictObject({format:z.literal('aurum-image-observation-v1'
   observations:z.array(observation).length(1)});
 export type Observation = z.infer<typeof observation>;
 const fileName = z.string().min(1).max(200);
-const documentSchema = z.strictObject({
+export const documentSchema = z.strictObject({
   id:hash, name:fileName, importedAt:timestamp,
   format:z.enum(['csv','payroll','balance','pdf','image','image-note','unsupported']),
   parser:identifier, status:z.enum(['parsed','unsupported']),
@@ -68,7 +68,7 @@ export type Evidence = z.infer<typeof evidenceSchema>;
 export type EvidenceBatch = Evidence['batches'][number];
 
 export const emptyEvidence = (): Evidence => ({version:1,documents:[],batches:[],links:[],decisions:[]});
-export const maxEvidenceFile = 256*1024;
+export const maxEvidenceFile = 2*1024*1024;
 export const maxBatchFiles = 10;
 export const bankHeader = 'institution,account_id,reference,activity_date,posted_date,value_date,currency,amount,type,description,counterparty,transfer_ref';
 export const bankSource = (item:Pick<BankRow,'institution'|'account'|'reference'>) => 'bank/'+JSON.stringify([item.institution,item.account,item.reference]);
@@ -76,13 +76,27 @@ export const bankSource = (item:Pick<BankRow,'institution'|'account'|'reference'
 export function bankRows(csv:string): BankRow[] {
   const {data,errors} = Papa.parse<string[]>(csv,{delimiter:',',skipEmptyLines:'greedy'});
   const header=data.shift()?.join(',');
-  const extended=header === bankHeader+',fx_rate,fx_source';
-  if (errors.length || (!extended && header !== bankHeader) || !data.length || data.length > 250) throw new Error('invalidEvidence');
-  const rows = data.map(item => {
-    if (item.length !== (extended ? 14 : 12)) throw new Error('invalidEvidence');
-    const [institution,account,reference,activity,posted,value,currency,amount,type,description,counterparty,transferRef,rate,source] = item;
-    return row.parse({institution,account,reference,activity:{date:activity},posted,value:value || undefined,
-      currency,amount:String(parseAmount(amount)),type,description,fx:rate || source ? {rate,source} : undefined,counterparty:counterparty || undefined,transferRef:transferRef || undefined});
+  const fxHeader=bankHeader+',fx_rate,fx_source';
+  const timeFields=',activity_time,activity_zone,posted_time,posted_zone,settled_date,settled_time,settled_zone';
+  const extended=header===fxHeader||header===fxHeader+timeFields;
+  const timed=header===bankHeader+timeFields||header===fxHeader+timeFields;
+  if(errors.length||(header!==bankHeader&&!extended&&!timed)||!data.length||data.length>250) throw new Error('invalidEvidence');
+  function at(day:string,instant?:string,zone?:string) {
+    if(!instant&&!zone) return {date:day};
+    if(!instant||!zone||!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(instant)) throw new Error('invalidEvidence');
+    if(new Intl.DateTimeFormat('sv-SE',{timeZone:zone,dateStyle:'short'}).format(new Date(instant))!==day) throw new Error('invalidEvidence');
+    return {date:day,instant,zone};
+  }
+  const rows=data.map(item=>{
+    if(item.length!==12+(extended?2:0)+(timed?7:0)) throw new Error('invalidEvidence');
+    const [institution,account,reference,activity,posted,value,currency,amount,type,description,counterparty,transferRef]=item;
+    const [rate,source]=extended?item.slice(12,14):[];
+    const [activityTime,activityZone,postedTime,postedZone,settledDay,settledTime,settledZone]=timed?item.slice(extended?14:12):[];
+    return row.parse({institution,account,reference,activity:at(activity,activityTime,activityZone),posted,value:value||undefined,
+      booking:postedTime||postedZone?at(posted,postedTime,postedZone):undefined,
+      settled:settledDay||settledTime||settledZone?at(settledDay,settledTime,settledZone):undefined,
+      currency,amount:String(parseAmount(amount)),type,description,fx:rate||source?{rate,source}:undefined,
+      counterparty:counterparty||undefined,transferRef:transferRef||undefined});
   });
   if (new Set(rows.map(bankSource)).size !== rows.length) throw new Error('invalidEvidence');
   return rows;

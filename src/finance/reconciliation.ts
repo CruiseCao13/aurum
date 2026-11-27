@@ -1,5 +1,5 @@
 import {bankSource,rowLocator,type BankRow,type Evidence,type EvidenceDocument,validateEvidence} from './evidence.ts';
-import {accountKey,append,balancesOn,reversal,systemAccount,type Book,type JournalAccount,type JournalEvent} from './journal.ts';
+import {accountKey,append,balancesOn,reversal,systemAccount,type Book,type JournalAccount,type JournalEvent,type Moment} from './journal.ts';
 import {exchange,movement,pair,type Batch,type Header} from './operations.ts';
 import {planTransfers} from './transfer-plan.ts';
 import {cleanStatement,dayBefore} from './history.ts';
@@ -23,10 +23,19 @@ const confirmedDocs = (evidence:Evidence,id?:string) => {
 const locatorId = (item:Located) => item.document+'/'+item.locator;
 const accountFor = (book:Book,row:BankRow) => book.accounts.find(account =>
   account.id === accountKey(row.account) && account.role === 'asset' && account.currency === row.currency);
+function sameMoment(first?:Moment,second?:Moment) {
+  return !first||!second||(first.date===second.date&&
+    (!('instant' in first)||!('instant' in second)||Date.parse(first.instant)===Date.parse(second.instant)));
+}
+function richerMoment(first:Moment,second:Moment):Moment;
+function richerMoment(first?:Moment,second?:Moment):Moment|undefined;
+function richerMoment(first?:Moment,second?:Moment) {
+  return first&&('instant' in first||!second)?first:second;
+}
 function sameBankTransaction(first:BankRow,second:BankRow) {
   return first.amount === second.amount && first.currency === second.currency &&
-    first.posted === second.posted && first.activity.date === second.activity.date &&
-    (!('instant' in first.activity) || !('instant' in second.activity) || first.activity.instant === second.activity.instant) &&
+    first.posted === second.posted && sameMoment(first.activity,second.activity) &&
+    sameMoment(first.booking,second.booking)&&sameMoment(first.settled,second.settled)&&
     (!first.value || !second.value || first.value === second.value) &&
     (!first.balance || !second.balance || first.balance === second.balance) &&
     (!first.counterparty || !second.counterparty || first.counterparty === second.counterparty) &&
@@ -43,6 +52,8 @@ const uniqueBankRows = (items:Located[]) => {
     if (!first) unique.set(key,item);
     else if (!sameBankTransaction(first.row,item.row)) conflicts.add(key);
     else unique.set(key,{...first,row:{...first.row,type:first.row.type === 'unknown' ? item.row.type : first.row.type,
+      activity:richerMoment(first.row.activity,item.row.activity),booking:richerMoment(first.row.booking,item.row.booking),
+      settled:richerMoment(first.row.settled,item.row.settled),
       value:first.row.value ?? item.row.value,counterparty:first.row.counterparty ?? item.row.counterparty,
       transferRef:first.row.transferRef ?? item.row.transferRef,fx:first.row.fx ?? item.row.fx}});
   }
@@ -91,7 +102,7 @@ export function confirmBatch(book:Book,evidence:Evidence,id:string,at:string) {
   };
   const header = (item:Located):Header => ({
     id:'evidence/'+bankSource(item.row),posted:item.row.posted,recordedAt:at,sourceKeys:[bankSource(item.row)],
-    dates:{activity:item.row.activity,value:item.row.value ? {date:item.row.value} : undefined},
+    dates:{activity:item.row.activity,booking:item.row.booking,settled:item.row.settled,value:item.row.value ? {date:item.row.value} : undefined},
     memo:item.row.description
   });
 
@@ -109,7 +120,7 @@ export function confirmBatch(book:Book,evidence:Evidence,id:string,at:string) {
       const amount = BigInt(item.row.amount);
       const outgoing=amount < 0n;
       if (!original) {
-        add(item,movement(outgoing ? date : {...date,dates:{...date.dates,settled:{date:item.row.posted}}},
+        add(item,movement(outgoing ? date : {...date,dates:{...date.dates,settled:item.row.settled}},
           outgoing ? 'send' : 'receive',accountFor(book,item.row)!,flow,outgoing ? -amount : amount));
       } else {
         const suspense = book.accounts.find(account => account.role === 'suspense' &&

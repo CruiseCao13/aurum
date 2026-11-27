@@ -19,3 +19,7 @@ The demo checks for a waiting service worker on opening and on a bounded visibil
 ## Round 6 isolated release
 
 Use `wrangler.incremental.example.toml` for the V2 private staging build. It retains Access, disables preview URLs and leaves scheduled backup and market integration disabled unless explicitly configured. The V1 template and existing production deployment remain available. Run `npm run test:scale` for the 100K synthetic benchmark and set `AURUM_CHECK_PORTABLE=1` to add independent SQLite verification. The [Round 6 runbook](docs/ROUND6-STAGING.md) lists the initial console steps, approval boundaries and device acceptance.
+
+## Round 7 cutover preparation
+
+The incremental browser build adds V1 archive migration on an independently approved empty target and reuses the private Worker configuration. Verify the complete source and original-file counts, exact historical totals and 100,000-entry ordinary ledger regression before enabling an isolated deployment. File-import scale, native bank and broker formats, and actual iPhone/Access consent remain separate tests. [Round 7 staging](docs/ROUND7-STAGING.md)

@@ -1,0 +1,178 @@
+import {z} from 'zod';
+import type {LedgerSession,LedgerStorage} from './ledger-storage.ts';
+import type {FileRecord} from './repository.ts';
+import {Files,maxUnifiedFileBytes,supportedFile} from './archive.ts';
+import {decode,sha256} from './crypto.ts';
+import {HttpError} from './state.ts';
+import {bankRows,documentSchema,emptyEvidence,evidenceSchema,rowLocator,stageBatch,validateEvidence,type Evidence} from '../finance/evidence.ts';
+import {confirmBatch,decide,exceptions,reconcileBalance,undoBatch,undoDecision} from '../finance/reconciliation.ts';
+import {acceptAnchor,canAnchor} from '../finance/history.ts';
+import type {Book} from '../finance/journal.ts';
+import {singaporeDate} from '../core.ts';
+import {stateSchema,type State} from '../store.ts';
+import {IncrementalLedger,type Move} from './incremental.ts';
+
+const encoder=new TextEncoder();
+const decoder=new TextDecoder('utf-8',{fatal:true});
+const id=z.string().min(1).max(400);
+export const fileId=z.string().regex(/^[a-f0-9]{64}$/);
+const mime=z.enum(['application/pdf','image/png','image/jpeg','text/csv','application/json']);
+export const originalRecord=z.strictObject({
+  id:fileId,mime,size:z.number().int().min(1).max(maxUnifiedFileBytes),stored_at:z.iso.datetime()
+});
+export const legacySchema=stateSchema.omit({journal:true,evidence:true});
+export const stageSchema=z.strictObject({document:documentSchema,batch:z.string().min(1).max(100),
+  mime,bytes:z.string().max(Math.ceil(maxUnifiedFileBytes/3)*4)});
+const actionSchema=z.discriminatedUnion('action',[
+  z.strictObject({action:z.enum(['confirm','reverse','anchor','undo']),id}),
+  z.strictObject({action:z.literal('resolve'),id,choice:z.enum(['expense','income','transfer','loan','defer']),counter:id.optional()})
+]);
+const maxMetadata=1_500_000;
+
+export class UnifiedEvidence {
+  private readonly db:LedgerSession;
+  private readonly ledger:IncrementalLedger;
+  constructor(storage:LedgerStorage,ledger:IncrementalLedger) {
+    this.db=storage.withSession('first-primary');this.ledger=ledger;
+  }
+  async evidence():Promise<Evidence> {
+    return evidenceSchema.parse(JSON.parse((await this.db.prepare('SELECT payload FROM ledger_evidence').first<string>('payload'))!));
+  }
+  private async originalIds() {
+    return (await this.db.prepare('SELECT id FROM ledger_original').all<{id:string}>()).results.map(row=>row.id);
+  }
+  async workspace() {
+    const book=await this.ledger.matchingBook();
+    const evidence=await this.evidence();
+    const reports=evidence.documents.flatMap(doc=>{
+      if(!doc.report) return [];
+      const balance=reconcileBalance(book,doc.report);
+      return [{id:doc.id,canAnchor:canAnchor(book,evidence,doc,singaporeDate()),result:balance?{
+        status:balance.status,difference:String(balance.difference),openingDifference:String(balance.openingDifference)
+      }:null}];
+    });
+    return {evidence,exceptions:exceptions(book,evidence),reports,originals:await this.originalIds()};
+  }
+  async links(id:string) {
+    await this.ledger.assertReadable();
+    const evidence=await this.evidence();
+    const available=new Set(await this.originalIds());
+    const documents=new Map(evidence.documents.map(doc=>[doc.id,doc]));
+    return evidence.links.filter(link=>link.event===id).map(link=>{
+      const doc=documents.get(link.document);
+      const row=doc?.rows?.find((row,index)=>rowLocator(row,index)===link.locator);
+      return {...link,name:doc?.name??'Evidence',available:available.has(link.document),source:row?{
+        reference:row.reference,counterparty:row.counterparty,activity:row.activity,booking:row.booking,settled:row.settled
+      }:undefined};
+    });
+  }
+  async original(id:string) {
+    await this.ledger.assertReadable();
+    return this.db.prepare('SELECT id,mime,size,stored_at FROM ledger_original WHERE id=?').bind(id).first<FileRecord>();
+  }
+  metadataWrite(evidence:Evidence) {
+    const raw=JSON.stringify(evidence);
+    if(encoder.encode(raw).length>maxMetadata) throw new HttpError(413,'evidence_metadata_limit');
+    return this.db.prepare('UPDATE ledger_evidence SET payload=?').bind(raw);
+  }
+  fileWrite(record:FileRecord,revision:number) {
+    return this.db.prepare('INSERT INTO ledger_original (id,mime,size,stored_at,revision) VALUES (?,?,?,?,?)')
+      .bind(record.id,record.mime,record.size,record.stored_at,revision);
+  }
+  legacyWrite(legacy:unknown) {
+    const raw=JSON.stringify(legacySchema.parse(legacy));
+    if(encoder.encode(raw).length>maxMetadata) throw new HttpError(413,'evidence_metadata_limit');
+    return this.db.prepare('INSERT INTO ledger_legacy_metadata VALUES (1,?)').bind(raw);
+  }
+  async stage(move:Move,raw:unknown,files:Files) {
+    const prior=await this.ledger.replay(move);
+    if(prior) return prior;
+    const input=stageSchema.safeParse(raw);
+    if(!input.success) throw new HttpError(422,'invalid_evidence');
+    const {batch,mime}=input.data;
+    const draft=input.data.document;
+    let bytes:Uint8Array<ArrayBuffer>;
+    try {bytes=decode(input.data.bytes);} catch {throw new HttpError(422,'invalid_original');}
+    if(!supportedFile(bytes,mime,maxUnifiedFileBytes)||await sha256(bytes)!==draft.id) throw new HttpError(422,'invalid_original');
+    if((mime==='application/pdf'&&draft.format!=='pdf')||
+       (['image/png','image/jpeg'].includes(mime)&&draft.format!=='image')||
+       (mime==='text/csv'&&draft.format!=='csv')||
+       (mime==='application/json'&&!['payroll','balance','image-note'].includes(draft.format))) throw new HttpError(422,'original_type_mismatch');
+    const at=new Date().toISOString();
+    let document={...draft,importedAt:at};
+    try {
+      if(mime==='text/csv') {
+        // The authoritative rows for normalized CSV come from the original bytes.
+        document={id:draft.id,name:draft.name,importedAt:at,format:'csv',status:'parsed',parser:'aurum-bank-v1',rows:bankRows(decoder.decode(bytes))};
+      } else if(mime==='application/json') {
+        const reparsed=await stageBatch(emptyEvidence(),[new File([bytes],'evidence.json')],batch,at,()=>{});
+        if(!reparsed.documents.length||reparsed.documents[0].id!==draft.id) throw new Error('invalid_evidence');
+        document={...reparsed.documents[0],name:draft.name};
+      } else if(mime.startsWith('image/')) {
+        document={id:draft.id,name:draft.name,importedAt:at,format:'image',status:'unsupported',parser:'none'};
+      }
+    } catch {throw new HttpError(422,'invalid_evidence');}
+    const evidence=await this.evidence();
+    const existing=evidence.documents.find(doc=>doc.id===document.id);
+    if(await this.original(document.id)) throw new HttpError(409,'duplicate_original');
+    if(!existing&&evidence.batches.some(item=>item.id===batch)) throw new HttpError(409,'duplicate_batch');
+    const next:Evidence=existing?evidence:{...evidence,documents:[...evidence.documents,document],
+      batches:[...evidence.batches,{id:batch,at,documents:[document.id],status:'pending',events:[]}]};
+    const validated=this.checked(next,await this.ledger.matchingBook());
+    const record={id:document.id,mime,size:bytes.length,stored_at:at};
+    await files.save(record,bytes);
+    const result=await this.ledger.commit(move,{},undefined,{writes:[this.metadataWrite(validated),this.fileWrite(record,move.revision+1)]});
+    return {...result,document:document.id,batch};
+  }
+  async action(move:Move,raw:unknown) {
+    const replay=await this.ledger.replay(move);
+    if(replay) return replay;
+    const input=actionSchema.safeParse(raw);
+    if(!input.success) throw new HttpError(422,'invalid_evidence_action');
+    const [book,evidence]=await Promise.all([this.ledger.matchingBook(),this.evidence()]);
+    const at=new Date().toISOString(),item=input.data;
+    let result:{book:Book;evidence:Evidence};
+    try {
+      if(item.action==='resolve'&&item.choice==='loan') {
+        const row=exceptions(book,evidence).find(candidate=>candidate.id===item.id)?.row;
+        const account=book.accounts.find(candidate=>candidate.id===item.counter);
+        if(!row||!account||(BigInt(row.amount)<0n?account.ownership?.purpose!=='receivable':account.role!=='liability')) {
+          throw new Error('invalid_loan_account');
+        }
+      }
+      if(item.action==='resolve') result=decide(book,evidence,item.id,item.choice,'review/'+crypto.randomUUID(),at,item.counter);
+      else if(item.action==='confirm') result=confirmBatch(book,evidence,item.id,at);
+      else if(item.action==='anchor') result=acceptAnchor(book,evidence,item.id,at);
+      else if(item.action==='reverse') result=undoBatch(book,evidence,item.id,at);
+      else result=undoDecision(book,evidence,item.id,'undo-review/'+crypto.randomUUID(),at);
+    } catch {throw new HttpError(422,'invalid_evidence_action');}
+    return this.ledger.commit(move,{},undefined,{
+      writes:[this.metadataWrite(result.evidence)],
+      legacy:{accounts:result.book.accounts.slice(book.accounts.length),events:result.book.events.slice(book.events.length)}
+    });
+  }
+  async migrate(move:Move,state:State,originals:Array<{file:FileRecord;bytes:Uint8Array<ArrayBuffer>}>,files:Files) {
+    const replay=await this.ledger.replay(move);
+    if(replay) return replay;
+    if((await this.ledger.head()).mode!=='empty'||await this.ledger.isLegacy()) throw new HttpError(409,'migration_requires_empty_workspace');
+    const {journal,evidence,...legacy}=state;
+    if(!journal) throw new HttpError(422,'invalid_archive');
+    const byId=new Map(state.accounts.map(account=>['account/'+account.id,account]));
+    const accounts=journal.accounts.map(item=>{
+      const record=byId.get(item.id);
+      if(!record) return item;
+      const purpose=record.kind==='bank'?'cash':record.kind;
+      return {...item,label:item.label??record.name,ownership:item.ownership?{...item.ownership,purpose}:item.ownership};
+    });
+    const writes=[this.legacyWrite(legacy)];
+    if(evidence) writes.push(this.metadataWrite(evidence));
+    for(const item of originals) await files.save(item.file,item.bytes);
+    if(originals.length) writes.push(this.db.prepare("INSERT INTO ledger_original SELECT value->>'$.id',value->>'$.mime',value->>'$.size',value->>'$.stored_at',? FROM json_each(?)")
+      .bind(move.revision+1,JSON.stringify(originals.map(item=>item.file))));
+    return this.ledger.commit(move,{},undefined,{empty:true,writes,legacy:{accounts,events:journal.events}});
+  }
+  private checked(evidence:Evidence,book:Book) {
+    try {return validateEvidence(evidence,book);}
+    catch {throw new HttpError(422,'invalid_evidence');}
+  }
+}

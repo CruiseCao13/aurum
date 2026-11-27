@@ -25,3 +25,7 @@ node scripts/restore-segments.ts /private/archives ARCHIVE_ID /private/backup-ke
 ```
 
 Keep keyring permissions at 0600 and target files on encrypted storage. The tool writes a new local SQLite file. Only its verified completion output marks usable restoration. The archive format covers the V2 journal and chart, which reconstruct summaries. V1 originals, document manifests and review decisions remain in the separate V1 archive. Accounts, statements and preferences introduced later will need versioned archive coverage before cutover. Market credentials are intentionally out of financial archives. See [staging verification](docs/ROUND6-STAGING.md).
+
+## Round 7 evidence envelope
+
+The original segmented format also supports optional evidence, legacy snapshot metadata and an original-file manifest. Each original occupies its own authenticated encrypted segment. The final seal verifies the complete chain and all referenced journal events. A restore remains unreadable during quarantine and verifies original hashes. The independent SQLite restore command creates an adjacent restricted `<output>.originals` directory when the archive contains originals. V1 source data is recoverable through the original sealed format as well as explicit migration to V2. Retain both backup key generations across rotation. [Approval and restore drill](docs/ROUND7-STAGING.md)

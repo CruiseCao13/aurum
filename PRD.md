@@ -63,3 +63,7 @@ Preserve the approved brand, themes, navigation and evidence workflow. The separ
 ## V0.4-alpha.1 scale acceptance
 
 The V2 staging workstream begins with bounded appends, indexed activity, exact balances and monthly totals, statement reconciliation and an encrypted portable restore. Ordinary income, expense, transfer and reversal stay responsive without replaying the ledger. Keep the V1 review and import workstream independently available while planning complete migration. Live access, capacity, brokerage rights and real-document acceptance require separately approved tests. [Round 6 staging](docs/ROUND6-STAGING.md)
+
+## V0.5-alpha.1 integration
+
+Use the incremental journal for new entries, evidence-derived postings, migrated V1 history and reports in the private build. Statements remain in review until confirmed, and uncertain transactions keep visible exceptions. Attach the original and its source reference without mutating historical entries to fit a later file. Retain an isolated migration and encrypted restore path. Expose native-currency reports and a printable PDF view with evidence limitations. Live bank formats, brokerage account access and the production cutover need separate approval and validation. [Round 7 staging](docs/ROUND7-STAGING.md)

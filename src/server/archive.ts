@@ -18,17 +18,27 @@ const archiveSchema=z.strictObject({
     stored_at:z.iso.datetime(),bytes:z.string()})).max(1024)
 });
 
-export function supportedFile(bytes:Uint8Array,mime:string) {
-  if (!bytes.length || bytes.length>maxFileBytes) return false;
+export const maxUnifiedFileBytes=2*1024*1024;
+export function supportedFile(bytes:Uint8Array,mime:string,limit=maxFileBytes) {
+  if (!bytes.length || bytes.length>limit) return false;
   const signature=(values:number[])=>values.every((value,index)=>bytes[index]===value);
   if(mime==='application/pdf')return signature([37,80,68,70,45]);
   if(mime==='image/png')return signature([137,80,78,71,13,10,26,10]);
+  if(limit>maxFileBytes && ['text/csv','application/json'].includes(mime)) {
+    try {return !text.decode(bytes).includes(String.fromCharCode(0));}
+    catch {return false;}
+  }
   return mime==='image/jpeg' && signature([255,216,255]);
 }
 export class Files {
-  constructor(private readonly bucket:R2Bucket,private readonly encryption:Encryption) {}
+  private readonly bucket:R2Bucket;
+  private readonly encryption:Encryption;
+  private readonly limit:number;
+  constructor(bucket:R2Bucket,encryption:Encryption,limit=maxFileBytes) {
+    this.bucket=bucket;this.encryption=encryption;this.limit=limit;
+  }
   async save(file:FileRecord,bytes:Uint8Array<ArrayBuffer>) {
-    if(bytes.length!==file.size || !supportedFile(bytes,file.mime) || await sha256(bytes)!==file.id) throw new HttpError(422,'invalid_file');
+    if(bytes.length!==file.size || !supportedFile(bytes,file.mime,this.limit) || await sha256(bytes)!==file.id) throw new HttpError(422,'invalid_file');
     const object='files/'+file.id;
     const saved=await this.bucket.put(object,await this.encryption.seal(bytes,file.id),{onlyIf:{etagDoesNotMatch:'*'}});
     if(!saved) await this.read(file);
@@ -37,7 +47,7 @@ export class Files {
     const object=await this.bucket.get('files/'+file.id);
     if(!object) throw new Error('missing_file');
     const bytes=await this.encryption.open(await object.text(),file.id);
-    if(file.size!==bytes.length || await sha256(bytes)!==file.id || !supportedFile(bytes,file.mime)) throw new Error('invalid_integrity');
+    if(file.size!==bytes.length || await sha256(bytes)!==file.id || !supportedFile(bytes,file.mime,this.limit)) throw new Error('invalid_integrity');
     return bytes;
   }
 }

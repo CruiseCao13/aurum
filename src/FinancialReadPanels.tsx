@@ -1,0 +1,155 @@
+import {useState,type FormEvent} from 'react';
+import {currencies,singaporeDate,type Currency} from './core.ts';
+import type {FinancialReport} from './finance/report.ts';
+import {momentInstant,type JournalAccount,type JournalEvent,type Moment} from './finance/journal.ts';
+import {requestV2} from './incremental-client.ts';
+
+type Format=(units:bigint,currency:Currency)=>string;
+type LinkedOriginal={document:string;locator:string;name:string;available:boolean;source?:{
+  reference:string;counterparty?:string;activity:Moment;booking?:Moment;settled?:Moment
+}};
+type Trades={through:number;cursor:string|null;events:Array<{seq:number;event:JournalEvent}>};
+export function TransactionPanel({chart,zh,format}:{chart:JournalAccount[];zh:boolean;format:Format}) {
+  const [page,setPage]=useState<Trades|null>(null);
+  const [query,setQuery]=useState('');
+  const [busy,setBusy]=useState(false);
+  const [error,setError]=useState(false);
+  const [proof,setProof]=useState<Record<string,LinkedOriginal[]>>({});
+  const tr=(en:string,han:string)=>zh?han:en;
+  async function read(filters:string,next?:Trades) {
+    setBusy(true);setError(false);
+    try {
+      const params=new URLSearchParams(filters);
+      if(next?.cursor) {params.set('through',String(next.through));params.set('cursor',next.cursor);}
+      const data=await requestV2<Trades>('transactions?'+params);
+      setPage(next?{...data,events:[...next.events,...data.events]}:data);
+    } catch {setError(true);}
+    finally {setBusy(false);}
+  }
+  function submit(event:FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const values=new FormData(event.currentTarget),params=new URLSearchParams();
+    for(const [key,value] of values) if(String(value).trim()) params.set(key,String(value).trim());
+    setQuery(params.toString());void read(params.toString());
+  }
+  async function showProof(id:string) {
+    if(proof[id]) return;
+    try {
+      const data=await requestV2<LinkedOriginal[]>('evidence/links?'+new URLSearchParams({event:id}));
+      setProof(old=>({...old,[id]:data}));
+    } catch {setError(true);}
+  }
+  const labels:Record<string,string>={transfer:tr('Transfer','转账'),income:tr('Income','收入'),expense:tr('Expense','支出'),
+    loan:tr('Loan','借贷'),trade:tr('Investment','投资'),send:tr('Funds in transit','在途资金'),receive:tr('Transfer received','转账到账'),
+    exchange:tr('Currency exchange','换汇'),unknown:tr('Needs review','待确认'),classify:tr('Classification','分类调整')};
+  return <section className="panel incremental-section">
+    <h2 className="section-title">{tr('All transactions','全部交易')}</h2>
+    <form className="form" onSubmit={submit}>
+      <label>{tr('Search','搜索')}<input name="search" maxLength={100} placeholder={tr('Note or reference','摘要或编号')}/></label>
+      <label>{tr('Account','账户')}<select name="account"><option value="">{tr('All accounts','全部账户')}</option>
+        {chart.filter(row=>['asset','liability'].includes(row.role)).map(row=><option key={row.id} value={row.id}>{row.label??row.id}</option>)}</select></label>
+      <div className="form-grid">
+        <label>{tr('Currency','币种')}<select name="currency"><option value="">{tr('All','全部')}</option>{currencies.map(code=><option key={code}>{code}</option>)}</select></label>
+        <label>{tr('Type','类别')}<select name="kind"><option value="">{tr('All','全部')}</option>
+          {Object.entries(labels).map(([key,value])=><option key={key} value={key}>{value}</option>)}</select></label>
+      </div>
+      <button className="primary" disabled={busy}>{tr('Show transactions','查询交易')}</button>
+      {error&&<p className="message error" role="alert">{tr('Could not load transactions.','暂时无法读取交易。')}</p>}
+    </form>
+    {page?.events.map(({seq,event})=>{
+      const source=event.dates?.activity;
+      return <details className="unified-evidence-row" key={seq}>
+        <summary>{event.memo||labels[event.kind]||tr('Ledger entry','账本记录')} <small>{source?.date??event.posted??tr('Opening balance','期初余额')}</small></summary>
+        <div className="form">
+          {momentInstant(source)&&<p>{tr('Transaction time','交易时间')} {momentInstant(source)}</p>}
+          {event.posted&&<p>{tr('Booking','入账')} {momentInstant(event.dates?.booking)??event.posted}</p>}
+          {event.dates?.settled&&<p>{tr('Settlement','结算')} {momentInstant(event.dates.settled)??event.dates.settled.date}</p>}
+          {event.postings.map(line=>{
+            const account=chart.find(row=>row.id===line.account);
+            return account&&['asset','liability','transit'].includes(account.role)?<p key={line.account}>{account.label??line.account} · {format(BigInt(line.units),account.currency)}</p>:null;
+          })}
+          <button className="secondary compact" onClick={()=>void showProof(event.id)}>{tr('View evidence','查看凭证')}</button>
+          {proof[event.id]?.map(link=><div key={link.document+link.locator}>
+            {link.available?<a className="secondary compact" href={'/api/v2/evidence/originals/'+link.document} download={link.name}>{link.name} · {link.locator}</a>:
+              <p className="muted">{link.name} · {link.locator} · {tr('Original unavailable','原件缺失')}</p>}
+            {link.source&&<p className="muted">{link.source.reference}{link.source.counterparty?' · '+link.source.counterparty:''}
+              {momentInstant(link.source.activity)?' · '+momentInstant(link.source.activity):''}</p>}
+          </div>)}
+          {proof[event.id]?.length===0&&<p className="muted">{tr('No linked evidence','暂无关联凭证')}</p>}
+        </div>
+      </details>;
+    })}
+    {page?.cursor&&<div className="form"><button className="secondary" disabled={busy} onClick={()=>void read(query,page)}>{tr('Load more','加载更多')}</button></div>}
+  </section>;
+}
+
+export function ReportPanel({zh,format,masked,currency}:{zh:boolean;format:Format;masked:boolean;currency:Currency}) {
+  const [snapshots,setSnapshots]=useState<Array<{id:string;date:string;currency:Currency;net:string|null}>>([]);
+  const [report,setReport]=useState<FinancialReport|null>(null);
+  const [error,setError]=useState(false);
+  const [waiting,setWaiting]=useState(false);
+  const [period,setPeriod]=useState('month');
+  const today=singaporeDate();
+  const tr=(en:string,han:string)=>zh?han:en;
+  async function submit(event:FormEvent<HTMLFormElement>) {
+    event.preventDefault();setWaiting(true);setError(false);
+    const form=new FormData(event.currentTarget);
+    const from=period==='year'?today.slice(0,4)+'-01-01':period==='month'?today.slice(0,7)+'-01':String(form.get('from'));
+    const to=period==='custom'?String(form.get('to')):today;
+    try {
+      const statement=await requestV2<FinancialReport>('reports?'+new URLSearchParams({from,to}));
+      setReport(statement);setSnapshots([]);
+      try {
+        const values=await requestV2<typeof snapshots>('snapshots?'+new URLSearchParams({currency}));
+        setSnapshots(values.filter(item=>item.date>=from&&item.date<=to));
+      } catch {setSnapshots([]);}
+    }
+    catch {setReport(null);setError(true);}
+    finally {setWaiting(false);}
+  }
+  function print() {
+    document.body.classList.add('print-financial-report');
+    window.addEventListener('afterprint',()=>document.body.classList.remove('print-financial-report'),{once:true});
+    window.print();
+  }
+  return <section className="panel incremental-section">
+    <h2 className="section-title">{tr('Personal statement','个人财报')}</h2>
+    <form className="form" onSubmit={submit}>
+      <label>{tr('Period','期间')}<select value={period} onChange={event=>setPeriod(event.target.value)}>
+        <option value="month">{tr('This month','本月')}</option><option value="year">{tr('This year','本年')}</option><option value="custom">{tr('Custom dates','自定义')}</option>
+      </select></label>
+      {period==='custom'&&<div className="form-grid"><label>{tr('From','开始')}<input type="date" name="from" required/></label>
+        <label>{tr('To','结束')}<input type="date" name="to" required/></label></div>}
+      <button className="primary" disabled={waiting}>{tr('Generate statement','生成财报')}</button>
+    </form>
+    {error&&<p className="message error" role="alert">{tr('Report unavailable. Try a shorter period.','暂时无法生成，或请缩短日期范围。')}</p>}
+    {report&&<>
+      <div id="financial-report">
+        <h3 className="section-title">{tr('Aurum personal statement','Aurum 个人财报')}</h3>
+        <p className="section-title muted">{report.from} — {report.to}</p>
+        {report.unclassified>0&&<p className="message">{tr('Some amounts require classification or ownership confirmation.','部分金额仍需确认分类或所有权。')}</p>}
+        {report.currencies.map(row=><div key={row.currency}>
+          <h4 className="section-title">{row.currency}</h4>
+          {([
+            [tr('Assets','资产'),row.assets],[tr('Liabilities','负债'),row.liabilities],[tr('Net assets','净资产'),row.net],
+            [tr('Income','收入'),row.income],[tr('Of which salary','其中工资'),row.salary],[tr('Expenses','支出'),row.expenses],[tr('Net savings','净储蓄'),row.savings],
+            [tr('Investment cash flow','投资现金流'),row.investmentCash]
+          ] as const).map(([label,units])=><div className="row" key={label}><span>{label}</span><strong className="row-value">{format(BigInt(units),row.currency)}</strong></div>)}
+          <div className="row"><span>{tr('Savings rate','储蓄率')}</span><strong className="row-value">{masked?'••••':row.savingsBasisPoints===null?'—':formatRate(row.savingsBasisPoints)}</strong></div>
+        </div>)}
+        {report.categories.length>0&&<h4 className="section-title">{tr('Expenses by category','分类支出')}</h4>}
+        {report.categories.map(row=><div className="row" key={row.currency+row.category}><span>{row.category}</span>
+          <strong className="row-value">{format(BigInt(row.units),row.currency)}</strong></div>)}
+        {snapshots.length>0&&<h4 className="section-title">{tr('Recorded historical values','已记录的历史估值')}</h4>}
+        {snapshots.map(item=><div className="row" key={item.id}><time dateTime={item.date}>{item.date}</time>
+          <strong className="row-value">{item.net===null?tr('Exchange rate unavailable','缺少汇率'):format(BigInt(item.net),item.currency)}</strong></div>)}
+        <p className="section-title muted">{tr('Original currencies. Investment returns need verified valuation and cost data.','按原币列示。投资收益需要已核实的估值和成本。')}</p>
+      </div>
+      <div className="form"><button className="secondary" onClick={print}>{tr('Print or save PDF','打印或另存 PDF')}</button></div>
+    </>}
+  </section>;
+}
+function formatRate(raw:string) {
+  const units=BigInt(raw),abs=units<0n?-units:units;
+  return (units<0n?'−':'')+String(abs/100n)+'.'+String(abs%100n).padStart(2,'0')+'%';
+}

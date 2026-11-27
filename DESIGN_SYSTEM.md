@@ -39,3 +39,7 @@ Keep the existing brand colors, layouts and page density. Secondary text, amount
 ## Round 6 incremental workspace
 
 The private V2 stage reuses Meridian, the five-tab layout, the three established palettes and the compact, responsive account rows. Use native language-specific dates and grouped currency amounts, preserve one dominant net-worth number and show direct native-currency movements. Confirm writes in the same accessible sheet, show a waiting label and update account totals from a compact server read. Long activity lists load one cursor page at a time.
+
+## Round 7 private finance views
+
+Keep the five-tab shell, accepted themes, native dates and tabular amounts. Capture reveals import separately from manual entry. Listings reveal rows, audit context and originals on demand. A statement with unexplained differences shows an explicit review cue. The overview leaves a single net-worth figure and opens reports on request. Report print styling displays the report without private navigation or capture controls. Mobile uses the existing safe-area navigation and explicit waiting and failure states. [Apple typography](https://developer.apple.com/design/human-interface-guidelines/typography) · [Layout](https://developer.apple.com/design/human-interface-guidelines/layout) · [Accessibility](https://developer.apple.com/design/human-interface-guidelines/accessibility)

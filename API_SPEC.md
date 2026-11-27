@@ -32,3 +32,21 @@ Use the Access owner identity and the same mutation-Origin policy. A V2 database
 | /api/v2/markets/moomoo/* | Gated status, connect, callback, quote lookup and disconnect. OFF by default. The Access-authenticated OAuth callback GET consumes a one-use state. Other mutations require browser Origin. |
 
 V2 current balances are indexed projections, updated atomically with events and receipts. Date-range reconciliation aggregates indexed daily rows. V2 schema is designed for manual posting and the local scale workload. Existing PDF evidence, transit matching, audited V1 files, account administration and broad V1 import are separate. No cutover of an existing populated V1 workspace occurs. The browser V2 preview uses `build:incremental`, and the V1 private build still uses `build:private`.
+
+## Round 7 unified posting and evidence
+
+The current V2 private build binds receipt, match results, file index, journal appends and projections in the same guarded D1 revision. Legacy encrypted V1 migration is into an empty V2 target only. The authorized legacy source remains separate until acceptance. Checked raw originals are sealed in private R2; PDFs are extracted in the local browser worker and explicitly reviewed, and supported CSV/JSON is re-parsed from bytes in the Worker.
+
+| Route | Behavior |
+| --- | --- |
+| POST /api/v2/migrate | Accept a supported encrypted V1 archive, including historical metadata, evidence and originals, with revision 0. |
+| GET /api/v2/evidence | Evidence batches, exceptions, statement checks and available originals. |
+| POST /api/v2/evidence/stage | Stage one source document with base64 bytes and hash verification. The UI queues up to 30 files. |
+| POST /api/v2/evidence/action | Confirm, resolve, anchor or reverse using deterministic reconciliation and the shared posting validator. |
+| GET /api/v2/evidence/links?event= | Authenticated exhibit links and source transaction references. |
+| GET /api/v2/evidence/originals/{sha256} | Authenticated download with no cache and no inline rendering. |
+| GET /api/v2/transactions | 50-record activity chronology, pinned cursor, account/currency/type filters and memo/reference search. |
+| GET /api/v2/reports?from=&to= | Native-currency balance sheet, salary, income, expense categories, net savings, savings rate and investment cash movement. Report dates use the posting calendar. |
+| GET /api/v2/snapshots?currency= | Up to 100 verified legacy snapshots with preserved-date rates and an explicit unavailable value when required FX is missing. |
+
+Normalized CSV retains optional supplied activity, booking and settlement timestamps with offsets and zones. A missing time remains a date or absent. Unsupported or conflicting source layouts stay in review. There is a 2 MiB original limit, a 250-row per-document limit, an evidence-metadata cap, a 5,000-event reconciliation context limit and a 10,000-event report-period limit. Ordinary V2 entry and browsing stay incremental separately from import and report reads.

@@ -1,6 +1,9 @@
 import type {D1Database,R2Bucket,Fetcher,ExecutionContext,ScheduledController} from '@cloudflare/workers-types';
 import type {JWTVerifyGetKey} from 'jose';
+import {currencies,type Currency} from '../core.ts';
 import {authenticate,type IdentityConfig} from './auth.ts';
+import {LedgerReads} from './ledger-reads.ts';
+import {fileId,UnifiedEvidence} from './unified-evidence.ts';
 import {day,decimalUnits,eventId} from '../finance/incremental.ts';
 import {IncrementalLedger} from './incremental.ts';
 import {archiveId,maxSegmentBytes,SegmentedArchives} from './segments.ts';
@@ -8,7 +11,7 @@ import {MarketVault} from './market-vault.ts';
 import {D1Repository} from './repository.ts';
 import {HttpError,maxStateBytes,validateState} from './state.ts';
 import {Encryption,sha256} from './crypto.ts';
-import {exportArchive,Files,maxArchiveBytes,maxFileBytes,openArchive,supportedFile} from './archive.ts';
+import {exportArchive,Files,maxArchiveBytes,maxFileBytes,maxUnifiedFileBytes,openArchive,supportedFile} from './archive.ts';
 
 export interface Env extends IdentityConfig {
   ASSETS:Fetcher; LEDGER?:D1Database; PRIVATE_FILES?:R2Bucket;
@@ -77,9 +80,9 @@ function repository(env:Env) {
   if(!env.LEDGER) throw new HttpError(503,'storage_unavailable');
   return new D1Repository(env.LEDGER);
 }
-function fileStore(env:Env) {
+function fileStore(env:Env,limit=maxFileBytes) {
   if(!env.PRIVATE_FILES)throw new HttpError(503,'storage_unavailable');
-  return new Files(env.PRIVATE_FILES,new Encryption('file',env.FILE_KEY_ID,env.FILE_KEYS));
+  return new Files(env.PRIVATE_FILES,new Encryption('file',env.FILE_KEY_ID,env.FILE_KEYS),limit);
 }
 export function backupKey(env:Env) {
   if(!env.BACKUP_KEY_ID || env.BACKUP_KEY_ID===env.FILE_KEY_ID) throw new HttpError(503,'backup_unavailable');
@@ -96,7 +99,8 @@ function number(value:string|null) {
 }
 function segmented(env:Env,ledger:IncrementalLedger) {
   if(!env.PRIVATE_FILES) throw new HttpError(503,'storage_unavailable');
-  return new SegmentedArchives(ledger,env.PRIVATE_FILES,backupKey(env));
+  return new SegmentedArchives(ledger,env.PRIVATE_FILES,backupKey(env),
+    env.FILE_KEYS?fileStore(env,maxUnifiedFileBytes):undefined);
 }
 function market(env:Env) {
   if(env.MOOMOO_CONNECTION!=='enabled'||!env.LEDGER||!env.MOOMOO_CLIENT_ID||!env.APP_ORIGIN?.startsWith('https://')) return null;
@@ -125,9 +129,58 @@ async function incremental(request:Request,env:Env,path:string) {
     if(path==='/markets/moomoo/quotes'&&request.method==='GET') return json({quotes:await vault.quotes(query.getAll('symbol'))});
     throw new HttpError(404,'not_found');
   }
+  if(path.startsWith('/evidence')||path==='/migrate') {
+    const evidence=new UnifiedEvidence(env.LEDGER,ledger);
+    if(path==='/evidence'&&request.method==='GET') return json(await evidence.workspace());
+    if(path==='/evidence/links'&&request.method==='GET') {
+      const event=eventId.safeParse(query.get('event'));
+      if(!event.success) throw new HttpError(400,'invalid_event');
+      return json(await evidence.links(event.data));
+    }
+    const original=/^\/evidence\/originals\/([^/]+)$/.exec(path);
+    if(original&&request.method==='GET'&&fileId.safeParse(original[1]).success) {
+      const record=await evidence.original(original[1]);
+      if(!record) throw new HttpError(404,'not_found');
+      return new Response(await fileStore(env,maxUnifiedFileBytes).read(record),{headers:privateHeaders({
+        'Content-Type':'application/octet-stream','Content-Disposition':'attachment'
+      })});
+    }
+    if(request.method==='POST'&&['/migrate','/evidence/stage','/evidence/action'].includes(path)) {
+      const op=operation(request,path);
+      const migration=path==='/migrate';
+      requireType(request,migration?'application/octet-stream':'application/json');
+      const raw=await bounded(request,migration?maxArchiveBytes:path==='/evidence/stage'?4*1024*1024:16384);
+      const move={id:op.key,revision:op.base,hash:await sha256(raw)};
+      if(migration) {
+        let envelope:string;
+        try {envelope=decoder.decode(raw);} catch {throw new HttpError(422,'invalid_archive');}
+        const opened=await openArchive(envelope,backupKey(env));
+        return json(await evidence.migrate(move,opened.state,opened.files,fileStore(env,maxUnifiedFileBytes)));
+      }
+      let body:unknown;
+      try {body=JSON.parse(decoder.decode(raw));} catch {throw new HttpError(400,'invalid_json');}
+      return json(path==='/evidence/stage'?await evidence.stage(move,body,fileStore(env,maxUnifiedFileBytes)):await evidence.action(move,body));
+    }
+    throw new HttpError(404,'not_found');
+  }
   if(request.method==='GET'&&path==='/overview') {
     const view=await ledger.overview(query.get('month')??'');
     return json({api:2,...view},200,{ETag:`"${view.revision}"`});
+  }
+  if(request.method==='GET'&&path==='/transactions') {
+    return json(await new LedgerReads(env.LEDGER,ledger).transactions({
+      through:number(query.get('through')),cursor:query.get('cursor')??undefined,
+      account:query.get('account')??undefined,currency:query.get('currency')??undefined,
+      kind:query.get('kind')??undefined,search:query.get('search')??undefined
+    }));
+  }
+  if(request.method==='GET'&&path==='/snapshots') {
+    const currency=query.get('currency') as Currency;
+    if(!currencies.includes(currency)) throw new HttpError(400,'invalid_currency');
+    return json(await new LedgerReads(env.LEDGER,ledger).snapshots(currency));
+  }
+  if(request.method==='GET'&&path==='/reports') {
+    return json(await new LedgerReads(env.LEDGER,ledger).report(query.get('from')??'',query.get('to')??''));
   }
   if(request.method==='GET'&&path==='/events') {
     const raw=query.get('account');
