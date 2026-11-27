@@ -109,6 +109,7 @@ export class UnifiedEvidence {
     if(!input.success) throw new HttpError(422,'invalid_evidence');
     const {batch,mime,account}=input.data;
     const draft=input.data.document;
+    if(draft.exchange||draft.rows?.some(row=>row.review||row.observedBalance!==undefined||row.category)) throw new HttpError(422,'invalid_evidence');
     let bytes:Uint8Array<ArrayBuffer>;
     try {bytes=decode(input.data.bytes);} catch {throw new HttpError(422,'invalid_original');}
     if(!supportedFile(bytes,mime,maxUnifiedFileBytes)||await sha256(bytes)!==draft.id) throw new HttpError(422,'invalid_original');
@@ -116,6 +117,14 @@ export class UnifiedEvidence {
        (['image/png','image/jpeg'].includes(mime)&&draft.format!=='image')||
        (mime==='text/csv'&&draft.format!=='csv')||
        (mime==='application/json'&&!['payroll','balance','image-note'].includes(draft.format))) throw new HttpError(422,'original_type_mismatch');
+    const known=await this.evidence();
+    const exchangeSource=known.documents.find(doc=>doc.id===draft.id&&doc.exchange?.sourceHash===draft.id);
+    if(exchangeSource) {
+      if(await this.original(draft.id)) throw new HttpError(409,'duplicate_original');
+      const record={id:draft.id,mime,size:bytes.length,stored_at:new Date().toISOString()};
+      await files.save(record,bytes);
+      return {...await this.ledger.commit(move,{},undefined,{writes:[this.fileWrite(record,move.revision+1)]}),attached:true};
+    }
     const at=new Date().toISOString();
     let document={...draft,importedAt:at};
     try {
@@ -141,7 +150,7 @@ export class UnifiedEvidence {
       document={...document,rows:document.rows.map(row=>({...row,sourceAccount:row.account===target?undefined:row.account,account:target})),
         report:document.report?{...document.report,account:target}:undefined};
     }
-    const evidence=await this.evidence();
+    const evidence=known;
     const existing=evidence.documents.find(doc=>doc.id===document.id);
     if(await this.original(document.id)) throw new HttpError(409,'duplicate_original');
     if(!existing&&evidence.batches.some(item=>item.id===batch)) throw new HttpError(409,'duplicate_batch');

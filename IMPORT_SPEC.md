@@ -34,3 +34,7 @@ Reproduce the labelled screenshot extraction with `python scripts/ocr-evidence.p
 ## Round 5 private mode
 
 Parsing remains client-side through the same bounded adapters and is confirmed through the Worker. Parsed evidence is revisioned. Stored PDF, PNG and JPEG originals are separately encrypted after a valid signed upload, with a retry path and an explicit failure if originals could not be stored. Limit is 256 KiB per original. No real statement corpus was used. Tiger and Moomoo statement parsing and automatic browser OCR remain pending. See [API](API_SPEC.md).
+
+## 标准 JSON 交换
+
+[版本、字段、来源及录入流程](docs/EXCHANGE-0.1.md) 说明 POSB、OCBC、SMRT 和 Tiger 数据包。预览及确认均校验完整的输入，确认阶段重新对照最新账本版本。

@@ -292,6 +292,12 @@ export class IncrementalLedger {
     return {version:2,accounts:parseRows<JournalAccount>(chart.results),
       events:[...events].sort(([a],[b])=>a-b).map(([,payload])=>JSON.parse(payload) as JournalEvent)};
   }
+  async occupiedAccounts(ids:string[]) {
+    const rows=await this.db.prepare(`SELECT DISTINCT a.value AS account FROM json_each(?) a
+      WHERE EXISTS (SELECT 1 FROM ledger_line l WHERE l.account=a.value)`)
+      .bind(json(ids)).all<{account:string}>();
+    return new Set(rows.results.map(row=>row.account));
+  }
   async evidenceBalances(documents:EvidenceDocument[]) {
     const ranges=documents.flatMap(doc=>doc.report?[{id:doc.id,account:'account/'+doc.report.account,
       currency:doc.report.currency,from:doc.report.from,to:doc.report.to}]:[]);

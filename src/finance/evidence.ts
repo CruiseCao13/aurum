@@ -3,6 +3,7 @@ import {z} from 'zod';
 import {currencies, isDate, parseAmount} from '../core.ts';
 import {decimal,exactDecimal,moment,type Book} from './journal.ts';
 import {brokerageSchema} from './broker.ts';
+import {exchangeDocument} from './exchange-schema.ts';
 import {payroll,payrollTotals} from './payroll.ts';
 
 const identifier = z.string().min(1).max(100);
@@ -12,12 +13,12 @@ const hash = z.string().regex(/^[a-f0-9]{64}$/);
 const minor = z.string().regex(/^-?(0|[1-9]\d{0,23})$/);
 const accountCurrency = z.enum(currencies);
 const row = z.strictObject({
-  institution:identifier, account:identifier, sourceAccount:identifier.optional(), reference:identifier, activity:moment,
+  institution:identifier, account:identifier, sourceAccount:identifier.optional(), reference:identifier, activity:moment.optional(),
   posted:date, booking:moment.optional(), settled:moment.optional(), value:date.optional(), currency:accountCurrency, amount:minor.refine(value => BigInt(value) !== 0n),
   type:z.enum(['salary','interest','income','expense','transfer','unknown','refund','dividend','fee','tax']),
-  balance:minor.optional(),
+  balance:minor.optional(),observedBalance:minor.optional(),category:identifier.optional(),review:z.literal('overlap').optional(),
   fx:z.strictObject({rate:decimal.refine(value => exactDecimal(value).coefficient > 0n),source:identifier}).optional(),
-  location:z.strictObject({page:z.number().int().positive().max(24),row:z.number().int().positive().max(250),y:z.number().int()}).optional(),
+  location:z.strictObject({page:z.number().int().positive().max(1024),row:z.number().int().positive().max(10000),y:z.number().int()}).optional(),
   description:z.string().max(180), counterparty:identifier.optional(), transferRef:identifier.optional()
 }).refine(item => (!item.fx || (item.type === 'transfer' && BigInt(item.amount) < 0n)) && (['salary','interest','income','refund','dividend'].includes(item.type) ? BigInt(item.amount) > 0n :
   ['expense','fee','tax'].includes(item.type) ? BigInt(item.amount) < 0n : true));
@@ -34,15 +35,15 @@ export type Observation = z.infer<typeof observation>;
 const fileName = z.string().min(1).max(200);
 export const documentSchema = z.strictObject({
   id:hash, name:fileName, importedAt:timestamp,
-  format:z.enum(['csv','payroll','balance','pdf','image','image-note','unsupported']),
-  brokerage:brokerageSchema.optional(),
+  format:z.enum(['csv','payroll','balance','pdf','image','image-note','unsupported','exchange']),
+  brokerage:brokerageSchema.optional(),exchange:exchangeDocument.optional(),
   parser:identifier, status:z.enum(['parsed','unsupported']),
   wealth:z.strictObject({asOf:date,positions:z.array(z.strictObject({
     account:identifier,product:identifier,currency:accountCurrency,balance:minor,locator:identifier})).min(1).max(250)}).optional(),
   statementCheck:z.strictObject({discrepancy:minor,mismatch:z.array(identifier)}).optional(),
   reportLocator:identifier.optional(),
   imageExtract:imageExtract.optional(),
-  rows:z.array(row).max(250).optional(), payroll:payrollForm.optional(), report:reportForm.optional()
+  rows:z.array(row).max(1000).optional(), payroll:payrollForm.optional(), report:reportForm.optional()
 });
 const location = z.string().min(1).max(80);
 const relationId = z.string().min(1).max(400);
@@ -214,13 +215,19 @@ export function validateEvidence(raw:unknown,book:Book): Evidence {
       (batch.status === 'pending' && batch.events.length > 0) || (batch.status === 'reversed') !== Boolean(batch.reversedAt))) {
     throw new Error('invalidEvidence');
   }
+  const batchByDocument=new Map(data.batches.flatMap(batch=>batch.documents.map(id=>[id,batch.id] as const)));
   for (const document of data.documents) {
+    const packet=document.exchange?.packageId;
+    if(packet&&(!documents.get(packet)?.exchange?.packageVersion||batchByDocument.get(packet)!==batchByDocument.get(document.id))) {
+      throw new Error('invalidEvidence');
+    }
     const matched = document.format === 'pdf' ? Boolean(document.report || document.payroll || document.wealth || document.brokerage) :
-      document.format === 'csv' ? Boolean(document.rows?.length) :
+      document.format === 'csv' ? Boolean(document.rows?.length||document.exchange&&document.report) :
       document.format === 'payroll' ? Boolean(document.payroll) :
       document.format === 'balance' ? Boolean(document.report) :
+      document.format === 'exchange' ? Boolean(document.exchange) :
       document.format === 'image-note' && Boolean(document.imageExtract);
-    if ((document.statementCheck && (document.parser !== 'dbs-posb-text-v1' || !document.report || !document.rows)) ||
+    if ((document.statementCheck && (!['dbs-posb-text-v1','aurum-exchange-draft-0.1'].includes(document.parser) || !document.report || !document.rows)) ||
       (document.parser === 'dbs-posb-text-v1' && (!document.statementCheck || !document.rows)) ||
       (document.status === 'parsed') !== matched) throw new Error('invalidEvidence');
   }

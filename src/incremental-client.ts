@@ -49,10 +49,10 @@ export async function unifiedWrite(path:string,revision:number,body:unknown) {
   const init:RequestInit={method:'POST',body:JSON.stringify(body),headers:{
     'Content-Type':'application/json','X-Aurum-Intent':'write','If-Match':`"${revision}"`,'Idempotency-Key':crypto.randomUUID()
   }};
-  try {return await requestV2<{revision:number}>(path,init);}
+  try {return await requestV2<{revision:number;attached?:boolean}>(path,init);}
   catch(error) {
     if(error instanceof LedgerHttpError&&(error.status<500||error.status===503&&Boolean(error.code))) throw error;
-    return requestV2<{revision:number}>(path,init);
+    return requestV2<{revision:number;attached?:boolean}>(path,init);
   }
 }
 

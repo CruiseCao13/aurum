@@ -23,7 +23,7 @@ test('stage batch with partial parse failures, retry and renamed PDF deduplicati
   assert.deepEqual(evidenceRange(first.documents[0]),{from:'2026-10-31',to:'2026-11-07'});
   const rows = first.documents[0].rows!;
   assert.notEqual(bankSource(rows[1]),bankSource(rows[2]));
-  assert.equal(rows[3].activity.date,'2026-10-31');
+  assert.equal(rows[3].activity?.date,'2026-10-31');
   assert.equal(rows[4].posted,'2026-11-03');
   assert.throws(() => validateEvidence({...second,links:[{document:rows[0].reference,locator:'R1',event:'missing'}]},emptyBook()));
 });

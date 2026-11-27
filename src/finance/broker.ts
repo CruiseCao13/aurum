@@ -28,7 +28,7 @@ function qty(value:string) {
   return ratio.coefficient*(precision/ratio.scale);
 }
 export type BrokerPerformance={broker:'Tiger'|'Moomoo';account:string;symbol:string;currency:Currency;asOf:string;quantity?:string;
-  cost:string|null;realized:string|null;unrealized:string|null;marketValue:string|null;source:string;
+  cost:string|null;realized:string|null;unrealized:string|null;marketValue:string|null;source:string;sourceKind?:'exchange';
   status:'verified'|'missing_history'|'conflicting_statements'|'missing_valuation'};
 
 export function indicatedHoldingValue(position:BrokerPerformance,quote:{

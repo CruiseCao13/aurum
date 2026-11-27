@@ -1,3 +1,5 @@
+import type {ExchangeSnapshot} from './finance/exchange-portfolio.ts';
+import {minor} from './finance/exchange.ts';
 import {useState,type FormEvent} from 'react';
 import {asDecimal,currencies,parseAmount,singaporeDate,type Currency} from './core.ts';
 import type {BrokerPerformance} from './finance/broker.ts';
@@ -132,7 +134,7 @@ export function TransactionPanel({chart,zh,format,revision,refresh}:{chart:Journ
   </section>;
 }
 
-type OverviewReport=FinancialReport&{revision:number;brokerage:BrokerPerformance[];
+type OverviewReport=FinancialReport&{revision:number;brokerage:BrokerPerformance[];brokerageSnapshots?:ExchangeSnapshot[];
   wealth:Array<{currency:Currency;opening:string;change:string|null;other:string|null}>};
 function offsetMonth(day:string,shift:number) {
   const value=new Date(day+'T00:00:00Z');
@@ -157,6 +159,7 @@ export function ReportPanel({zh,format,masked,currency}:{zh:boolean;format:Forma
   const [period,setPeriod]=useState('month');
   const today=singaporeDate();
   const tr=(en:string,han:string)=>zh?han:en;
+  const brokerSnapshots=report?.brokerageSnapshots??[];
   async function submit(event:FormEvent<HTMLFormElement>) {
     event.preventDefault();setWaiting(true);setError(false);setCompareUnavailable(false);
     const form=new FormData(event.currentTarget);
@@ -202,9 +205,9 @@ export function ReportPanel({zh,format,masked,currency}:{zh:boolean;format:Forma
       <button className="primary" disabled={waiting}>{tr('Generate statement','生成财报')}</button>
     </form>
     {error&&<p className="message error" role="alert">{tr('Report unavailable. Try a shorter period.','暂时无法生成，或请缩短日期范围。')}</p>}
-    {report&&report.currencies.length===0&&report.brokerage.length===0&&snapshots.length===0&&
+    {report&&report.currencies.length===0&&report.brokerage.length===0&&snapshots.length===0&&brokerSnapshots.length===0&&
       <p className="section-title muted">{tr('No financial records in this period.','此期间暂无财务记录。')}</p>}
-    {report&&(report.currencies.length>0||report.brokerage.length>0||snapshots.length>0)&&<>
+    {report&&(report.currencies.length>0||report.brokerage.length>0||snapshots.length>0||brokerSnapshots.length>0)&&<>
       <div id="financial-report">
         <h3 className="section-title">{tr('Aurum personal statement','Aurum 个人财报')}</h3>
         <p className="section-title muted">{report.from} — {report.to}</p>
@@ -212,7 +215,8 @@ export function ReportPanel({zh,format,masked,currency}:{zh:boolean;format:Forma
         {report.currencies.map(row=><div key={row.currency}>
           <h4 className="section-title">{row.currency}</h4>
           {([
-            [tr('Assets','资产'),row.assets],[tr('Liabilities','负债'),row.liabilities],[tr('Net assets','净资产'),row.net],
+            [brokerSnapshots.length?tr('Ledger assets','账本资产'):tr('Assets','资产'),row.assets],
+            [tr('Liabilities','负债'),row.liabilities],[brokerSnapshots.length?tr('Ledger net assets','账本净资产'):tr('Net assets','净资产'),row.net],
             [tr('Income','收入'),row.income],[tr('Of which salary','其中工资'),row.salary],[tr('Expenses','支出'),row.expenses],[tr('Net savings','净储蓄'),row.savings],
             [tr('Investment cash flow','投资现金流'),row.investmentCash],[tr('Ledger realized investment result','账本已实现投资损益'),row.realized]
           ] as const).map(([label,units])=><div className="row" key={label}><span>{label}</span><strong className="row-value">{format(BigInt(units),row.currency)}</strong></div>)}
@@ -244,6 +248,11 @@ export function ReportPanel({zh,format,masked,currency}:{zh:boolean;format:Forma
               <strong className="row-value">{format(BigInt(row.other),row.currency)}</strong></div>}
           </div>)}
         </details>}
+        {brokerSnapshots.length>0&&<h4 className="section-title">{tr('Dated Tiger account values','Tiger 结单估值')}</h4>}
+        {brokerSnapshots.map(row=><div className="row" key={row.source}>
+          <span>{row.asOf}<small>{tr('Cash, securities and accrued dividends','现金、证券及应收股息')}</small></span>
+          <strong>{row.observedEquity===null?'—':format(minor(row.observedEquity),row.currency)}</strong>
+        </div>)}
         {report.brokerage.length>0&&<h4 className="section-title">{tr('Broker statement analysis','券商结单分析')}</h4>}
         {report.brokerage.map(row=><details key={row.broker+row.account+row.symbol+row.currency} className="unified-evidence-row">
           <summary>{row.broker} · {row.symbol} · {row.currency}<small>{row.asOf}</small></summary>
@@ -252,7 +261,7 @@ export function ReportPanel({zh,format,masked,currency}:{zh:boolean;format:Forma
             <p>{tr('Realized','已实现损益')} · {row.realized===null?'—':format(BigInt(row.realized),row.currency)}</p>
             <p>{tr('Unrealized','未实现损益')} · {row.unrealized===null?'—':format(BigInt(row.unrealized),row.currency)}</p>
             {row.status!=='verified'&&<p className="muted">{tr('Some cost history or valuation is unavailable.','缺少部分成本历史或同日估值。')}</p>}
-            <a className="secondary compact" href={'/api/v2/evidence/originals/'+row.source} download>{tr('Source statement','原始结单')}</a>
+            <a className="secondary compact" href={'/api/v2/evidence/originals/'+row.source} download>{row.sourceKind==='exchange'?tr('Source package','来源数据包'):tr('Source statement','原始结单')}</a>
           </div>
         </details>)}
         {report.categories.length>0&&<h4 className="section-title">{tr('Expenses by category','分类支出')}</h4>}

@@ -1,3 +1,5 @@
+import type {ExchangeSnapshot} from './finance/exchange-portfolio.ts';
+import {minor} from './finance/exchange.ts';
 import {useEffect,useRef,useState,type FormEvent,type ReactNode} from 'react';
 import {ArrowDownLeft,ArrowRight,ArrowUpRight,Building2,ChartNoAxesCombined,ChevronRight,CirclePlus,Eye,EyeOff,FileText,
   Landmark,Layers3,NotebookPen,Plus,Settings2,Upload,Wallet} from 'lucide-react';
@@ -52,6 +54,7 @@ export function IncrementalWorkspace({demo}:{demo:(exit:()=>void)=>ReactNode}) {
   const [operation,setOperation]=useState<Operation|null>(null);
   const [statement,setStatement]=useState<LedgerPage|null>(null);
   const [recent,setRecent]=useState<LedgerPage|null>(null);
+  const [brokerSnapshots,setBrokerSnapshots]=useState<ExchangeSnapshot[]>([]);
   const [returns,setReturns]=useState<BrokerPerformance[]>([]);
   const [openReadiness,setOpenReadiness]=useState(false);
   const [showArchived,setShowArchived]=useState(false);
@@ -77,11 +80,20 @@ export function IncrementalWorkspace({demo}:{demo:(exit:()=>void)=>ReactNode}) {
   const active=wallets.filter(item=>!item.profile?.archived);
   const visibleArchived=showArchived&&wallets.some(item=>item.profile?.archived);
   const cash=payOptions(wallets);
+  const hasInvestments=wallets.some(item=>kindOf(item)==='investment');
   const actual=wallets.find(item=>item.id===selected);
   const balances=new Map(chart.map(item=>[item.id,0n]));
   for(const row of view?.balances??[]) balances.set(row.account,BigInt(row.units));
-  const total=view?valueOn({version:2,accounts:chart,events:[]},date,prefs.currency,{quote:()=>undefined},balances).total:null;
-  const display=(item:JournalAccount)=>format((balances.get(item.id)??0n)*(item.role==='liability'?-1n:1n),item.currency);
+  const byBrokerAccount=new Map(brokerSnapshots.map(item=>[item.account,item]));
+  const datedBrokerage=brokerSnapshots.some(item=>wallets.some(account=>account.id===item.account&&account.ownership?.scope!=='excluded')&&
+    !balances.get(item.account));
+  const total=view&&!datedBrokerage?valueOn({version:2,accounts:chart,events:[]},date,prefs.currency,{quote:()=>undefined},balances).total:null;
+  const display=(item:JournalAccount)=>{
+    const snapshot=byBrokerAccount.get(item.id);
+    const amount=balances.get(item.id)??0n;
+    if(!amount&&snapshot) return snapshot.observedEquity===null?'—':format(minor(snapshot.observedEquity),snapshot.currency);
+    return format(amount*(item.role==='liability'?-1n:1n),item.currency);
+  };
   const changePrefs=(patch:Partial<Preferences>)=>setPrefs(current=>({...current,...patch}));
 
   useEffect(()=>{
@@ -103,11 +115,14 @@ export function IncrementalWorkspace({demo}:{demo:(exit:()=>void)=>ReactNode}) {
     return ()=>{current=false;};
   },[revision,tab,demoOpen]);
   useEffect(()=>{
-    if(!view?.sequence||tab!=='overview'||demoOpen) return;
+    if(!hasInvestments) {setReturns([]);setBrokerSnapshots([]);return;}
+    if(revision===undefined||!['overview','assets'].includes(tab)||demoOpen) return;
     let current=true;
-    void requestV2<{holdings:BrokerPerformance[]}>('portfolio').then(data=>{if(current)setReturns(data.holdings)},()=>{if(current)setReturns([])});
+    void requestV2<{holdings:BrokerPerformance[];snapshots?:ExchangeSnapshot[]}>('portfolio').then(data=>{
+      if(current) {setReturns(data.holdings);setBrokerSnapshots(data.snapshots??[]);}
+    },()=>{if(current){setReturns([]);setBrokerSnapshots([]);}});
     return ()=>{current=false;};
-  },[revision,view?.sequence,tab,demoOpen]);
+  },[revision,tab,demoOpen,hasInvestments]);
 
   async function refresh() {
     const next=await ledger.overview(monthNow());
@@ -255,7 +270,8 @@ export function IncrementalWorkspace({demo}:{demo:(exit:()=>void)=>ReactNode}) {
   };
   const accountRow=(item:JournalAccount)=><button className="row" key={item.id} onClick={()=>open('detail',item.id)}>
     <span className="row-icon">{item.role==='liability'?<ArrowUpRight size={18}/>:<Landmark size={18}/>}</span>
-    <span className="row-label"><strong>{item.label??kindName(kindOf(item),tr)}</strong><small>{item.profile?.institution??[kindName(kindOf(item),tr),item.currency].join(' · ')}</small></span>
+    <span className="row-label"><strong>{item.label??kindName(kindOf(item),tr)}</strong><small>{item.profile?.institution??[kindName(kindOf(item),tr),item.currency].join(' · ')}
+      {byBrokerAccount.has(item.id)&&!balances.get(item.id)&&' · '+tr('Statement ','结单 ')+byBrokerAccount.get(item.id)!.asOf}</small></span>
     <strong className="row-value">{display(item)}</strong><ChevronRight className="chevron" size={16}/>
   </button>;
   const transactionRow=(event:JournalEvent,account?:JournalAccount)=>{
@@ -304,6 +320,7 @@ export function IncrementalWorkspace({demo}:{demo:(exit:()=>void)=>ReactNode}) {
               <button className="primary" onClick={()=>open('account')}><Plus size={18}/>{tr('Add your first account','添加首个账户')}</button></div>}
           </section>
           {!!wallets.length&&total===null&&!prefs.masked&&<p className="finance-note">{tr('Some balances need classification, ownership confirmation or exchange rates.','部分余额缺少分类、归属或汇率，暂无法汇总。')}</p>}
+          {datedBrokerage&&!prefs.masked&&<p className="finance-note">{tr('Broker statement values are dated. View them under Assets or Markets.','券商估值有结单日期，可在资产或市场查看。')}</p>}
           {!!wallets.length&&!prefs.masked&&<PrivateWealthChart currency={prefs.currency} revision={view.revision} zh={zh} format={format}/>}
           {wallets.length?<>
           <section className="finance-section"><div className="section-heading"><h2>{tr('This month','本月收支')}</h2><button className="text-action" onClick={()=>open('report')}>{tr('Personal statement','个人财报')}<ChevronRight size={16}/></button></div>
@@ -361,9 +378,9 @@ export function IncrementalWorkspace({demo}:{demo:(exit:()=>void)=>ReactNode}) {
             newAccount={()=>open('account')} openStatus={()=>{setOpenReadiness(true);navigate('settings');}}/>
         </>}
         {tab==='markets'&&<WorkspaceMarkets tr={tr} masked={prefs.masked} format={format} watchlist={prefs.watchlist} setWatchlist={watchlist=>changePrefs({watchlist})}
-          importFiles={statementImport} newAccount={()=>navigate('assets')} revision={view.revision} ledgerBalance={groups(eligible.filter(row=>kindOf(row)==='investment'))}/>}
+          importFiles={statementImport} newAccount={()=>navigate('assets')} revision={view.revision} ledgerBalance={groups(eligible.filter(row=>kindOf(row)==='investment'&&view.balances.some(amount=>amount.account===row.id)))}/>}
         {tab==='settings'&&<WorkspaceSettings prefs={prefs} setPrefs={changePrefs} tr={tr} openDemo={enterDemo}
-          connections={()=>navigate('markets')} showReadiness={openReadiness} signOut={()=>open('logout')} onReset={next=>{setView(next);setRecent(null);setReturns([]);setStatement(null);setConflict(false);}}/>}
+          connections={()=>navigate('markets')} showReadiness={openReadiness} signOut={()=>open('logout')} onReset={next=>{setView(next);setRecent(null);setReturns([]);setBrokerSnapshots([]);setStatement(null);setConflict(false);}}/>}
       </div>
     </main>
     {sheet&&<WorkspaceSheet title={operation?tr('Review','核对'):title} tr={tr} close={close}>

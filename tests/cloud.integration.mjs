@@ -411,7 +411,10 @@ test('D1 Worker authentication, migration, guarded batches, replay, recovery and
         await page.getByText('Backup and recovery',{exact:true}).click();
         await button('Prepare encrypted backup').click();
         const backupLink=page.getByRole('link',{name:'Download encrypted ZIP'});
-        await backupLink.waitFor();
+        await backupLink.waitFor({timeout:25_000}).catch(async error=>{
+          const status=await page.locator('.private-backup [role="status"]').textContent();
+          throw new Error('Backup did not finish: '+status,{cause:error});
+        });
         await page.screenshot({path:join(output,'09-backup.png')});
         const [download]=await Promise.all([page.waitForEvent('download'),backupLink.click()]);
         const downloaded=await download.path();
@@ -569,6 +572,92 @@ test('D1 Worker authentication, migration, guarded batches, replay, recovery and
         await nav('overview');await button('Add your first account').waitFor();
         assert.equal(await history.count(),0);
         await nav('capture');assert.equal(await page.getByRole('heading',{name:'Statement history'}).count(),0);
+        // A complete standard JSON package uses the same authenticated staging path as the UI.
+        const packet='tests/fixtures/exchange/synthetic-aurum-draft-0.1.json';
+        const bytes=readFileSync(packet),packetHash=createHash('sha256').update(bytes).digest('hex');
+        const baseline=await ok(await get7(live,'overview?month=2026-11'));
+        assert.equal((await r7(live,'exchange/preview',{method:'POST',body:bytes})).status,401);
+        const sendExchange=(path,content=bytes)=>r7(live,'exchange/'+path,{method:'POST',body:content,
+          headers:{...headers(),Origin:host,'X-Aurum-Intent':'write','If-Match':`"${baseline.revision}"`,
+            'Idempotency-Key':randomUUID(),'Content-Type':'application/json'}});
+        const packetPreview=await ok(await sendExchange('preview'));
+        assert.equal(packetPreview.accounts.filter(row=>row.created).length,3);
+        assert.equal(packetPreview.posted,8);
+        assert.equal(packetPreview.openingCount,2);
+        assert.equal(packetPreview.matchedTransfers,1);
+        assert.ok(packetPreview.gaps.some(row=>row.months.includes('2026-10')));
+        assert.deepEqual(await ok(await get7(live,'overview?month=2026-11')),baseline);
+        const wrongPackage=JSON.parse(bytes);
+        wrongPackage.bank_transactions[0].amount=250;
+        assert.equal((await sendExchange('preview',Buffer.from(JSON.stringify(wrongPackage)))).status,422);
+        await localDb.prepare("CREATE TRIGGER synthetic_stop_packet BEFORE INSERT ON ledger_event BEGIN SELECT RAISE(ABORT,'synthetic_stop'); END").run();
+        assert.equal((await sendExchange('confirm')).status,500);
+        await localDb.prepare('DROP TRIGGER synthetic_stop_packet').run();
+        assert.deepEqual(await ok(await get7(live,'overview?month=2026-11')),baseline);
+        assert.equal((await get7(live,'evidence/originals/'+packetHash)).status,404);
+
+        const packageInput=page.getByLabel('Choose files');
+        const [packageChooser]=await Promise.all([page.waitForEvent('filechooser'),packageInput.tap()]);
+        await packageChooser.setFiles(packet);
+        await page.getByRole('heading',{name:'Review exchange package'}).waitFor();
+        await page.getByText(/Coverage gaps.*2026-10/).waitFor();
+        await page.screenshot({path:join(output,'14-exchange-preview.png'),fullPage:true});
+        await button('Confirm package import').click();
+        await page.getByText('Exchange package imported.',{exact:true}).waitFor();
+        const packetState=await ok(await get7(live,'overview?month=2026-11'));
+        assert.equal(packetState.sequence,10);
+        const values=Object.fromEntries(packetState.balances.map(row=>[row.account,row.units]));
+        assert.equal(values['account/exchange/qa-posb'],'22115');
+        assert.equal(values['account/exchange/qa-ocbc'],'9500');
+        assert.equal(values['account/exchange/qa-tiger'],undefined);
+        assert.equal(await (await get7(live,'evidence/originals/'+packetHash)).text(),bytes.toString());
+        const activity=await ok(await get7(live,'transactions?account=account%2Fexchange%2Fqa-posb'));
+        assert.equal(activity.events.filter(row=>row.event.memo==='Synthetic course fee').length,2);
+        assert.equal(activity.events.find(row=>row.event.memo==='Synthetic salary credit').event.dates.activity.instant,'2026-09-03T00:07:22.000Z');
+        assert.equal(activity.events.find(row=>row.event.memo==='Synthetic unclear debit').event.dates.activity,undefined);
+        const packageEvidence=await ok(await get7(live,'evidence'));
+        const slip=packageEvidence.evidence.documents.find(row=>row.payroll);
+        assert.equal(slip.payroll.slip.lines[1].workMonth,'2026-08');
+        assert.ok(packageEvidence.evidence.links.some(row=>row.document===slip.id));
+        const actualReport=await ok(await get7(live,'reports?from=2026-09-01&to=2026-11-20'));
+        assert.equal(actualReport.currencies[0].salary,'25000');
+        assert.equal(actualReport.currencies[0].income,'25615');
+        assert.equal(actualReport.currencies[0].expenses,'5000');
+        assert.equal(actualReport.categories.find(row=>row.category==='education').units,'5000');
+        assert.equal(actualReport.brokerageSnapshots[0].difference,'0.01');
+        const exchangeHistory=await ok(await get7(live,'wealth-history?currency=SGD&range=ALL'));
+        assert.ok(exchangeHistory.points.some(point=>point.date==='2026-10-01'&&point.net===null));
+        const packetPortfolio=await ok(await get7(live,'portfolio'));
+        assert.deepEqual(packetPortfolio.holdings.map(row=>[row.symbol,row.marketValue,row.quantity]),[['US.TEST','2500','2.5']]);
+        await packageInput.setInputFiles(packet);
+        await page.getByText('All sources are already in the ledger.').waitFor();
+        assert.equal((await ok(await get7(live,'overview?month=2026-11'))).sequence,10);
+        const overlapPackage=JSON.parse(bytes);
+        overlapPackage.sources[0].sha256=createHash('sha256').update('synthetic-exchange-overlap').digest('hex');
+        for(const row of overlapPackage.bank_transactions.filter(row=>row.source_id==='posb-september')) row.id+='-overlap';
+        overlapPackage.bank_transactions[1].reported_balance=null;
+        const overlapping=Buffer.from(JSON.stringify(overlapPackage));
+        const crossSource=await ok(await sendExchange('preview',overlapping));
+        assert.equal(crossSource.posted,0);
+        assert.equal(crossSource.duplicates,5);
+        assert.equal(crossSource.unresolved,1);
+        const overlapCommit=await ok(await write7(live,'exchange/confirm',crossSource.revision,overlapPackage));
+        assert.equal(overlapCommit.revision,crossSource.revision+1);
+        assert.equal((await ok(await get7(live,'overview?month=2026-11'))).sequence,10);
+
+        const exchangeMark='2026-11-30T15:00:00.000Z';
+        await page.clock.setFixedTime(new Date(exchangeMark));
+        await page.route('**/api/v2/markets/quotes?*',route=>route.fulfill({json:{connected:true,quotes:[{
+          symbol:'US.TEST',name:'Synthetic stock',currency:'USD',date:'2026-11-30',time:exchangeMark,price:'11.00',freshness:'delayed',broker:'tiger'
+        }]}}));
+        await nav('markets');
+        await page.getByText('Tiger statements',{exact:true}).waitFor();
+        await page.getByText('SGD 122.12',{exact:true}).waitFor();
+        await page.locator('.holding-row summary').click();
+        await page.getByText('USD 27.50',{exact:true}).waitFor();
+        await page.screenshot({path:join(output,'15-exchange-markets.png'),fullPage:true});
+        await page.unroute('**/api/v2/markets/quotes?*');
+        await page.clock.setFixedTime(new Date());
         await nav('settings');
         await page.getByRole('button',{name:'Sign out',exact:true}).click();
         let logout=false;

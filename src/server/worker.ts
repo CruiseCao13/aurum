@@ -2,6 +2,7 @@ import type {D1Database,R2Bucket,Fetcher,ExecutionContext,ScheduledController} f
 import type {JWTVerifyGetKey} from 'jose';
 import {currencies,type Currency} from '../core.ts';
 import {authenticate,type IdentityConfig} from './auth.ts';
+import {combineExchangeHoldings,exchangeSnapshots} from '../finance/exchange-portfolio.ts';
 import {brokeragePerformance} from '../finance/broker.ts';
 import {LedgerReads} from './ledger-reads.ts';
 import {fileId,UnifiedEvidence} from './unified-evidence.ts';
@@ -16,6 +17,8 @@ import {Encryption,KeyConfigurationError,sha256} from './crypto.ts';
 import {privateStorageReadiness} from './readiness.ts';
 import {verificationZipLimit} from '../backup-zip.ts';
 import {LedgerManagement,prepareDataBody,confirmDataBody} from './ledger-management.ts';
+import {ExchangeImport} from './exchange-import.ts';
+import {exchangeLimit} from '../finance/exchange-schema.ts';
 import {BackupPreferences} from './backup-preferences.ts';
 import {z} from 'zod';
 import {exportArchive,Files,maxArchiveBytes,maxFileBytes,maxUnifiedFileBytes,openArchive,supportedFile} from './archive.ts';
@@ -156,6 +159,19 @@ async function incremental(request:Request,env:Env,path:string,identity:{subject
     try {body=JSON.parse(decoder.decode(raw));} catch {throw new HttpError(400,'invalid_json');}
     return json(await ledger.editAccount({id:op.key,revision:op.base,hash:await sha256(raw)},body));
   }
+  if(request.method==='POST'&&['/exchange/preview','/exchange/confirm'].includes(path)) {
+    requireType(request,'application/json');
+    const raw=await bounded(request,exchangeLimit);
+    let name='Aurum Exchange.json';
+    try {
+      const supplied=decodeURIComponent(request.headers.get('X-Aurum-File-Name')??'');
+      if(supplied.length<=200&&/^[^\u0000-\u001f\\/]+\.json$/i.test(supplied)) name=supplied;
+    } catch { /* Keep the neutral display name for malformed input. */ }
+    const exchange=new ExchangeImport(env.LEDGER,ledger);
+    if(path==='/exchange/preview') return json(await exchange.preview(raw,name));
+    const op=operation(request,path);
+    return json(await exchange.commit({id:op.key,revision:op.base,hash:await sha256(raw)},raw,name,fileStore(env,maxUnifiedFileBytes)));
+  }
   if(path==='/portfolio'&&request.method==='GET') {
     await ledger.assertReadable();
     const evidence=await new UnifiedEvidence(env.LEDGER,ledger).evidence();
@@ -169,7 +185,8 @@ async function incremental(request:Request,env:Env,path:string,identity:{subject
     }
     const holdings=[...groups.entries()].flatMap(([key,{first,last}])=>
       brokeragePerformance(evidence,first,last).filter(row=>row.broker+'/'+row.account===key));
-    return json({holdings});
+    const snapshots=exchangeSnapshots(evidence);
+    return json({holdings:combineExchangeHoldings(holdings,snapshots),snapshots});
   }
   if(path==='/markets/quotes'&&request.method==='GET') {
     const symbols=[...new Set(query.getAll('symbol'))];
@@ -280,7 +297,9 @@ async function incremental(request:Request,env:Env,path:string,identity:{subject
     const result=await new LedgerReads(env.LEDGER,ledger).report(query.get('from')??'',query.get('to')??'');
     const evidence=await new UnifiedEvidence(env.LEDGER,ledger).evidence();
     if((await ledger.assertReadable()).revision!==result.revision) throw new HttpError(409,'revision_conflict');
-    return json({...result,brokerage:brokeragePerformance(evidence,result.from,result.to)});
+    const snapshots=exchangeSnapshots(evidence,result.to);
+    return json({...result,brokerage:combineExchangeHoldings(brokeragePerformance(evidence,result.from,result.to),snapshots),
+      ...(snapshots.length?{brokerageSnapshots:snapshots}:undefined)});
   }
   if(request.method==='GET'&&path==='/events') {
     const raw=query.get('account');
@@ -427,6 +446,7 @@ export function createWorker(localKeys?:JWTVerifyGetKey) {
         const read=request.method==='GET';
         if (!read) requireMutation(request,env);
         if(path==='/api/v2/readiness') await repo.throttle('readiness',6);
+        else if(path.startsWith('/api/v2/exchange/')) await repo.throttle('exchange',12);
         else if(path==='/api/v2/restore/verify') await repo.throttle('verify-backup',6);
         else if(path.startsWith('/api/v2/data/')) await repo.throttle(read?'data-read':'data-write',read?30:20);
         else if(read&&path.startsWith('/api/v2/archives/')) await repo.throttle('backup-read',90);

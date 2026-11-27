@@ -1,12 +1,14 @@
 import {z} from 'zod';
 import {currencies,singaporeDate,valuation,type Currency,type Fx} from '../core.ts';
 import {eventSchema,type JournalAccount,type JournalEvent} from '../finance/journal.ts';
-import {dailyWealth,type DailyPosting,type WealthRange} from '../finance/wealth-history.ts';
+import {dailyWealth,wealthPointOn,type DailyPosting,type WealthHistory,type WealthRange} from '../finance/wealth-history.ts';
 import {day,eventId} from '../finance/incremental.ts';
 import {flowValues,summarizedReport,type ReportFlow} from '../finance/report.ts';
 import type {LedgerStorage} from './ledger-storage.ts';
 import type {IncrementalLedger} from './incremental.ts';
-import {legacySchema} from './unified-evidence.ts';
+import {dayBefore} from '../finance/history.ts';
+import {dateAfter} from '../finance/exchange.ts';
+import {legacySchema,UnifiedEvidence} from './unified-evidence.ts';
 import {HttpError} from './state.ts';
 
 const cursor=z.tuple([z.string().max(10),z.string().max(24),z.number().int().positive().max(100_000_000)]);
@@ -82,8 +84,42 @@ export class LedgerReads {
       if(page.length<1024) break;
       ({account,day}=page.at(-1)!);
     }
+    const result=await this.exchangeCoverage(history.finish(),chart);
     if((await this.ledger.assertReadable()).revision!==before.revision) throw new HttpError(409,'revision_conflict');
-    return history.finish();
+    return result;
+  }
+
+  private async exchangeCoverage(history:WealthHistory,chart:JournalAccount[]) {
+    if(!history.points.length) return history;
+    const evidence=await new UnifiedEvidence(this.storage,this.ledger).evidence();
+    const confirmed=new Set(evidence.batches.filter(batch=>batch.status==='confirmed').flatMap(batch=>batch.documents));
+    const accounts=new Set(chart.map(row=>row.id));
+    const sources=evidence.documents.filter(doc=>doc.exchange&&doc.report&&accounts.has('account/'+doc.report.account)&&confirmed.has(doc.id));
+    if(!sources.length) return history;
+    const checked=await this.ledger.evidenceBalances(sources);
+    const spans=new Map<string,Array<{from:string;to:string}>>();
+    for(const doc of sources) {
+      const report=doc.report!;
+      const checks=checked.get(doc.id);
+      const intervals=spans.get(report.account)??[];
+      if(checks?.available&&!doc.statementCheck?.mismatch.length&&checks.opening===BigInt(report.opening)&&
+        checks.movement===BigInt(report.closing)-BigInt(report.opening)) {
+        intervals.push({from:report.from,to:report.to});
+      }
+      spans.set(report.account,intervals);
+    }
+    const dates=new Set(history.points.map(point=>point.date));
+    for(const items of spans.values()) {
+      items.sort((a,b)=>a.from.localeCompare(b.from));
+      if(items.length) items[0]={...items[0],from:dayBefore(items[0].from)};
+      for(const item of items) for(const date of [item.from,dateAfter(item.to)]) {
+        if(date>=history.from&&date<=history.to) dates.add(date);
+      }
+    }
+    return {...history,points:[...dates].sort().map(date=>({
+      date,net:[...spans.values()].every(intervals=>intervals.some(item=>item.from<=date&&date<=item.to))?
+        wealthPointOn(history.points,date)?.net??null:null
+    }))};
   }
 
   async report(from:string,to:string) {

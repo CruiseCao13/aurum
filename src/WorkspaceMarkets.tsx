@@ -1,6 +1,8 @@
 import {ArrowUpRight,ChartNoAxesCombined,ChevronRight,Plus,Star,Trash2} from 'lucide-react';
 import {useEffect,useState,type FormEvent} from 'react';
 import type {Currency} from './core.ts';
+import type {ExchangeSnapshot} from './finance/exchange-portfolio.ts';
+import {minor} from './finance/exchange.ts';
 import {indicatedHoldingValue,type BrokerPerformance} from './finance/broker.ts';
 import {requestV2,describeLedgerError} from './incremental-client.ts';
 import type {Quote} from './server/moomoo.ts';
@@ -11,6 +13,7 @@ import {WorkspaceSheet,type Translate} from './WorkspaceForms.tsx';
 export function WorkspaceMarkets({tr,masked,format,watchlist,setWatchlist,importFiles,newAccount,ledgerBalance,revision}:{tr:Translate;masked:boolean;format:(amount:bigint,currency:Currency)=>string;
   watchlist:string[];setWatchlist:(list:string[])=>void;importFiles:()=>void;newAccount:()=>void;ledgerBalance:string;revision:number}) {
   const [holdings,setHoldings]=useState<BrokerPerformance[]|null>(null);
+  const [snapshots,setSnapshots]=useState<ExchangeSnapshot[]>([]);
   const [error,setError]=useState('');
   const [broker,setBroker]=useState<'Tiger'|'Moomoo'|null>(null);
   const [live,setLive]=useState<Array<Quote&{broker:'tiger'|'moomoo'}>>([]);
@@ -22,7 +25,7 @@ export function WorkspaceMarkets({tr,masked,format,watchlist,setWatchlist,import
   const zh=tr('en','zh')==='zh';
   useEffect(()=>{
     let active=true;
-    void requestV2<{holdings:BrokerPerformance[]}>('portfolio').then(data=>{if(active)setHoldings(data.holdings);},
+    void requestV2<{holdings:BrokerPerformance[];snapshots?:ExchangeSnapshot[]}>('portfolio').then(data=>{if(active){setHoldings(data.holdings);setSnapshots(data.snapshots??[]);}},
       error=>{if(active)setError(describeLedgerError(error,zh));});
     return ()=>{active=false;};
   },[zh,revision]);
@@ -96,8 +99,18 @@ export function WorkspaceMarkets({tr,masked,format,watchlist,setWatchlist,import
           <dd><span>{format(mark,row.currency)}</span><small>{tr('Using the quantity from ','持仓数量来自 ')+row.asOf}</small></dd>
         </div></dl>}
         {quoteRow(row.symbol)}
-        <a className="text-action" href={'/api/v2/evidence/originals/'+row.source} download>{tr('Open source statement','打开原始结单')}<ArrowUpRight size={15}/></a>
+        <a className="text-action" href={'/api/v2/evidence/originals/'+row.source} download>{row.sourceKind==='exchange'?tr('Download source package','下载来源数据包'):tr('Open source statement','打开原始结单')}<ArrowUpRight size={15}/></a>
       </details>;})}</div>
+    </section>}
+    {!!snapshots.length&&<section className="finance-section"><h2>{tr('Tiger statements','Tiger 结单摘要')}</h2>
+      <div className="panel">{snapshots.map(snap=><details className="unified-evidence-row" key={snap.account}>
+        <summary><span>{tr('Statement equity','结单估值')} · {snap.asOf}</span><strong>{snap.observedEquity===null?'—':format(minor(snap.observedEquity),snap.currency)}</strong></summary>
+        <div className="form">
+          {snap.difference!==null&&minor(snap.difference)!==0n&&<p className="muted">{tr('Difference from reported NAV','与报告 NAV 的差额')} · {format(minor(snap.difference),snap.currency)}</p>}
+          {snap.cashByCurrency.map(row=><div className="row" key={row.currency}><span>{tr('Closing cash','期末现金')} · {row.currency}</span>
+            <strong>{row.closing===null?'—':format(minor(row.closing),row.currency)}</strong></div>)}
+        </div>
+      </details>)}</div>
     </section>}
     <section className="finance-section"><h2>{tr('Brokerages','券商账户')}</h2>
       <div className="panel broker-list">{(['Tiger','Moomoo'] as const).map(name=><button className="row" key={name} onClick={()=>{setSymbol('');setBroker(name);}}>

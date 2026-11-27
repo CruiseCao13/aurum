@@ -5,7 +5,7 @@ import {pair} from './operations.ts';
 
 export function cleanStatement(document:EvidenceDocument) {
   const {report,rows,statementCheck} = document;
-  if (document.parser !== 'dbs-posb-text-v1' || !report || !rows || !statementCheck ||
+  if (!['dbs-posb-text-v1','aurum-exchange-draft-0.1'].includes(document.parser) || !report || !rows || !statementCheck ||
     statementCheck.discrepancy !== '0' || statementCheck.mismatch.length) return false;
   let balance=BigInt(report.opening);
   for (const row of rows) {

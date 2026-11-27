@@ -27,8 +27,6 @@ function sameMoment(first?:Moment,second?:Moment) {
   return !first||!second||(first.date===second.date&&
     (!('instant' in first)||!('instant' in second)||Date.parse(first.instant)===Date.parse(second.instant)));
 }
-function richerMoment(first:Moment,second:Moment):Moment;
-function richerMoment(first?:Moment,second?:Moment):Moment|undefined;
 function richerMoment(first?:Moment,second?:Moment) {
   return first&&('instant' in first||!second)?first:second;
 }
@@ -66,7 +64,7 @@ function bankEvent(header:Header,account:JournalAccount,row:BankRow):Batch {
   const unknown = ['unknown','transfer','refund'].includes(row.type);
   const role = unknown ? 'suspense' : amount > 0n ? 'income' : 'expense';
   const kind = unknown ? 'unknown' : role as 'income'|'expense';
-  const offset = systemAccount(role,row.currency,unknown ? 'pending/'+header.id : role+'/'+row.type);
+  const offset = systemAccount(role,row.currency,unknown ? 'pending/'+header.id : role+'/'+(row.category??row.type));
   return {accounts:[offset],events:[pair(header,kind,amount > 0n ? account : offset,amount > 0n ? offset : account,amount > 0n ? amount : -amount)]};
 }
 
@@ -75,14 +73,14 @@ export function confirmBatch(book:Book,evidence:Evidence,id:string,at:string, ch
   if (!batch || batch.status === 'reversed') throw new Error('invalidEvidence');
   if (batch.status === 'confirmed') return {book,evidence};
   const docs = confirmedDocs(evidence,id);
-  const located = locatedRows(docs);
+  const located = locatedRows(docs).filter(item=>!item.row.review);
   const {unique,conflicts} = uniqueBankRows(located);
   const sources = new Map(book.events.flatMap(event => event.sourceKeys.map(key => [key,event] as const)));
   const priorSources = new Set(sources.keys());
   const approved = new Set(activeEvents(book).map(event => event.id));
   const pendingDocs = new Set(batch.documents);
   const today = singaporeDate(new Date(at));
-  const ready = (item:Located) => !conflicts.has(bankSource(item.row)) &&
+  const ready = (item:Located) => !item.row.review && !conflicts.has(bankSource(item.row)) &&
     item.row.posted <= today && Boolean(accountFor(book,item.row)) &&
     !accountFor(book,item.row)?.profile?.archived;
   const candidates = [...unique.values()].filter(ready);
@@ -179,7 +177,7 @@ export function confirmBatch(book:Book,evidence:Evidence,id:string,at:string, ch
     const detail = doc.payroll;
     if (!detail) continue;
     const matches = candidates.filter(({row}) => (row.account === detail.account||row.sourceAccount === detail.account) && row.currency === detail.slip.currency &&
-      row.reference === detail.slip.bankReference && row.type === 'salary' && BigInt(row.amount) === BigInt(detail.slip.net) &&
+      (row.reference === detail.slip.bankReference || doc.exchange?.payrollDetail && detail.slip.bankReference.startsWith('unmatched/')) && row.type === 'salary' && BigInt(row.amount) === BigInt(detail.slip.net) &&
       Math.abs(difference(detail.slip.paidOn.date,row.posted)) <= 7);
     const event = matches.length === 1 ? sources.get(bankSource(matches[0].row)) : undefined;
     if (event && approved.has(event.id) && (pendingDocs.has(doc.id) || !priorSources.has(bankSource(matches[0].row)))) {
@@ -215,13 +213,15 @@ function latestDecision(evidence:Evidence,id:string) {
 export function exceptions(book:Book,evidence:Evidence):Exception[] {
   const docs = confirmedDocs(evidence);
   const items = locatedRows(docs);
-  const {unique,conflicts} = uniqueBankRows(items);
+  const {unique,conflicts} = uniqueBankRows(items.filter(item=>!item.row.review));
   const active = new Map(activeEvents(book).map(event => [event.id,event]));
   const links = new Map(evidence.links.filter(item => active.has(item.event)).map(item => [item.document+'/'+item.locator,item.event]));
-  const result:Exception[] = [];
+  const result:Exception[] = items.filter(item=>item.row.review).map(item=>({
+    id:locatorId(item),reason:'duplicate',document:item.document,locator:item.locator,row:item.row
+  }));
   for (const [key,item] of unique) {
     const event = active.get(links.get(locatorId(item)) ?? '');
-    const reason = conflicts.has(key) ? 'duplicate' : !accountFor(book,item.row) ? 'account' :
+    const reason = item.row.review||conflicts.has(key) ? 'duplicate' : !accountFor(book,item.row) ? 'account' :
       event?.kind === 'unknown' ? (item.row.type === 'transfer' ? 'transfer' : 'unknown') : !event ? 'unposted' : undefined;
     if (reason && (reason === 'duplicate' || !latestDecision(evidence,key)?.event)) {
       result.push({id:key,reason,document:item.document,locator:item.locator,row:item.row,event:event?.id});

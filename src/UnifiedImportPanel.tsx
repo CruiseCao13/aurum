@@ -4,6 +4,9 @@ import {momentInstant,type JournalAccount} from './finance/journal.ts';
 import type {Currency} from './core.ts';
 import {EvidenceReadError,prepareEvidenceFile,rowLocator,type BankRow,type Evidence,type EvidenceDocument} from './finance/evidence.ts';
 import type {Exception} from './finance/reconciliation.ts';
+import {ExchangePreview,confirmExchange,exchangeIssue,explainExchange,previewExchange,type SelectedExchange} from './ExchangePreview.tsx';
+import {exchangeLimit} from './finance/exchange-schema.ts';
+import {minor} from './finance/exchange.ts';
 import {WorkspaceSheet} from './WorkspaceForms.tsx';
 import {describeLedgerError,LedgerHttpError,requestV2,unifiedWrite} from './incremental-client.ts';
 
@@ -21,6 +24,7 @@ const mimes:Record<string,string>={pdf:'application/pdf',csv:'text/csv',json:'ap
 
 export function UnifiedImportPanel({revision,refresh,zh,format,chart,newAccount,openStatus}:{revision:number;refresh:()=>Promise<void>;zh:boolean;format:(n:bigint,c:Currency)=>string;chart:JournalAccount[];newAccount?:()=>void;openStatus:()=>void}) {
   const [context,setContext]=useState<ReviewView|null>(null);
+  const [exchange,setExchange]=useState<SelectedExchange>();
   const [drafts,setDrafts]=useState<Draft[]>([]);
   const [assigned,setAssigned]=useState<Record<string,string>>({});
   const [failed,setFailed]=useState('');
@@ -42,9 +46,10 @@ export function UnifiedImportPanel({revision,refresh,zh,format,chart,newAccount,
     if(!doc.rows?.length) return null;
     return <ul className="statement-lines">{doc.rows.slice(0,limit).map((row:BankRow,index)=>{
       const instant=momentInstant(row.activity);
-      const date=instant?timeFormat.format(new Date(instant)):dateFormat.format(new Date(row.activity.date+'T00:00:00Z'));
+      const day=row.activity?.date??row.posted;
+      const date=instant?timeFormat.format(new Date(instant)):dateFormat.format(new Date(day+'T00:00:00Z'));
       return <li key={rowLocator(row,index)}>
-        <time className="muted" dateTime={instant??row.activity.date} title={instant}>{date}</time>
+        <time className="muted" dateTime={instant??day} title={instant}>{date}</time>
         <span dir="auto">{row.description}</span>
         <strong>{format(BigInt(row.amount),row.currency)}</strong>
       </li>;
@@ -98,6 +103,7 @@ export function UnifiedImportPanel({revision,refresh,zh,format,chart,newAccount,
     const available=candidates(draft.doc);
     return available.find(item=>item.id==='account/'+mapped)?.id??'';
   }
+  const knownSource=(draft:Draft)=>context?.evidence.documents.some(doc=>doc.id===draft.doc.id&&doc.exchange?.sourceHash===doc.id);
   function choosing() {
     clearTimeout(chooser.current);
     setFailed('');setStorageFault(false);
@@ -110,7 +116,26 @@ export function UnifiedImportPanel({revision,refresh,zh,format,chart,newAccount,
     selector.value='';
     if(!files.length) {setMessage(tr('No file selected.','未选择文件。'));return;}
     void perform(async()=>{
-      setDrafts([]);setAssigned({});
+      setDrafts([]);setAssigned({});setExchange(undefined);
+      const jsonFiles=files.filter(file=>/\.json$/i.test(file.name));
+      for(const file of jsonFiles) {
+        if(file.size>exchangeLimit) {
+          if(files.length===1) {setFailed(explainExchange(new LedgerHttpError(413,'body_limit'),zh));return;}
+          continue;
+        }
+        setMessage(tr('Checking JSON file…','正在检查 JSON 文件…'));
+        let raw:unknown;
+        try {raw=JSON.parse(await file.text());}
+        catch {continue;}
+        if(!raw||typeof raw!=='object'||!('schema_version' in raw)) continue;
+        if(files.length!==1) {setFailed(tr('Choose the exchange package by itself.','请单独选择一个交换数据包。'));setMessage('');return;}
+        try {
+          setMessage(tr('Checking sources and reconciling the package…','正在校验来源并核对数据包…'));
+          setExchange(await previewExchange(file));
+          setMessage('');
+        } catch(error) {setFailed(explainExchange(error,zh));setMessage('');}
+        return;
+      }
       if(files.length>10) {setFailed(tr('Choose up to 10 files at a time.','每次最多选择 10 份文件。'));return;}
       const parsed:Draft[]=[],unread:string[]=[];
       const known=new Set<string>();
@@ -145,6 +170,28 @@ export function UnifiedImportPanel({revision,refresh,zh,format,chart,newAccount,
       if(unread.length) setFailed(unread.join('\n'));
     });
   }
+  function acceptExchange() {
+    if(!exchange) return;
+    void perform(async()=>{
+      setMessage(tr('Saving the encrypted package and ledger…','正在保存加密数据包并入账…'));
+      try {await confirmExchange(exchange);}
+      catch(error) {
+        if(error instanceof LedgerHttpError&&error.code==='revision_conflict') {
+          try {setExchange(await previewExchange(exchange.file));}
+          catch(reason) {setFailed(explainExchange(reason,zh));setMessage('');return;}
+          setMessage(tr('The ledger changed. Review the refreshed preview before confirming.','账本已更新，请核对新的预览后确认。'));
+        } else {setFailed(explainExchange(error,zh));setMessage('');}
+        return;
+      }
+      setExchange(undefined);
+      try {
+        await synchronize();
+        setMessage(tr('Exchange package imported.','数据包已导入。'));
+      } catch {
+        setMessage(tr('The package is saved. Reload to see the latest balances.','数据包已保存，请刷新查看最新余额。'));
+      }
+    });
+  }
   function confirmDrafts() {
     void perform(async()=>{
       let nextRevision=revision,posted=0,stored=0,skipped=0;
@@ -154,12 +201,13 @@ export function UnifiedImportPanel({revision,refresh,zh,format,chart,newAccount,
           const prior=context?.evidence.batches.find(batch=>batch.id===draft.id);
           if(!prior) {
             const account=single(draft.doc)?selection(draft):undefined;
-            if(single(draft.doc)&&!account) throw new LedgerHttpError(422,'statement_account_mismatch');
+            if(single(draft.doc)&&!account&&!knownSource(draft)) throw new LedgerHttpError(422,'statement_account_mismatch');
             setMessage(tr('Encrypting and uploading…','正在加密上传…')+' '+draft.doc.name);
             try {
               const result=await unifiedWrite('evidence/stage',nextRevision,{batch:draft.id,mime:draft.mime,account:account||undefined,
                 document:draft.doc,bytes:encode(draft.bytes)});
               nextRevision=result.revision;
+              if(result.attached||knownSource(draft)) {stored++;done.add(draft.id);continue;}
             } catch(error) {
               if(!(error instanceof LedgerHttpError&&error.code==='duplicate_original')) throw error;
               skipped++;
@@ -211,7 +259,7 @@ export function UnifiedImportPanel({revision,refresh,zh,format,chart,newAccount,
   return <section className="panel statement-workflow">
     <div className="form statement-intro">
       <div className="statement-header"><span className="visual-icon"><Upload size={20}/></span><div><h2>{tr('Upload statements','上传账单')}</h2>
-        <p className="muted">{tr('Text PDF, CSV or images up to 4 MiB. Images are saved as evidence.','支持 4 MiB 以内的文本 PDF、CSV 或图片。图片可作为凭证保留。')}</p></div></div>
+        <p className="muted">{tr('Upload a standard JSON package, PDF, CSV or image.','支持标准 JSON 数据包、PDF、CSV 或图片。')}</p></div></div>
       <input ref={field} className="file-choice" id="statement-files" aria-label={tr('Choose files','选择文件')} type="file" multiple
         accept=".pdf,.csv,.json,.png,.jpg,.jpeg,application/pdf,text/csv,application/json,image/png,image/jpeg" disabled={busy} onClick={choosing} onChange={upload}/>
       <p className="message statement-status" role="status">{message}</p>
@@ -219,6 +267,7 @@ export function UnifiedImportPanel({revision,refresh,zh,format,chart,newAccount,
       {storageFault&&<button className="text-action" onClick={openStatus}>{tr('Open workspace status','查看工作区状态')}</button>}
       {!context&&!busy&&failed&&<button className="secondary compact" onClick={()=>void perform(synchronize)}>{tr('Retry loading statements','重新加载账单')}</button>}
     </div>
+    {exchange&&<ExchangePreview selection={exchange} busy={busy} tr={tr} format={format} accept={acceptExchange} close={()=>setExchange(undefined)}/>}
     {drafts.length>0&&<div className="form statement-preview">
       <h3>{tr('Review files','核对文件')}</h3>
       {drafts.map(draft=><div className="draft-file" key={draft.id}>
@@ -226,11 +275,11 @@ export function UnifiedImportPanel({revision,refresh,zh,format,chart,newAccount,
         <small>{draft.doc.report?.institution??draft.doc.payroll?.institution??draft.doc.brokerage?.broker??draft.doc.rows?.[0]?.institution??
           (draft.doc.wealth?'OCBC':draft.doc.format==='image'?tr('Image original','图片原件'):tr('Layout not recognized','未识别版式'))}
           {draft.doc.rows?.length?' · '+draft.doc.rows.length+tr(' transactions',' 笔交易'):''}</small>
-        {single(draft.doc)&&<label>{tr('Statement account','账单对应账户')}<select value={selection(draft)} disabled={busy} onChange={event=>setAssigned({...assigned,[draft.id]:event.target.value})}>
+        {single(draft.doc)&&!knownSource(draft)&&<label>{tr('Statement account','账单对应账户')}<select value={selection(draft)} disabled={busy} onChange={event=>setAssigned({...assigned,[draft.id]:event.target.value})}>
           <option value="">{tr('Choose an account','选择账户')}</option>
           {candidates(draft.doc).map(item=><option value={item.id} key={item.id}>{item.label??item.id} · {item.currency}</option>)}
         </select></label>}
-        {single(draft.doc)&&!candidates(draft.doc).length&&newAccount&&<button className="secondary compact" onClick={newAccount}>{tr('Add a matching account','添加同币种账户')}</button>}
+        {single(draft.doc)&&!knownSource(draft)&&!candidates(draft.doc).length&&newAccount&&<button className="secondary compact" onClick={newAccount}>{tr('Add a matching account','添加同币种账户')}</button>}
         {draft.doc.status==='unsupported'&&draft.doc.format!=='image'&&<p className="muted">{tr('The file can be kept as an original. Its contents cannot be posted automatically.','可保留文件原件，内容暂不能自动入账。')}</p>}
         {!!draft.doc.statementCheck?.mismatch.length&&<p className="message error">{tr('The statement has a balance discrepancy. Review it before confirming.','账单余额无法对平，请核对后确认。')}</p>}
         {rows(draft.doc,3)}
@@ -240,7 +289,7 @@ export function UnifiedImportPanel({revision,refresh,zh,format,chart,newAccount,
           {(draft.doc.rows?.length??0)>103&&<p className="muted">{tr('Showing the first 103 transactions.','预览显示前 103 笔流水。')}</p>}
         </details>}
       </div>)}
-      <button className="primary" onClick={confirmDrafts} disabled={busy||drafts.some(draft=>single(draft.doc)&&!selection(draft)&&
+      <button className="primary" onClick={confirmDrafts} disabled={busy||drafts.some(draft=>single(draft.doc)&&!knownSource(draft)&&!selection(draft)&&
         !context?.evidence.batches.some(batch=>batch.id===draft.id))}>{drafts.every(draft=>draft.doc.status==='unsupported')?
           tr('Save originals','保存原件'):tr('Confirm import','确认导入')}</button>
     </div>}
@@ -252,7 +301,7 @@ export function UnifiedImportPanel({revision,refresh,zh,format,chart,newAccount,
       const documents=context.evidence.documents.filter(doc=>batch.documents.includes(doc.id));
       const originalsOnly=documents.length>0&&documents.every(doc=>doc.status==='unsupported');
       return <details className="unified-evidence-row" key={batch.id} >
-        <summary><span dir="auto">{documents.map(doc=>doc.name).join(', ')}</span><small>{batch.status==='pending'?tr('Pending review','待确认'):batch.status==='reversed'?tr('Reversed','已冲销'):tr('Confirmed','已确认')}</small></summary>
+        <summary><span dir="auto">{(documents.find(doc=>doc.exchange?.packageVersion)?.name??documents.map(doc=>doc.name).join(', '))}</span><small>{batch.status==='pending'?tr('Pending review','待确认'):batch.status==='reversed'?tr('Reversed','已冲销'):tr('Confirmed','已确认')}</small></summary>
         <div className="form">
           {documents.map(doc=>{
             const report=context.reports.find(item=>item.id===doc.id);
@@ -266,8 +315,18 @@ export function UnifiedImportPanel({revision,refresh,zh,format,chart,newAccount,
                 doc.payroll?tr('Payroll evidence','工资凭证'):
                 doc.wealth?tr(doc.wealth.positions.length+' reported positions',doc.wealth.positions.length+' 项报告余额'):
                 doc.imageExtract?tr('Text observation for an existing transaction','已有交易的文字观察'):
+                doc.exchange?.broker?tr('Brokerage positions and cash','券商持仓及现金'):
+                doc.exchange?.packageVersion?tr('Exchange package','交换数据包'):
                 tr((doc.rows?.length??0)+' extracted transaction rows','提取 '+(doc.rows?.length??0)+' 笔交易'):
                 doc.format==='image'?tr('Image original. No transaction will be created.','图片原件，不会生成流水。'):tr('Needs manual review','需人工核对')}</p>
+              {doc.exchange?.issue?.length? <p className="finance-note">{doc.exchange.issue.map(code=>exchangeIssue(code,tr)).join(' · ')}</p>:null}
+              {doc.exchange?.payrollDetail&&<details className="unified-evidence-row">
+                <summary>{tr('Payroll details','工资明细')} · {doc.exchange.payrollDetail.pay_period}</summary>
+                <ul className="backup-history">{doc.exchange.payrollDetail.components.map((item,index)=><li key={index}>
+                  <strong>{item.label}</strong><small>{item.earned_period}{item.reported_dys_hrs?' · '+item.reported_dys_hrs:''}</small>
+                  {item.amount!==null&&<small>{format(minor(item.amount),doc.exchange!.payrollDetail!.currency)}</small>}
+                </li>)}</ul>
+              </details>}
               {sourceMismatch&&<p className="message error">{tr('The statement contains a balance discrepancy.','账单原件中的余额无法对平。')}</p>}
               {ledgerMismatch&&!sourceMismatch&&<p className="message error">{tr('Statement and ledger balances differ.','账单余额与账本不一致。')}</p>}
               {batch.status==='confirmed'&&report?.result?.status==='verified'&&!sourceMismatch&&<p className="verified-note"><CheckCircle2 size={16}/>{tr('Balance reconciled','余额已对账')}</p>}
@@ -291,6 +350,9 @@ export function UnifiedImportPanel({revision,refresh,zh,format,chart,newAccount,
       <h3>{tr('Needs your review','待确认异常')}</h3>
       {context.exceptions.map(item=><div key={item.id}>
         <p>{item.row?.description??tr('Unmatched source document','尚未匹配的凭证')} · {item.row?.reference??item.locator}</p>
+        {item.reason==='duplicate'&&item.row&&<p className="muted">
+          {tr('Possible duplicate · ','可能重复 · ')}{item.row.posted} · {format(BigInt(item.row.amount),item.row.currency)}
+        </p>}
         {(item.reason==='unknown'||item.reason==='transfer')&&item.row&&<button className="secondary compact" disabled={busy}
           onClick={()=>action({action:'resolve',id:item.id,choice:BigInt(item.row!.amount)<0n?'expense':'income'})}>
           {BigInt(item.row.amount)<0n?tr('Classify as expense','确认为支出'):tr('Classify as income','确认为收入')}</button>}
