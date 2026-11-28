@@ -691,8 +691,15 @@ test('D1 Worker authentication, migration, guarded batches, replay, recovery and
         assert.equal(crossSource.posted,0);
         assert.equal(crossSource.duplicates,5);
         assert.equal(crossSource.unresolved,1);
-        const overlapCommit=await ok(await write7(live,'exchange/confirm',crossSource.revision,overlapPackage));
-        assert.equal(overlapCommit.revision,crossSource.revision+1);
+        const held=await ok(await write7(live,'exchange/confirm',crossSource.revision,overlapPackage),422);
+        assert.equal(held.error,'statement_reconciliation_failed');
+        assert.deepEqual(await ok(await get7(live,'overview?month=2026-11')),packetState);
+        overlapPackage.bank_transactions[1].reported_balance=JSON.parse(bytes).bank_transactions[1].reported_balance;
+        const verifiedOverlap=await ok(await sendExchange('preview',Buffer.from(JSON.stringify(overlapPackage))));
+        assert.equal(verifiedOverlap.posted,0);
+        assert.equal(verifiedOverlap.duplicates,6);
+        const overlapCommit=await ok(await write7(live,'exchange/confirm',verifiedOverlap.revision,overlapPackage));
+        assert.equal(overlapCommit.revision,verifiedOverlap.revision+1);
         assert.equal((await ok(await get7(live,'overview?month=2026-11'))).sequence,10);
 
         const exchangeMark='2026-11-30T15:00:00.000Z';
