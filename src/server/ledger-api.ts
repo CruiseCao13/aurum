@@ -142,7 +142,7 @@ export async function ledgerApi(request:Request,path:string,storage:LedgerStorag
     if(request.method==='POST'&&['/evidence/stage','/evidence/action'].includes(path)) {
       const op=operation(request,path);
       requireType(request,'application/json');
-      const raw=await bounded(request,path==='/evidence/stage'?6*1024*1024:16384);
+      const raw=await bounded(request,path==='/evidence/stage'?6*1024*1024:96*1024);
       const move={id:op.key,revision:op.base,hash:await sha256(raw)};
       let body:unknown;
       try {body=JSON.parse(decoder.decode(raw));} catch {throw new HttpError(400,'invalid_json');}

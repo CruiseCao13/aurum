@@ -269,7 +269,7 @@ test('D1 Worker authentication, migration, guarded batches, replay, recovery and
         await page.locator('input[aria-label="Choose files"]:enabled').setInputFiles(original);
         await page.getByRole('heading',{name:'Review files'}).waitFor();
         await button('Confirm import').click();
-        await page.getByText(/Confirmed statements: 0 · Duplicates or withdrawn: 1/).waitFor();
+        await page.getByText(/No new ledger entries · Duplicates or withdrawn: 1/).waitFor();
 
         await saveStatement('tests/fixtures/round4/overlap.csv','Daily account',{interrupt:true});
         await saveStatement('tests/fixtures/round4/receipt.png',undefined,{originalOnly:true});
@@ -717,12 +717,15 @@ test('D1 Worker authentication, migration, guarded batches, replay, recovery and
         const confirmedOriginal=await ok(await write7(live,'evidence/action',storedUnparsed.revision,{action:'confirm',id:'unparsed-october'}));
         const stagedGeometry=await ok(await write7(live,'evidence/stage',confirmedOriginal.revision,{...rawBody,batch:'recognized-october',
           account:'account/exchange/qa-ocbc',document:betterDocument}));
-        await ok(await write7(live,'evidence/action',stagedGeometry.revision,{action:'confirm',id:'recognized-october'}));
+        const confirmation=await write7(live,'evidence/action',stagedGeometry.revision,{action:'confirm',id:'recognized-october'});
+        assert.equal(confirmation.status,422);
+        assert.equal((await confirmation.json()).error,'statement_reconciliation_failed');
         const afterGeometry=await ok(await get7(live,'overview?month=2026-11'));
-        assert.equal(afterGeometry.sequence,earlierState.sequence+1);
-        assert.equal(afterGeometry.balances.find(row=>row.account==='account/exchange/qa-ocbc').units,'10750');
+        assert.equal(afterGeometry.sequence,earlierState.sequence);
+        assert.equal(afterGeometry.balances.find(row=>row.account==='account/exchange/qa-ocbc').units,
+          earlierState.balances.find(row=>row.account==='account/exchange/qa-ocbc').units);
         const bankHistory=await ok(await get7(live,'evidence/statements?account=account%2Fexchange%2Fqa-ocbc'));
-        assert.equal(bankHistory.find(row=>row.id===betterId).status,'unresolved');
+        assert.equal(bankHistory.find(row=>row.id===betterId).status,null);
         assert.deepEqual(Buffer.from(await (await get7(live,'evidence/originals/'+betterId)).arrayBuffer()),betterPdf);
 
         const merchant='Synthetic unknown merchant';
@@ -754,6 +757,22 @@ test('D1 Worker authentication, migration, guarded batches, replay, recovery and
         await page.getByRole('button',{name:'Undo classification'}).click();
         await page.getByText(merchant+' · QA-REVIEW-001',{exact:true}).waitFor();
 
+        // The protected staging origin can serve a local-only workspace without accepting its documents.
+        const onDevice=await context.newPage();
+        const privateTransfers=[];
+        onDevice.on('request',request=>{if(new URL(request.url()).pathname.startsWith('/api/')) privateTransfers.push(request.url());});
+        try {
+          const staging=new URL(page.url()).origin;
+          await onDevice.goto(staging+'/?ledger=local#capture');
+          await onDevice.getByLabel('Ledger password',{exact:true}).fill('synthetic staging local password');
+          await onDevice.getByLabel('Repeat ledger password').fill('synthetic staging local password');
+          await onDevice.getByRole('button',{name:'Create private ledger'}).click();
+          await onDevice.getByText('Verify bank PDFs on this device',{exact:true}).click();
+          await onDevice.getByLabel('Choose statements for local verification').setInputFiles(original);
+          await onDevice.getByText('Readable bank tables · 1/1',{exact:true}).waitFor();
+          await onDevice.getByRole('button',{name:'Download redacted diagnostics'}).waitFor();
+          assert.deepEqual(privateTransfers,[]);
+        } finally {await onDevice.close();}
         await nav('settings');
         await page.getByRole('button',{name:'Sign out',exact:true}).click();
         let logout=false;

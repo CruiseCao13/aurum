@@ -197,3 +197,33 @@ test('markets are searchable and saving and removing a listing survives reload',
   await expect(page.getByText('Save a symbol for quick access to quotes.')).toBeVisible();
   await expect(page.getByRole('button',{name:'Remove US.MSFT'})).toHaveCount(0);
 });
+
+test('an unsupported export enters manual mapping locally and remains format-only',async({page})=>{
+  await page.goto('/?ledger=local');
+  await page.getByLabel('Ledger password',{exact:true}).fill(password);
+  await page.getByLabel('Repeat ledger password').fill(password);
+  await page.getByRole('button',{name:'Create private ledger'}).click();
+  await page.getByRole('button',{name:'Add your first account'}).click();
+  const sheet=page.getByRole('dialog');
+  await sheet.getByLabel('Account name').fill('Mapped cash');
+  await sheet.getByRole('button',{name:'Save account'}).click();
+  await nav(page,'Capture');
+  const network:string[]=[];
+  page.on('request',request=>{if(new URL(request.url()).pathname.startsWith('/api/'))network.push(request.url());});
+  await page.getByLabel('Choose files').setInputFiles({name:'unrecognized-export.csv',mimeType:'text/csv',
+    buffer:Buffer.from('Date,Amount,Text,Reference\n2026-01-02,12.34,Synthetic cash,TX123')});
+  await expect(page.getByText('Files read: 1 · Parsed: 0 · Needs mapping: 1')).toBeVisible();
+  await page.getByText('Map fields from this original',{exact:true}).click();
+  await page.getByRole('combobox',{name:'Destination account'}).selectOption({label:'Mapped cash'});
+  await page.getByLabel('First transaction row').fill('2');
+  await page.getByLabel('Description column').fill('3');
+  await page.getByLabel('Bank reference column').fill('4');
+  await page.getByRole('button',{name:'Preview mapped rows'}).click();
+  await expect(page.getByText(/Rows ready for review.*Format only/)).toBeVisible();
+  await page.getByRole('button',{name:'Confirm import'}).click();
+  await expect(page.getByText('Confirmed statements: 1',{exact:true})).toBeVisible();
+  await page.getByText('unrecognized-export.csv',{exact:true}).click();
+  await expect(page.getByText('Format only · no balance check',{exact:true})).toBeVisible();
+  await expect(page.getByText('Balance reconciled',{exact:true})).toHaveCount(0);
+  assertNoRequests(network);
+});

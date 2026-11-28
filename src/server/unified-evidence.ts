@@ -1,3 +1,5 @@
+import {payroll,payrollTotals} from '../finance/payroll.ts';
+import {manualDocument,manualParser,mappingInput} from '../finance/manual-mapping.ts';
 import {bankEdits,correctBankRows} from '../finance/bank-corrections.ts';
 import {changeTransfer,reviewableTransfers} from '../finance/transfer-review.ts';
 import {packMetadata,unpackMetadata} from './evidence-metadata.ts';
@@ -31,6 +33,8 @@ export const legacySchema=stateSchema.omit({journal:true,evidence:true});
 export const stageSchema=z.strictObject({document:documentSchema,batch:z.string().min(1).max(100),
   mime,account:z.string().min(1).max(100).optional(),scanReview:scanReviewSchema.optional(),bytes:z.string().max(Math.ceil(maxUnifiedFileBytes/3)*4)});
 const actionSchema=z.discriminatedUnion('action',[
+  z.strictObject({action:z.literal('confirm-payroll'),id,account:z.string().startsWith('account/').max(100),slip:payroll}),
+  z.strictObject({action:z.literal('confirm-mapped'),id,mapping:mappingInput}),
   z.strictObject({action:z.literal('disable-broker-rule'),document:fileId,locator:id}),
   z.strictObject({action:z.literal('confirm-bank'),id,edits:bankEdits}),
   z.strictObject({action:z.literal('confirm-broker'),id,mappings:brokerMappings,edits:brokerCorrections.optional()}),
@@ -68,7 +72,7 @@ export class UnifiedEvidence {
       const openingDifference=balance?.available?BigInt(doc.report.opening)-balance.opening:null;
       return [{id:doc.id,canAnchor:!!balance&&!balance.hasEarlier&&canAnchor(book,evidence,doc,singaporeDate()),
         result:difference===null||openingDifference===null?null:{
-          status:!difference&&!openingDifference?'verified':'unresolved',
+          status:!difference&&!openingDifference&&(!doc.statementCheck||cleanStatement(doc))?'verified':'unresolved',
           difference:String(difference),openingDifference:String(openingDifference)
         }}];
     });
@@ -84,7 +88,7 @@ export class UnifiedEvidence {
       const report=doc.report!,book=balances.get(doc.id);
       const balanced=book?.available&&book.opening===BigInt(report.opening)&&book.movement===BigInt(report.closing)-BigInt(report.opening);
       return {id:doc.id,name:doc.name,from:report.from,to:report.to,closing:report.closing,original:originals.includes(doc.id),
-        status:!confirmed.has(doc.id)?null:balanced&&!doc.statementCheck?.mismatch.length?'verified':'unresolved'};
+        status:!confirmed.has(doc.id)?null:balanced&&(!doc.statementCheck||cleanStatement(doc))?'verified':'unresolved'};
     });
   }
 
@@ -124,7 +128,7 @@ export class UnifiedEvidence {
     if(!input.success) throw new HttpError(422,'invalid_evidence');
     const {batch,mime,account,scanReview}=input.data;
     const draft=input.data.document;
-    if(draft.exchange||draft.bankCorrections||draft.brokerMappings||draft.brokerCorrections||draft.parser==='broker-booked-v1'||draft.scanReview||draft.rows?.some(row=>row.review||row.category||
+    if(draft.exchange||draft.mappingProof||draft.parser===manualParser||draft.bankCorrections||draft.brokerMappings||draft.brokerCorrections||draft.parser==='broker-booked-v1'||draft.scanReview||draft.rows?.some(row=>row.review||row.category||
       ![geometryBankParser,brokerCashParser].includes(draft.parser)&&(row.observedBalance!==undefined||row.referenceKind))) throw new HttpError(422,'invalid_evidence');
     if(draft.extraction==='ocr'&&(!scanReview||!['application/pdf','image/png','image/jpeg'].includes(mime)||
       scanReview.count!==draft.rows?.length||scanReview.opening!==draft.report?.opening||scanReview.closing!==draft.report?.closing||
@@ -149,7 +153,9 @@ export class UnifiedEvidence {
     try {
       if(mime==='text/csv') {
         // The authoritative rows for normalized CSV come from the original bytes.
-        document={id:draft.id,name:draft.name,importedAt:at,format:'csv',status:'parsed',parser:'aurum-bank-v1',rows:bankRows(decoder.decode(bytes))};
+        const text=decoder.decode(bytes);
+        document=draft.status==='unsupported'?{id:draft.id,name:draft.name,importedAt:at,format:'csv',status:'unsupported',parser:'none'}:
+          {id:draft.id,name:draft.name,importedAt:at,format:'csv',status:'parsed',parser:'aurum-bank-v1',rows:bankRows(text)};
       } else if(mime==='application/json') {
         const reparsed=await stageBatch(emptyEvidence(),[new File([bytes],'evidence.json')],batch,at,()=>{});
         if(!reparsed.documents.length||reparsed.documents[0].id!==draft.id) throw new Error('invalid_evidence');
@@ -231,6 +237,7 @@ export class UnifiedEvidence {
       }
     }
     let result:{book:Book;evidence:Evidence};
+    let verifyBalanceBatch:string|undefined;
     try {
       if(item.action==='resolve'&&item.choice==='loan') {
         const row=exceptions(book,evidence).find(candidate=>candidate.id===item.id)?.row;
@@ -262,6 +269,28 @@ export class UnifiedEvidence {
           from:scope.statement.from,to:scope.statement.to})));
         result=await postBrokerBatch(book,evidence,item.id,doc,scopes,at,balances,item.edits);
       }
+      else if(item.action==='confirm-payroll'||item.action==='confirm-mapped') {
+        const pending=evidence.batches.find(batch=>batch.id===item.id&&batch.status!=='reversed'&&!batch.events.length&&batch.documents.length===1);
+        const doc=evidence.documents.find(entry=>entry.id===pending?.documents[0]);
+        const wallet=book.accounts.find(account=>account.id===(item.action==='confirm-payroll'?item.account:item.mapping.account));
+        if(!doc||doc.status!=='unsupported'||!await this.original(doc.id)||evidence.links.some(link=>link.document===doc.id)||
+          !wallet||wallet.role!=='asset'||wallet.componentOf||wallet.security||wallet.profile?.archived||
+          wallet.currency!==(item.action==='confirm-payroll'?item.slip.currency:item.mapping.currency))
+          throw new Error('mapping_requires_original');
+        let updated:EvidenceDocument;
+        if(item.action==='confirm-payroll') {
+          if(doc.format!=='pdf'||item.slip.id!=='mapped/'+doc.id) throw new Error('mapping_invalid');
+          payrollTotals(item.slip);
+          updated={...doc,status:'parsed',parser:'manual-payroll-v1',payroll:{
+            format:'aurum-payroll-v1',institution:'SMRT',account:wallet.id.slice(8),slip:item.slip
+          }};
+        } else updated=manualDocument(doc,item.mapping);
+        const amended={...evidence,documents:evidence.documents.map(entry=>entry.id===doc.id?updated:entry),
+          batches:evidence.batches.map(batch=>batch.id===item.id?{...batch,status:'pending' as const}:batch)};
+        book=await this.ledger.matchingBook(amended);
+        result=confirmBatch(book,amended,item.id,at,false);
+        verifyBalanceBatch=item.id;
+      }
       else if(item.action==='confirm-bank') {
         const pending=evidence.batches.find(batch=>batch.id===item.id&&batch.status==='pending'&&batch.documents.length===1);
         const doc=evidence.documents.find(entry=>entry.id===pending?.documents[0]);
@@ -270,8 +299,15 @@ export class UnifiedEvidence {
         const amended={...evidence,documents:evidence.documents.map(entry=>entry.id===doc.id?corrected:entry)};
         book=await this.ledger.matchingBook(amended);
         result=confirmBatch(book,amended,item.id,at,false);
+        verifyBalanceBatch=item.id;
       }
-      else if(item.action==='confirm') result=confirmBatch(book,evidence,item.id,at,false);
+      else if(item.action==='confirm') {
+        const batch=evidence.batches.find(batch=>batch.id===item.id);
+        if(batch?.status==='pending'&&evidence.documents.some(doc=>batch.documents.includes(doc.id)&&doc.statementCheck&&!cleanStatement(doc)))
+          throw new Error('statement_reconciliation_failed');
+        result=confirmBatch(book,evidence,item.id,at,false);
+        if(batch?.status==='pending') verifyBalanceBatch=item.id;
+      }
       else if(item.action==='anchor') result=acceptAnchor(book,evidence,item.id,at);
       else if(item.action==='disable-rule') result=disableRule(book,evidence,item.id,at);
       else if(item.action==='apply-rule') result=applyRule(book,evidence,item.id,item.items,'rule-run/'+crypto.randomUUID(),at);
@@ -280,8 +316,9 @@ export class UnifiedEvidence {
         batches:evidence.batches.map(entry=>entry.id===item.id?{...entry,status:'reversed',reversedAt:at}:entry)}};
       else if(item.action==='reverse'||item.action==='delete') result=undoBatch(book,evidence,item.id,at,false);
       else result=undoDecision(book,evidence,item.id,'undo-review/'+crypto.randomUUID(),at,false);
+      if(verifyBalanceBatch) await this.verifyBalancePosting(book,result,verifyBalanceBatch);
     } catch(error) {
-      if(error instanceof Error&&(['invalid_transfer_review','invalid_rule_preview'].includes(error.message)||error.message.startsWith('broker_')||error.message.startsWith('bank_correction_'))) throw new HttpError(422,error.message);
+      if(error instanceof Error&&(['statement_reconciliation_failed','invalid_transfer_review','invalid_rule_preview'].includes(error.message)||error.message.startsWith('broker_')||error.message.startsWith('bank_correction_')||error.message.startsWith('mapping_'))) throw new HttpError(422,error.message);
       if(item.action==='delete'&&error instanceof Error&&error.message==='undoClassificationFirst') {
         throw new HttpError(409,'statement_has_classification');
       }
@@ -291,6 +328,22 @@ export class UnifiedEvidence {
       writes:[await this.metadataWrite(result.evidence)],
       legacy:{accounts:result.book.accounts.slice(book.accounts.length),events:result.book.events.slice(book.events.length)}
     });
+  }
+  private async verifyBalancePosting(book:Book,result:{book:Book;evidence:Evidence},id:string) {
+    const batch=result.evidence.batches.find(item=>item.id===id);
+    const docs=result.evidence.documents.filter(doc=>batch?.documents.includes(doc.id)&&doc.rows?.length&&doc.statementCheck&&doc.report);
+    const scoped=await this.ledger.evidenceBalances(docs);
+    const entries=result.book.events.slice(book.events.length);
+    for(const doc of docs) {
+      const prior=scoped.get(doc.id),report=doc.report!;
+      // Unknown initial cash requires the existing source-supplied opening anchor.
+      // No posting is permitted against a known inconsistent opening or uncovered movements.
+      if(!prior?.available||prior.hasEarlier&&prior.opening!==BigInt(report.opening)) throw new Error('statement_reconciliation_failed');
+      const appended=entries.filter(event=>event.posted&&event.posted>=report.from&&event.posted<=report.to)
+        .flatMap(event=>event.postings).filter(line=>line.account==='account/'+report.account)
+        .reduce((sum,line)=>sum+BigInt(line.units),0n);
+      if(prior.movement+appended!==BigInt(report.closing)-BigInt(report.opening)) throw new Error('statement_reconciliation_failed');
+    }
   }
   async migrate(move:Move,state:State,originals:Array<{file:FileRecord;bytes:Uint8Array<ArrayBuffer>}>,files:OriginalFiles) {
     const replay=await this.ledger.replay(move);

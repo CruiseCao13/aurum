@@ -562,3 +562,59 @@ test('correcting a retained PDF row requires reconciliation and keeps its origin
     assert.deepEqual(Buffer.from(await (await send(vault,'/evidence/originals/'+digest)).arrayBuffer()),pdf);
   } finally {await db.delete();}
 });
+
+test('unrecognized export requires explicit mapping checks and distinct cross-version references',async()=>{
+  const db=new LocalDatabase('mapped-source-'+crypto.randomUUID());
+  try {
+    const vault=await LocalVault.open(db,sql,migrations,phrase,true);
+    assert.equal((await send(vault,'/commands',{accounts:[account],events:[]},0)).status,200);
+    async function stage(data:string,batch:string,revision:number) {
+      const {document,bytes}=await prepareEvidenceFile(new File([data],'original.csv'),at,undefined,new Set(),undefined,undefined,()=>{});
+      assert.equal(document?.status,'unsupported');
+      const response=await send(vault,'/evidence/stage',{document,batch,mime:'text/csv',bytes:base64(new Uint8Array(bytes))},revision);
+      assert.equal(response.status,200,await response.text());
+      return document!;
+    }
+    const first=await stage('Date,Amount,Description\n'+posted+',12.34,Synthetic credit','mapped-first',1);
+    const mapping={account:account.id,institution:'OCBC',currency:'SGD',rows:[
+      {date:posted,amount:'1234',description:'Synthetic credit',type:'interest',reference:'ID-ONE',sourceLine:2}]};
+    const sendMapping=(id:string,revision:number,proof:unknown)=>send(vault,'/evidence/action',{action:'confirm-mapped',id,mapping:{...mapping,proof}},revision);
+    const invalid=await sendMapping('mapped-first',2,{grade:'totals',count:1,debits:'0',credits:'1235'});
+    assert.equal(invalid.status,422);
+    assert.equal((await invalid.json()).error,'statement_reconciliation_failed');
+    assert.equal((await vault.exportPacket()).book.events.length,0);
+    const confirmed=await sendMapping('mapped-first',2,{grade:'totals',count:1,debits:'0',credits:'1234'});
+    assert.equal(confirmed.status,200,await confirmed.text());
+    assert.equal((await vault.exportPacket()).evidence.documents.find(doc=>doc.id===first.id)?.mappingProof?.grade,'totals');
+    const retry=await sendMapping('mapped-first',3,{grade:'format'});
+    assert.equal(retry.status,422);
+    await stage('Amount,Date,Description\n12.34,'+posted+',Synthetic credit','mapped-second',3);
+    const alternate=await sendMapping('mapped-second',4,{grade:'format'});
+    assert.equal(alternate.status,200,await alternate.text());
+    const restored=await vault.exportPacket();
+    assert.equal(restored.book.events.length,1);
+    assert.equal(restored.evidence.links.length,2);
+    assert.equal(restored.evidence.batches.find(item=>item.id==='mapped-second')?.events.length,0);
+  } finally {await db.delete();}
+});
+
+test('an irreconcilable native PDF remains pending after a direct API confirmation',async()=>{
+  const db=new LocalDatabase('bank-reconciliation-'+crypto.randomUUID());
+  try {
+    const vault=await LocalVault.open(db,sql,migrations,phrase,true);
+    assert.equal((await send(vault,'/commands',{accounts:[account],events:[]},0)).status,200);
+    const data=readFileSync('tests/fixtures/bank-layout/ocbc-2026-09.pdf');
+    const {document,bytes}=await prepareEvidenceFile(new File([data],'bank.pdf'),at);
+    document!.statementCheck!.discrepancy='1';
+    const staged=await send(vault,'/evidence/stage',{document,batch:'unbalanced',mime:'application/pdf',account:account.id,
+      bytes:base64(new Uint8Array(bytes))},1);
+    assert.equal(staged.status,200,await staged.text());
+    const attempted=await send(vault,'/evidence/action',{action:'confirm',id:'unbalanced'},2);
+    assert.equal(attempted.status,422);
+    assert.equal((await attempted.json()).error,'statement_reconciliation_failed');
+    const after=await vault.exportPacket();
+    assert.equal(after.book.events.length,0);
+    assert.equal(after.evidence.batches[0].status,'pending');
+    assert.equal(after.files.length,1);
+  } finally {await db.delete();}
+});

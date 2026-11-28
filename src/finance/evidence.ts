@@ -1,3 +1,4 @@
+import {assertMapping,manualParser,mappingProof} from './manual-mapping.ts';
 import {csvStructure,pdfStructure,type ImportTrace} from './import-diagnostics.ts';
 import {bankAudit} from './bank-corrections.ts';
 import {watchlistSchema} from './security-search.ts';
@@ -47,7 +48,7 @@ export const documentSchema = z.strictObject({
   scanReview:scanReviewSchema.extend({at:timestamp}).optional(),
   wealth:z.strictObject({asOf:date,positions:z.array(z.strictObject({
     account:identifier,product:identifier,currency:accountCurrency,balance:minor,locator:identifier})).min(1).max(250)}).optional(),
-  bankCorrections:bankAudit.optional(),
+  bankCorrections:bankAudit.optional(),mappingProof:mappingProof.optional(),
   statementCheck:z.strictObject({discrepancy:minor,mismatch:z.array(identifier)}).optional(),
   reportLocator:identifier.optional(),
   imageExtract:imageExtract.optional(),
@@ -149,7 +150,7 @@ async function beforeDeadline<T>(work:Promise<T>,ms:number,code:string) {
 }
 
 export async function prepareEvidenceFile(file:EvidenceFile,at:string,step:(step:EvidenceReadStep)=>void=()=>{},
-  known:ReadonlySet<string>=new Set(),ocr?:EvidenceScan,trace?:ImportTrace):Promise<{bytes:ArrayBuffer;digest:string;document:EvidenceDocument|null;scan?:ScanPreview}> {
+  known:ReadonlySet<string>=new Set(),ocr?:EvidenceScan,trace?:ImportTrace,capture?:(rows:string[][])=>void):Promise<{bytes:ArrayBuffer;digest:string;document:EvidenceDocument|null;scan?:ScanPreview}> {
   if (!file.size || file.size > maxEvidenceFile) throw new EvidenceReadError('file_size');
   step('read');
   let bytes:ArrayBuffer;
@@ -169,6 +170,7 @@ export async function prepareEvidenceFile(file:EvidenceFile,at:string,step:(step
       try {
         scan={status:'read',summary:await run()};
         if(trace) {trace.layout=pdfStructure(scan.summary.lines);trace.extractionRows=scan.summary.lines.length;}
+        capture?.(scan.summary.lines.map(line=>line.cells.map(cell=>cell.text)));
       }
       catch(error) {
         const code=error instanceof Error?error.message:'';
@@ -184,13 +186,16 @@ export async function prepareEvidenceFile(file:EvidenceFile,at:string,step:(step
         const {extractPdf} = await beforeDeadline(import('./documents/index.ts'),8000,'pdf_start_failed')
           .catch(()=>{throw new EvidenceReadError('pdf_start_failed');});
         let textLayer=true;
-        const extracted = await extractPdf(bytes.slice(0),workerUrl,()=>step('parse'),present=>{textLayer=present;if(trace) trace.textLayer=present;},trace?lines=>{
-          trace.layout=pdfStructure(lines);trace.extractionRows=lines.length;
+        let readable=false;
+        const extracted = await extractPdf(bytes.slice(0),workerUrl,()=>step('parse'),present=>{textLayer=present;readable=true;if(trace) trace.textLayer=present;},trace||capture?lines=>{
+          if(trace) {trace.layout=pdfStructure(lines);trace.extractionRows=lines.length;}
+          capture?.(lines.map(line=>line.cells.map(cell=>cell.text)));
         }:undefined,trace?count=>{trace.pages=count;}:undefined).catch(error=>{
           const code=error instanceof Error?error.message:'';
+          if(capture&&(readable||error?.name==='PasswordException')) return null;
           throw new EvidenceReadError(code==='pdfWorkerFailed'?'pdf_start_failed':code==='documentTimeout'?'pdf_timeout':
             code==='documentTooLong'?'pdf_limit':error?.name==='PasswordException'?'pdf_password':
-            /(?:Statement|DocumentDate|DocumentAmount|BankSections|TableCell)/.test(code)?'pdf_bank_layout':'pdf_invalid');
+            /(?:Statement|DocumentDate|DocumentAmount|DocumentHeader|DocumentTime|BankSections|TableCell)/.test(code)?'pdf_bank_layout':'pdf_invalid');
         });
         if (extracted) document = {...base,...extracted,format,status:'parsed'};
         else if(ocr&&!textLayer) await tryScan(()=>ocr('pdf',bytes.slice(0)));
@@ -198,11 +203,10 @@ export async function prepareEvidenceFile(file:EvidenceFile,at:string,step:(step
     } else {
       step('parse');
       const text = new TextDecoder('utf-8',{fatal:true}).decode(bytes);
-      if(trace&&/\.csv$/i.test(file.name)) {
-        trace.fileType='csv';
+      if((trace||capture)&&/\.csv$/i.test(file.name)) {
         const parsed=Papa.parse<string[]>(text,{skipEmptyLines:'greedy'});
-        trace.extractionRows=parsed.data.length;
-        trace.layout=csvStructure(parsed.data);
+        if(trace) {trace.fileType='csv';trace.extractionRows=parsed.data.length;trace.layout=csvStructure(parsed.data);}
+        if(!parsed.errors.some(error=>error.type==='Quotes')) capture?.(parsed.data);
       }
       if (text.trimStart().startsWith('{')) {
         const raw:unknown = JSON.parse(text);
@@ -219,7 +223,8 @@ export async function prepareEvidenceFile(file:EvidenceFile,at:string,step:(step
       } else if (text.startsWith(bankHeader)) {
         document = {...base,format:'csv',parser:'aurum-bank-v1',status:'parsed',rows:bankRows(text)};
       } else if (/\.csv$/i.test(file.name)) {
-        throw new Error('invalidEvidence');
+        if(!capture) throw new Error('invalidEvidence');
+        document={...base,format:'csv',parser:'none',status:'unsupported'};
       } else document = {...base,format:'unsupported',parser:'none',status:'unsupported'};
     }
     if(scan?.status==='read'&&document.status==='unsupported') {
@@ -287,7 +292,13 @@ export function validateEvidence(raw:unknown,book:Book): Evidence {
     if(new Set(brokers.map(item=>item.broker+'/'+item.account)).size!==brokers.length||
       brokers.length&&document.format!=='pdf'||document.brokerageSections&&!document.brokerage||
       document.parser===brokerCashParser&&(!document.brokerage?.cash?.length||document.brokerageSections)) throw new Error('invalidEvidence');
-    const matched = document.format === 'pdf' ? Boolean(document.report || document.payroll || document.wealth || document.brokerage) :
+    if((document.parser===manualParser)!==Boolean(document.mappingProof)) throw new Error('invalidEvidence');
+    if(document.mappingProof) {
+      if(!document.rows?.length||!['pdf','csv','image'].includes(document.format)||
+        (document.mappingProof.grade==='balance')!==Boolean(document.report&&document.statementCheck)) throw new Error('invalidEvidence');
+      assertMapping(document.rows,document.mappingProof);
+    }
+    const matched = document.mappingProof?true:document.format === 'pdf' ? Boolean(document.report || document.payroll || document.wealth || document.brokerage) :
       document.format === 'csv' ? Boolean(document.rows?.length||document.exchange&&document.report) :
       document.format === 'payroll' ? Boolean(document.payroll) :
       document.format === 'balance' ? Boolean(document.report) :
@@ -297,7 +308,7 @@ export function validateEvidence(raw:unknown,book:Book): Evidence {
     if ((document.extraction&&(!['image','pdf'].includes(document.format)||document.parser!==geometryBankParser||!document.report||
       !document.rows?.length||!document.scanReview||document.scanReview.count!==document.rows.length||
       document.scanReview.opening!==document.report.opening||document.scanReview.closing!==document.report.closing||
-      document.rows.some(row=>row.observedBalance===undefined))) || (!document.extraction&&document.scanReview) || (document.statementCheck && (!['dbs-posb-text-v1','sg-bank-columns-v2','aurum-exchange-draft-0.1',brokerCashParser].includes(document.parser) || !document.report || !document.rows)) ||
+      document.rows.some(row=>row.observedBalance===undefined))) || (!document.extraction&&document.scanReview) || (document.statementCheck && (!['dbs-posb-text-v1','sg-bank-columns-v2','aurum-exchange-draft-0.1',brokerCashParser,manualParser].includes(document.parser) || !document.report || !document.rows)) ||
       (['dbs-posb-text-v1','sg-bank-columns-v2',brokerCashParser].includes(document.parser) && (!document.statementCheck || !document.rows)) ||
       (document.status === 'parsed') !== matched) throw new Error('invalidEvidence');
   }
