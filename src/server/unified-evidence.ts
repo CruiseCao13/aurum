@@ -12,11 +12,11 @@ import {HttpError} from './state.ts';
 import {brokerScopes,postBrokerBatch} from '../finance/broker-posting.ts';
 import {brokerCashParser,brokerCorrections,brokerMappings} from '../finance/broker.ts';
 import {bankSource,bankRows,documentSchema,geometryBankParser,emptyEvidence,evidenceSchema,rowLocator,scanReviewSchema,stageBatch,validateEvidence,type Evidence,type EvidenceDocument} from '../finance/evidence.ts';
-import {confirmBatch,decide,exceptions,resolveOverlap,undoBatch,undoDecision} from '../finance/reconciliation.ts';
+import {confirmBatch,decide,exceptions,pendingBankOverlaps,resolveOverlap,undoBatch,undoDecision} from '../finance/reconciliation.ts';
 import {applyRule,disableRule,rememberRule,ruleBatchLimit,undoRuleRun} from '../finance/review.ts';
 import {bankOverlap} from '../finance/bank-overlap.ts';
 import {acceptAnchor,canAnchor,cleanStatement} from '../finance/history.ts';
-import type {Book} from '../finance/journal.ts';
+import type {Book,JournalEvent} from '../finance/journal.ts';
 import {singaporeDate} from '../core.ts';
 import {stateSchema,type State} from '../store.ts';
 import {IncrementalLedger,type Move} from './incremental.ts';
@@ -32,17 +32,19 @@ export const originalRecord=z.strictObject({
 export const legacySchema=stateSchema.omit({journal:true,evidence:true});
 export const stageSchema=z.strictObject({document:documentSchema,batch:z.string().min(1).max(100),
   mime,account:z.string().min(1).max(100).optional(),scanReview:scanReviewSchema.optional(),bytes:z.string().max(Math.ceil(maxUnifiedFileBytes/3)*4)});
+const overlaps=z.array(z.strictObject({id,choice:z.enum(['match','keep']),target:id.optional()})).max(100).optional();
 const actionSchema=z.discriminatedUnion('action',[
   z.strictObject({action:z.literal('confirm-payroll'),id,account:z.string().startsWith('account/').max(100),slip:payroll}),
   z.strictObject({action:z.literal('confirm-mapped'),id,mapping:mappingInput}),
   z.strictObject({action:z.literal('disable-broker-rule'),document:fileId,locator:id}),
-  z.strictObject({action:z.literal('confirm-bank'),id,edits:bankEdits}),
+  z.strictObject({action:z.literal('confirm-bank'),id,edits:bankEdits,overlaps}),
   z.strictObject({action:z.literal('confirm-broker'),id,mappings:brokerMappings,edits:brokerCorrections.optional()}),
   z.strictObject({action:z.literal('apply-rule'),id,items:z.array(id).min(1).max(ruleBatchLimit)}),
   z.strictObject({action:z.literal('undo-rule-run'),id}),
   z.strictObject({action:z.literal('unmatch-transfer'),flow:id}),
   z.strictObject({action:z.literal('rematch-transfer'),keys:z.array(id).min(2).max(12)}),
-  z.strictObject({action:z.enum(['confirm','reverse','anchor','undo','delete','disable-rule']),id}),
+  z.strictObject({action:z.literal('confirm'),id,overlaps}),
+  z.strictObject({action:z.enum(['reverse','anchor','undo','delete','disable-rule']),id}),
   z.strictObject({action:z.enum(['match-overlap','keep-overlap']),id,target:id.optional()}),
   z.strictObject({action:z.literal('resolve'),id,choice:z.enum(['expense','income','transfer','loan','defer']),counter:id.optional(),
     remember:z.boolean().optional()})
@@ -76,7 +78,8 @@ export class UnifiedEvidence {
           difference:String(difference),openingDifference:String(openingDifference)
         }}];
     });
-    return {evidence,exceptions:exceptions(book,evidence),reports,transfers:reviewableTransfers(book,evidence),originals:await this.originalIds()};
+    return {evidence,exceptions:exceptions(book,evidence),pendingOverlaps:pendingBankOverlaps(book,evidence),reports,
+      transfers:reviewableTransfers(book,evidence),originals:await this.originalIds()};
   }
   async statements(account:string) {
     await this.ledger.assertReadable();
@@ -316,9 +319,18 @@ export class UnifiedEvidence {
         batches:evidence.batches.map(entry=>entry.id===item.id?{...entry,status:'reversed',reversedAt:at}:entry)}};
       else if(item.action==='reverse'||item.action==='delete') result=undoBatch(book,evidence,item.id,at,false);
       else result=undoDecision(book,evidence,item.id,'undo-review/'+crypto.randomUUID(),at,false);
-      if(verifyBalanceBatch) await this.verifyBalancePosting(book,result,verifyBalanceBatch);
+      if(verifyBalanceBatch) {
+        if((item.action==='confirm'||item.action==='confirm-bank')&&item.overlaps?.length) {
+          const documents=evidence.batches.find(entry=>entry.id===verifyBalanceBatch)?.documents??[];
+          for(const choice of item.overlaps) {
+            if(!documents.includes(choice.id.split('/')[0])) throw new Error('invalid_overlap_review');
+            result=resolveOverlap(result.book,result.evidence,choice.id,choice.choice,'review/'+crypto.randomUUID(),at,choice.target);
+          }
+        }
+        await this.verifyBalancePosting(result.evidence,verifyBalanceBatch,result.book.events.slice(book.events.length));
+      }
     } catch(error) {
-      if(error instanceof Error&&(['statement_reconciliation_failed','invalid_transfer_review','invalid_rule_preview'].includes(error.message)||error.message.startsWith('broker_')||error.message.startsWith('bank_correction_')||error.message.startsWith('mapping_'))) throw new HttpError(422,error.message);
+      if(error instanceof Error&&(['statement_reconciliation_failed','invalid_overlap_review','invalid_transfer_review','invalid_rule_preview'].includes(error.message)||error.message.startsWith('broker_')||error.message.startsWith('bank_correction_')||error.message.startsWith('mapping_'))) throw new HttpError(422,error.message);
       if(item.action==='delete'&&error instanceof Error&&error.message==='undoClassificationFirst') {
         throw new HttpError(409,'statement_has_classification');
       }
@@ -329,18 +341,20 @@ export class UnifiedEvidence {
       legacy:{accounts:result.book.accounts.slice(book.accounts.length),events:result.book.events.slice(book.events.length)}
     });
   }
-  private async verifyBalancePosting(book:Book,result:{book:Book;evidence:Evidence},id:string) {
-    const batch=result.evidence.batches.find(item=>item.id===id);
-    const docs=result.evidence.documents.filter(doc=>batch?.documents.includes(doc.id)&&doc.rows?.length&&doc.statementCheck&&doc.report);
+  async verifyBalancePosting(evidence:Evidence,id:string,entries:JournalEvent[],newAccounts:ReadonlySet<string>=new Set()) {
+    const batch=evidence.batches.find(item=>item.id===id);
+    const docs=evidence.documents.filter(doc=>batch?.documents.includes(doc.id)&&doc.rows?.length&&cleanStatement(doc));
     const scoped=await this.ledger.evidenceBalances(docs);
-    const entries=result.book.events.slice(book.events.length);
+    const linked=new Set(evidence.links.map(link=>link.document+'/'+link.locator));
     for(const doc of docs) {
       const prior=scoped.get(doc.id),report=doc.report!;
+      const account='account/'+report.account;
       // Unknown initial cash requires the existing source-supplied opening anchor.
       // No posting is permitted against a known inconsistent opening or uncovered movements.
-      if(!prior?.available||prior.hasEarlier&&prior.opening!==BigInt(report.opening)) throw new Error('statement_reconciliation_failed');
+      if(!prior||!prior.available&&!newAccounts.has(account)||prior.hasEarlier&&prior.opening!==BigInt(report.opening)||doc.rows?.some((row,index)=>
+        !linked.has(doc.id+'/'+rowLocator(row,index)))) throw new Error('statement_reconciliation_failed');
       const appended=entries.filter(event=>event.posted&&event.posted>=report.from&&event.posted<=report.to)
-        .flatMap(event=>event.postings).filter(line=>line.account==='account/'+report.account)
+        .flatMap(event=>event.postings).filter(line=>line.account===account)
         .reduce((sum,line)=>sum+BigInt(line.units),0n);
       if(prior.movement+appended!==BigInt(report.closing)-BigInt(report.opening)) throw new Error('statement_reconciliation_failed');
     }

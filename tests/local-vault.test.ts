@@ -618,3 +618,64 @@ test('an irreconcilable native PDF remains pending after a direct API confirmati
     assert.equal(after.files.length,1);
   } finally {await db.delete();}
 });
+
+test('a pending PDF can link an existing manual entry without posting a duplicate or weakening reconciliation',async()=>{
+  const db=new LocalDatabase('pending-bank-overlap-'+crypto.randomUUID());
+  try {
+    const vault=await LocalVault.open(db,sql,migrations,phrase,true);
+    const data=readFileSync('tests/fixtures/bank-layout/ocbc-2026-09.pdf');
+    const {document,bytes}=await prepareEvidenceFile(new File([data],'bank.pdf'),at);
+    assert.ok(document?.report&&document.rows?.length);
+    const row=document.rows[0],amount=BigInt(row.amount),income=amount>0n;
+    const offset=systemAccount(income?'income':'expense','SGD','manual-review');
+    const manual=pair({id:'existing-manual',posted:row.posted,recordedAt:at,sourceKeys:['manual/existing-manual']},
+      income?'income':'expense',income?account:offset,income?offset:account,income?amount:-amount);
+    assert.equal((await send(vault,'/commands',{accounts:[account,offset],events:[manual]},0)).status,200);
+    const staged=await send(vault,'/evidence/stage',{document,batch:'manual-overlap',mime:'application/pdf',account:account.id,
+      bytes:base64(new Uint8Array(bytes))},1);
+    assert.equal(staged.status,200,await staged.text());
+    const {pendingOverlaps}=await (await send(vault,'/evidence')).json();
+    assert.ok(pendingOverlaps[0].matches.some((match:{id:string})=>match.id===manual.id));
+    const confirm={action:'confirm',id:'manual-overlap'};
+    for(const body of [confirm,{...confirm,overlaps:[{id:pendingOverlaps[0].id,choice:'keep'}]}]) {
+      const rejected=await send(vault,'/evidence/action',body,2);
+      assert.equal(rejected.status,422,await rejected.text());
+      assert.equal((await vault.exportPacket()).book.events.length,1);
+    }
+    const accepted=await send(vault,'/evidence/action',{...confirm,overlaps:[{
+      id:pendingOverlaps[0].id,choice:'match',target:manual.id
+    }]},2);
+    assert.equal(accepted.status,200,await accepted.text());
+    const after=await vault.exportPacket();
+    assert.equal(after.book.events.length,document.rows.length);
+    assert.ok(after.evidence.links.some(link=>link.document===document.id&&link.event===manual.id));
+  } finally {await db.delete();}
+});
+
+test('a manually mapped SMRT PDF checks gross and net and links the existing salary without double posting',async()=>{
+  const db=new LocalDatabase('mapped-smrt-'+crypto.randomUUID());
+  try {
+    const vault=await LocalVault.open(db,sql,migrations,phrase,true);
+    assert.equal((await send(vault,'/commands',{accounts:[account],events:[]},0)).status,200);
+    const csv=bankHeader+'\nDBS,test,SALARY1,'+posted+','+posted+',,SGD,42.00,salary,Synthetic payment,,';
+    const bank=await prepareEvidenceFile(new File([csv],'salary-bank.csv'),at);
+    assert.equal((await send(vault,'/evidence/stage',{document:bank.document,bytes:base64(new Uint8Array(bank.bytes)),
+      batch:'salary-bank',mime:'text/csv',account:account.id},1)).status,200);
+    assert.equal((await send(vault,'/evidence/action',{action:'confirm',id:'salary-bank'},2)).status,200);
+    const bytes=new TextEncoder().encode('%PDF-synthetic retained payroll evidence');
+    const {sha256}=await import('../src/server/crypto.ts');
+    const id=await sha256(bytes);
+    assert.equal((await send(vault,'/evidence/stage',{batch:'mapped-payroll',mime:'application/pdf',bytes:base64(bytes),
+      document:{id,name:'smrt-original.pdf',format:'pdf',status:'unsupported',parser:'none',importedAt:at}},3)).status,200);
+    const request={action:'confirm-payroll',id:'mapped-payroll',account:account.id,slip:{
+      id:'mapped/'+id,currency:'SGD',paidOn:{date:posted},bankReference:'SALARY1',gross:'5000',net:'4200',
+      lines:[{type:'base',workMonth:posted.slice(0,7),paid:'5000'},{type:'deduction',workMonth:posted.slice(0,7),paid:'800'}]
+    }};
+    assert.equal((await send(vault,'/evidence/action',{...request,slip:{...request.slip,net:'4201'}},4)).status,422);
+    const accepted=await send(vault,'/evidence/action',request,4);
+    assert.equal(accepted.status,200,await accepted.text());
+    const state=await vault.exportPacket();
+    assert.equal(state.book.events.length,1);
+    assert.ok(state.evidence.links.some(link=>link.document===id&&link.event===state.book.events[0].id));
+  } finally {await db.delete();}
+});

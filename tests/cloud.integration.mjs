@@ -177,7 +177,7 @@ test('D1 Worker authentication, migration, guarded batches, replay, recovery and
           await button('Save account',dialog()).click();
           await page.getByRole('status').filter({hasText:'Account added.'}).waitFor();
         }
-        async function saveStatement(path,expected,{originalOnly=false,capture=false,interrupt=false}={}) {
+        async function saveStatement(path,expected,{originalOnly=false,evidenceOnly=false,capture=false,interrupt=false}={}) {
           const field=page.locator('input[aria-label="Choose files"]:enabled');
           if(path===original) {
             const [picker]=await Promise.all([page.waitForEvent('filechooser'),field.tap()]);
@@ -200,10 +200,13 @@ test('D1 Worker authentication, migration, guarded batches, replay, recovery and
             assert.ok(current.evidence.batches.some(batch=>batch.status==='pending'&&batch.documents.includes(draft.id)));
             await confirm.click();
           }
-          await page.getByRole('status').filter({hasText:originalOnly?'Originals saved: 1':'Confirmed statements: 1'}).waitFor();
+          const expectedStatus=originalOnly||evidenceOnly?'No new ledger entries · Originals saved: 1':'Confirmed statements: 1';
+          await page.getByRole('status').filter({hasText:expectedStatus}).waitFor();
           const file=page.locator('details').filter({has:page.locator('summary').filter({hasText:path.split('/').at(-1)})});
-          await file.locator('summary').waitFor();
-          assert.match(await file.locator('summary').innerText(),/Confirmed/);
+          const summary=file.locator(':scope > summary');
+          await summary.waitFor();
+          const expectedHistory=originalOnly?'Original saved · not posted':evidenceOnly?'Evidence saved · no new entries':'Entries posted';
+          assert.ok((await summary.innerText()).includes(expectedHistory));
           return file;
         }
         await page.goto(host);
@@ -271,14 +274,14 @@ test('D1 Worker authentication, migration, guarded batches, replay, recovery and
         await button('Confirm import').click();
         await page.getByText(/No new ledger entries · Duplicates or withdrawn: 1/).waitFor();
 
-        await saveStatement('tests/fixtures/round4/overlap.csv','Daily account',{interrupt:true});
+        await saveStatement('tests/fixtures/round4/overlap.csv','Daily account',{evidenceOnly:true,interrupt:true});
         await saveStatement('tests/fixtures/round4/receipt.png',undefined,{originalOnly:true});
-        await saveStatement('tests/fixtures/round4/receipt-ocr.json');
+        await saveStatement('tests/fixtures/round4/receipt-ocr.json',undefined,{evidenceOnly:true});
         const imageHash=createHash('sha256').update(readFileSync('tests/fixtures/round4/receipt.png')).digest('hex');
         const attached=await ok(await get7(live,'evidence'));
         assert.ok(attached.evidence.links.some(link=>link.document===imageHash&&link.locator==='I1'));
 
-        await saveStatement('tests/fixtures/round8/tiger-sample.pdf');
+        await saveStatement('tests/fixtures/round8/tiger-sample.pdf',undefined,{evidenceOnly:true});
         const overview=await ok(await get7(live,'overview?month=2026-11'));
         const byName=Object.fromEntries(overview.chart.map(row=>[row.label,row.id]));
         const amounts=Object.fromEntries(overview.balances.map(row=>[row.account,row.units]));

@@ -23,7 +23,7 @@ import {WorkspaceSheet} from './WorkspaceForms.tsx';
 import {describeLedgerError,isLocalLedger,LedgerHttpError,requestV2,unifiedWrite} from './incremental-client.ts';
 
 type Draft={source?:string[][];bytes:ArrayBuffer;doc:EvidenceDocument;mime:string;id:string;scan?:ScanPreview};
-type ReviewView={evidence:Evidence;originals:string[];exceptions:Exception[];transfers?:ReturnType<typeof reviewableTransfers>;reports:Array<{id:string;canAnchor:boolean;result:{difference:string;status:string}|null}>};
+type ReviewView={evidence:Evidence;originals:string[];exceptions:Exception[];pendingOverlaps?:Exception[];transfers?:ReturnType<typeof reviewableTransfers>;reports:Array<{id:string;canAnchor:boolean;result:{difference:string;status:string}|null}>};
 const encode=(buffer:ArrayBuffer)=>{
   const bytes=new Uint8Array(buffer);
   const native=(bytes as Uint8Array&{toBase64?():string}).toBase64;
@@ -40,6 +40,7 @@ export function UnifiedImportPanel({revision,refresh,zh,format,chart,newAccount,
   const [transferKeys,setTransferKeys]=useState<string[]>([]);
   const [exchange,setExchange]=useState<SelectedExchange>();
   const [bankEdits,setBankEdits]=useState<Record<string,BankEdits>>({});
+  const [overlapChoices,setOverlapChoices]=useState<Record<string,string>>({});
   const [brokers,setBrokers]=useState<Record<string,BrokerChoice>>({});
   const [payslips,setPayslips]=useState<Record<string,PayslipMapping|undefined>>({});
   const [mappings,setMappings]=useState<Record<string,MappingInput|undefined>>({});
@@ -222,7 +223,8 @@ export function UnifiedImportPanel({revision,refresh,zh,format,chart,newAccount,
     if(!exchange) return;
     void perform(async()=>{
       setMessage(tr('Saving the encrypted package and ledger…','正在保存加密数据包并入账…'));
-      try {await confirmExchange(exchange);}
+      let result:Awaited<ReturnType<typeof confirmExchange>>;
+      try {result=await confirmExchange(exchange);}
       catch(error) {
         if(error instanceof LedgerHttpError&&error.code==='revision_conflict') {
           try {setExchange(await previewExchange(exchange.file));}
@@ -234,7 +236,9 @@ export function UnifiedImportPanel({revision,refresh,zh,format,chart,newAccount,
       setExchange(undefined);
       try {
         await synchronize();
-        setMessage(tr('Exchange package imported.','数据包已导入。'));
+        setMessage(result.duplicate?tr('Package already recorded · No new ledger entries','数据包已有记录 · 没有新增分录'):
+          exchange.preview.posted||exchange.preview.openingCount?tr('Exchange package imported.','数据包已导入。'):
+            tr('Package saved · No new ledger entries','数据包已保存 · 没有新增分录'));
       } catch {
         setMessage(tr('The package is saved. Reload to see the latest balances.','数据包已保存，请刷新查看最新余额。'));
       }
@@ -252,6 +256,23 @@ export function UnifiedImportPanel({revision,refresh,zh,format,chart,newAccount,
   const bankReview=(id:string,doc:EvidenceDocument)=>canCorrectBank(doc)&&<BankFieldReview doc={doc} tr={tr}
     edits={bankEdits[id]??[]} save={edits=>setBankEdits(previous=>({...previous,[id]:edits}))}/>;
   const hasMapping=(id:string)=>Boolean(mappings[id]||payslips[id]);
+  const pendingChoices=(doc:string)=>context?.pendingOverlaps?.filter(item=>item.document===doc)??[];
+  function overlapReview(doc:string) {
+    const items=pendingChoices(doc);
+    if(!items.length) return null;
+    return <div className="form">
+      <h4>{tr('Check possible duplicates','核对可能重复的流水')}</h4>
+      {items.map(item=><label key={item.id}>
+        {item.row?.description||item.locator} · {item.row?.posted} · {item.row&&format(BigInt(item.row.amount),item.row.currency)}
+        <select value={overlapChoices[item.id]??''} onChange={event=>setOverlapChoices(previous=>({...previous,[item.id]:event.target.value}))}>
+          <option value="">{tr('Choose how to import this row','选择本笔流水的处理方式')}</option>
+          {item.matches?.map(match=><option key={match.id} value={'match/'+match.id}>
+            {tr('Link to existing entry','关联已有交易')} · {match.memo||match.kind}</option>)}
+          {item.separate&&<option value="keep">{tr('Import as a separate entry','作为独立交易入账')}</option>}
+        </select>
+      </label>)}
+    </div>;
+  }
   const showMapper=(id:string,doc:EvidenceDocument,source?:string[][])=>doc.status==='unsupported'&&
     ['pdf','csv','image'].includes(doc.format)&&<>
       {!payslips[id]&&<ManualStatementMapping doc={doc} chart={chart} tr={tr} source={source} value={mappings[id]}
@@ -259,8 +280,16 @@ export function UnifiedImportPanel({revision,refresh,zh,format,chart,newAccount,
       {doc.format==='pdf'&&!mappings[id]&&<ManualPayslipReview doc={doc.id} chart={chart} tr={tr} value={payslips[id]}
         save={value=>setPayslips(previous=>({...previous,[id]:value}))}/>}
     </>;
-  const confirmAction=(id:string,target=id)=>payslips[id]?
-    {action:'confirm-payroll',id:target,...payslips[id]}:mappings[id]?{action:'confirm-mapped',id:target,mapping:mappings[id]}:bankEdits[id]?.length?{action:'confirm-bank',id,edits:bankEdits[id]}:{action:'confirm',id};
+  const confirmAction=(id:string,target=id)=>{
+    if(payslips[id]) return {action:'confirm-payroll',id:target,...payslips[id]};
+    if(mappings[id]) return {action:'confirm-mapped',id:target,mapping:mappings[id]};
+    const batch=context?.evidence.batches.find(item=>item.id===target);
+    const overlaps=(batch?.documents??[]).flatMap(doc=>pendingChoices(doc)).flatMap(item=>{
+      const choice=overlapChoices[item.id];
+      return choice?[{id:item.id,choice:choice==='keep'?'keep':'match',target:choice.startsWith('match/')?choice.slice(6):undefined}]:[];
+    });
+    return bankEdits[id]?.length?{action:'confirm-bank',id:target,edits:bankEdits[id],overlaps}:{action:'confirm',id:target,overlaps};
+  };
   function confirmDrafts() {
     void perform(async()=>{
       let nextRevision=revision,stored=0,skipped=0;
@@ -398,6 +427,7 @@ export function UnifiedImportPanel({revision,refresh,zh,format,chart,newAccount,
         </>}
         {showMapper(draft.id,draft.doc,draft.source)}
         {bankReview(draft.id,draft.doc)}
+        {overlapReview(draft.doc.id)}
         {rows(draft.doc,3)}
         {(draft.doc.rows?.length??0)>3&&<details className="unified-evidence-row">
           <summary>{tr('Show more transactions','查看更多流水')}</summary>
@@ -456,6 +486,7 @@ export function UnifiedImportPanel({revision,refresh,zh,format,chart,newAccount,
                 doc.mappingProof.grade==='totals'?tr('Totals and count checked','合计与笔数校验通过'):tr('Printed balances checked','原件余额检查通过')}</p>}
               {!doc.mappingProof&&doc.rows?.length&&!doc.report&&<p className="muted">{tr('Format only · no balance check','仅格式校验 · 未对账')}</p>}
               {batch.status==='pending'&&!drafts.some(draft=>draft.id===batch.id)&&bankReview(batch.id,doc)}
+              {batch.status==='pending'&&!drafts.some(draft=>draft.id===batch.id)&&overlapReview(doc.id)}
               {!!doc.bankCorrections?.length&&<details className="unified-evidence-row">
                 <summary>{tr('Confirmed row corrections','已确认的流水纠正')} · {doc.bankCorrections.length}</summary>
                 {doc.bankCorrections.map(item=><p key={item.row}>{item.row} · {item.previous.date} → {item.date} ·

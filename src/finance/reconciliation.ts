@@ -114,17 +114,14 @@ function payrollMatch(doc:EvidenceDocument,candidates:Located[]) {
 }
 
 
-export function confirmBatch(book:Book,evidence:Evidence,id:string,at:string, checkTransit=true) {
-  const batch = evidence.batches.find(item => item.id === id);
-  if (!batch || batch.status === 'reversed') throw new Error('invalidEvidence');
-  if (batch.status === 'confirmed') return {book,evidence};
+function markBankOverlaps(book:Book,evidence:Evidence,documents:string[]) {
   const reviewedDocs=confirmedDocs(evidence);
   const compare=bankOverlap(reviewedDocs);
   const manual=manualMovements(book);
   const bookedKeys=new Set(book.events.flatMap(event=>event.sourceKeys));
   const aliases=bankAliases(book,evidence,locatedRows(reviewedDocs));
-  const pendingIds=new Set(batch.documents);
-  evidence={...evidence,documents:evidence.documents.map(doc=>{
+  const pendingIds=new Set(documents);
+  const reviewed={...evidence,documents:evidence.documents.map(doc=>{
     if(!pendingIds.has(doc.id)||!doc.rows?.length) return doc;
     const reviewed=structuredClone(doc);
     // Rows in the same pending batch are equally authoritative. The conflict
@@ -136,6 +133,23 @@ export function confirmBatch(book:Book,evidence:Evidence,id:string,at:string, ch
     }
     return reviewed;
   })};
+  return {evidence:reviewed,aliases};
+}
+
+export function pendingBankOverlaps(book:Book,evidence:Evidence) {
+  return evidence.batches.filter(batch=>batch.status==='pending'&&evidence.documents.some(doc=>
+    batch.documents.includes(doc.id)&&doc.statementCheck&&doc.report&&cleanStatement(doc)))
+    .flatMap(batch=>exceptions(book,markBankOverlaps(book,evidence,batch.documents).evidence,batch.id).filter(item=>
+      batch.documents.includes(item.document)&&item.reason==='duplicate'&&(item.matches?.length||item.separate)));
+}
+
+export function confirmBatch(book:Book,evidence:Evidence,id:string,at:string, checkTransit=true) {
+  const batch = evidence.batches.find(item => item.id === id);
+  if (!batch || batch.status === 'reversed') throw new Error('invalidEvidence');
+  if (batch.status === 'confirmed') return {book,evidence};
+  const marked=markBankOverlaps(book,evidence,batch.documents);
+  const {aliases}=marked;
+  evidence=marked.evidence;
   const docs = confirmedDocs(evidence,id);
   const located = locatedRows(docs).filter(item=>!item.row.review||aliases.has(bankSource(item.row)));
   const {unique,conflicts} = uniqueBankRows(located);
@@ -265,8 +279,8 @@ function latestDecision(evidence:Evidence,id:string) {
   return evidence.decisions.findLast(item => item.item === id && item.action !== 'undo' && !undone.has(item.id));
 }
 
-export function exceptions(book:Book,evidence:Evidence):Exception[] {
-  const docs = confirmedDocs(evidence);
+export function exceptions(book:Book,evidence:Evidence,pending?:string):Exception[] {
+  const docs = confirmedDocs(evidence,pending);
   const items = locatedRows(docs);
   const aliases=bankAliases(book,evidence,items);
   const {unique,conflicts} = uniqueBankRows(items.filter(item=>!item.row.review||aliases.has(bankSource(item.row))));

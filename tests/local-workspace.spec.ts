@@ -227,3 +227,37 @@ test('an unsupported export enters manual mapping locally and remains format-onl
   await expect(page.getByText('Balance reconciled',{exact:true})).toHaveCount(0);
   assertNoRequests(network);
 });
+
+test('a reconciled PDF links an existing manual entry before committing',async({page})=>{
+  await page.clock.setFixedTime(new Date('2026-11-28T08:00:00Z'));
+  await page.goto('/?ledger=local');
+  await page.getByLabel('Ledger password',{exact:true}).fill(password);
+  await page.getByLabel('Repeat ledger password').fill(password);
+  await page.getByRole('button',{name:'Create private ledger'}).click();
+  await page.getByRole('button',{name:'Add your first account'}).click();
+  const sheet=page.getByRole('dialog');
+  await sheet.getByLabel('Account name').fill('Synthetic bank');
+  await sheet.getByLabel('Opening balance').fill('10');
+  await sheet.getByLabel('Balance date').fill('2026-08-31');
+  await sheet.getByRole('button',{name:'Save account'}).click();
+  await nav(page,'Capture');
+  await page.getByRole('button',{name:'Manual entry'}).click();
+  await sheet.getByRole('button',{name:'Expense',exact:true}).click();
+  await sheet.getByLabel('Account',{exact:true}).selectOption({label:'Synthetic bank · SGD'});
+  await sheet.getByLabel('Amount',{exact:true}).fill('2.50');
+  await sheet.getByLabel('Date',{exact:true}).fill('2026-09-19');
+  await sheet.getByLabel('Note',{exact:true}).fill('Synthetic manual purchase');
+  await sheet.getByRole('button',{name:'Review entry'}).click();
+  await sheet.getByRole('button',{name:'Confirm',exact:true}).click();
+  await expect(page.getByText('Entry posted.',{exact:true})).toBeVisible();
+  await page.getByLabel('Choose files').setInputFiles('tests/fixtures/bank-layout/ocbc-2026-09.pdf');
+  await page.getByLabel('Statement account').selectOption({label:'Synthetic bank · SGD'});
+  const confirm=page.getByRole('button',{name:'Confirm import',exact:true});
+  await confirm.click();
+  await expect(page.getByRole('alert')).toContainText('Nothing was posted.');
+  await page.getByLabel(/^NETS Purchase · 2026-09-19/).selectOption({label:'Link to existing entry · Synthetic manual purchase'});
+  await confirm.click();
+  await expect(page.getByText('Confirmed statements: 1',{exact:true})).toBeVisible();
+  await page.getByText('ocbc-2026-09.pdf',{exact:true}).click();
+  await expect(page.getByText('Balance reconciled',{exact:true})).toBeVisible();
+});

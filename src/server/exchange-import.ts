@@ -39,7 +39,12 @@ export class ExchangeImport {
     const plan=await this.plan(bytes,name);
     if(plan.preview.revision!==move.revision) throw new HttpError(409,'revision_conflict');
     if(!plan.change) return {revision:move.revision,replayed:true,duplicate:true};
-    const {accounts,events,evidence,original}=plan.change;
+    const {accounts,events,evidence,original,batchId}=plan.change;
+    try {await this.evidence.verifyBalancePosting(evidence,batchId,events,new Set(accounts.map(account=>account.id)));}
+    catch(error) {
+      if(error instanceof Error&&error.message==='statement_reconciliation_failed') throw new HttpError(422,error.message);
+      throw error;
+    }
     const metadata=await this.evidence.metadataWrite(evidence);
     await files.save(original,bytes);
     return this.ledger.commit(move,{},undefined,{
@@ -185,7 +190,10 @@ export class ExchangeImport {
       if(intervals.length>1) {
         for(const doc of pendingDocs.filter(item=>item.report?.account===account.account.id.slice('account/'.length))) {
           const report=doc.report!;
-          if(intervals.some(prior=>dateAfter(prior.to)===report.from&&prior.closing!==report.opening)) doc.exchange?.issue?.push('continuity');
+          if(intervals.some(prior=>dateAfter(prior.to)===report.from&&prior.closing!==report.opening)) {
+            doc.exchange?.issue?.push('continuity');
+            doc.statementCheck?.mismatch.push('continuity');
+          }
         }
         const months=missingMonths(intervals,intervals[0].from.slice(0,7),intervals.at(-1)!.to.slice(0,7));
         if(months.length) preview.gaps.push({account:account.account.label??account.account.id,months});
@@ -246,7 +254,7 @@ export class ExchangeImport {
     preview.unresolved=held.filter(item=>!item.row?.review).length+overlapIssues+sourceIssues;
     if(encoder.encode(JSON.stringify(events)).length>850_000||result.book.accounts.length>512) throw new HttpError(413,'exchange_ledger_limit');
     if((await this.ledger.assertReadable()).revision!==initial.revision) throw new HttpError(409,'revision_conflict');
-    return {preview,change:{accounts,events,evidence:validateEvidence(result.evidence,result.book),original}};
+    return {preview,change:{accounts,events,evidence:validateEvidence(result.evidence,result.book),original,batchId}};
   }
 }
 
