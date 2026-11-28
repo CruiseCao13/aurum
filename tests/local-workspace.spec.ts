@@ -127,16 +127,17 @@ test('the statement checker exports only local, reviewable evidence and changes 
   await expect(page.getByText('The same original appears more than once.')).toBeVisible();
   await expect(page.getByText('1 transactions with duplicate candidates')).toBeVisible();
   const download=page.waitForEvent('download');
-  await page.getByRole('button',{name:'Download verification report'}).click();
+  await page.getByRole('button',{name:'Download redacted diagnostics'}).click();
   const archive=await download;
-  expect(archive.suggestedFilename()).toBe('Aurum-statement-check.json');
+  expect(archive.suggestedFilename()).toBe('Aurum-redacted-diagnostics.json');
   const {readFile}=await import('node:fs/promises');
-  const report=JSON.parse(await readFile((await archive.path())!,'utf8'));
-  expect(report.files[1]).toMatchObject({recognized:true,transactionCount:1,duplicates:[
-    {location:'R1',candidates:[{document:'first.csv',reason:'same_fields'}]}
-  ]});
-  expect(report.files[2].alreadyPresent).toBe(true);
-  expect(report.files[0].missing).toContainEqual({field:'printed_balance',quantity:1});
+  const text=await readFile((await archive.path())!,'utf8');
+  const report=JSON.parse(text);
+  expect(report.files[1]).toMatchObject({file:2,entries:{bank:1},duplicateCandidates:1,checks:[{grade:'format'}]});
+  expect(report.files[2].duplicateOriginal).toBe(true);
+  for(const value of ['first.csv','same-original.csv','2026-01-02','10.00','Synthetic same description','ABC','POSB']) {
+    expect(text).not.toContain(value);
+  }
   await nav(page,'Overview');
   await expect(page.getByRole('button',{name:'Add your first account'})).toBeVisible();
   assertNoRequests(requests);
@@ -195,4 +196,68 @@ test('markets are searchable and saving and removing a listing survives reload',
   await page.getByRole('button',{name:'Unlock ledger'}).click();
   await expect(page.getByText('Save a symbol for quick access to quotes.')).toBeVisible();
   await expect(page.getByRole('button',{name:'Remove US.MSFT'})).toHaveCount(0);
+});
+
+test('an unsupported export enters manual mapping locally and remains format-only',async({page})=>{
+  await page.goto('/?ledger=local');
+  await page.getByLabel('Ledger password',{exact:true}).fill(password);
+  await page.getByLabel('Repeat ledger password').fill(password);
+  await page.getByRole('button',{name:'Create private ledger'}).click();
+  await page.getByRole('button',{name:'Add your first account'}).click();
+  const sheet=page.getByRole('dialog');
+  await sheet.getByLabel('Account name').fill('Mapped cash');
+  await sheet.getByRole('button',{name:'Save account'}).click();
+  await nav(page,'Capture');
+  const network:string[]=[];
+  page.on('request',request=>{if(new URL(request.url()).pathname.startsWith('/api/'))network.push(request.url());});
+  await page.getByLabel('Choose files').setInputFiles({name:'unrecognized-export.csv',mimeType:'text/csv',
+    buffer:Buffer.from('Date,Amount,Text,Reference\n2026-01-02,12.34,Synthetic cash,TX123')});
+  await expect(page.getByText('Files read: 1 · Parsed: 0 · Needs mapping: 1')).toBeVisible();
+  await page.getByText('Map fields from this original',{exact:true}).click();
+  await page.getByRole('combobox',{name:'Destination account'}).selectOption({label:'Mapped cash'});
+  await page.getByLabel('First transaction row').fill('2');
+  await page.getByLabel('Description column').fill('3');
+  await page.getByLabel('Bank reference column').fill('4');
+  await page.getByRole('button',{name:'Preview mapped rows'}).click();
+  await expect(page.getByText(/Rows ready for review.*Format only/)).toBeVisible();
+  await page.getByRole('button',{name:'Confirm import'}).click();
+  await expect(page.getByText('Confirmed statements: 1',{exact:true})).toBeVisible();
+  await page.getByText('unrecognized-export.csv',{exact:true}).click();
+  await expect(page.getByText('Format only · no balance check',{exact:true})).toBeVisible();
+  await expect(page.getByText('Balance reconciled',{exact:true})).toHaveCount(0);
+  assertNoRequests(network);
+});
+
+test('a reconciled PDF links an existing manual entry before committing',async({page})=>{
+  await page.clock.setFixedTime(new Date('2026-11-28T08:00:00Z'));
+  await page.goto('/?ledger=local');
+  await page.getByLabel('Ledger password',{exact:true}).fill(password);
+  await page.getByLabel('Repeat ledger password').fill(password);
+  await page.getByRole('button',{name:'Create private ledger'}).click();
+  await page.getByRole('button',{name:'Add your first account'}).click();
+  const sheet=page.getByRole('dialog');
+  await sheet.getByLabel('Account name').fill('Synthetic bank');
+  await sheet.getByLabel('Opening balance').fill('10');
+  await sheet.getByLabel('Balance date').fill('2026-08-31');
+  await sheet.getByRole('button',{name:'Save account'}).click();
+  await nav(page,'Capture');
+  await page.getByRole('button',{name:'Manual entry'}).click();
+  await sheet.getByRole('button',{name:'Expense',exact:true}).click();
+  await sheet.getByLabel('Account',{exact:true}).selectOption({label:'Synthetic bank · SGD'});
+  await sheet.getByLabel('Amount',{exact:true}).fill('2.50');
+  await sheet.getByLabel('Date',{exact:true}).fill('2026-09-19');
+  await sheet.getByLabel('Note',{exact:true}).fill('Synthetic manual purchase');
+  await sheet.getByRole('button',{name:'Review entry'}).click();
+  await sheet.getByRole('button',{name:'Confirm',exact:true}).click();
+  await expect(page.getByText('Entry posted.',{exact:true})).toBeVisible();
+  await page.getByLabel('Choose files').setInputFiles('tests/fixtures/bank-layout/ocbc-2026-09.pdf');
+  await page.getByLabel('Statement account').selectOption({label:'Synthetic bank · SGD'});
+  const confirm=page.getByRole('button',{name:'Confirm import',exact:true});
+  await confirm.click();
+  await expect(page.getByRole('alert')).toContainText('Nothing was posted.');
+  await page.getByLabel(/^NETS Purchase · 2026-09-19/).selectOption({label:'Link to existing entry · Synthetic manual purchase'});
+  await confirm.click();
+  await expect(page.getByText('Confirmed statements: 1',{exact:true})).toBeVisible();
+  await page.getByText('ocbc-2026-09.pdf',{exact:true}).click();
+  await expect(page.getByText('Balance reconciled',{exact:true})).toBeVisible();
 });

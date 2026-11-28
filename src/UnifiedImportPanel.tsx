@@ -1,3 +1,7 @@
+import {ManualPayslipReview,type PayslipMapping} from './ManualPayslipReview.tsx';
+import {eligibleBrokerCashWallets} from './finance/broker-wallets.ts';
+import {ManualStatementMapping} from './ManualStatementMapping.tsx';
+import type {MappingInput} from './finance/manual-mapping.ts';
 import {BankFieldReview,canCorrectBank} from './BankFieldReview.tsx';
 import type {BankEdits} from './finance/bank-corrections.ts';
 import {BrokerStatementReview,brokerSelection,brokerTargets,emptyBrokerChoice,type BrokerChoice} from './BrokerStatementReview.tsx';
@@ -16,10 +20,10 @@ import {ExchangePreview,confirmExchange,exchangeIssue,explainExchange,previewExc
 import {exchangeLimit} from './finance/exchange-schema.ts';
 import {minor} from './finance/exchange.ts';
 import {WorkspaceSheet} from './WorkspaceForms.tsx';
-import {describeLedgerError,LedgerHttpError,requestV2,unifiedWrite} from './incremental-client.ts';
+import {describeLedgerError,isLocalLedger,LedgerHttpError,requestV2,unifiedWrite} from './incremental-client.ts';
 
-type Draft={bytes:ArrayBuffer;doc:EvidenceDocument;mime:string;id:string;scan?:ScanPreview};
-type ReviewView={evidence:Evidence;originals:string[];exceptions:Exception[];transfers?:ReturnType<typeof reviewableTransfers>;reports:Array<{id:string;canAnchor:boolean;result:{difference:string;status:string}|null}>};
+type Draft={source?:string[][];bytes:ArrayBuffer;doc:EvidenceDocument;mime:string;id:string;scan?:ScanPreview};
+type ReviewView={evidence:Evidence;originals:string[];exceptions:Exception[];pendingOverlaps?:Exception[];transfers?:ReturnType<typeof reviewableTransfers>;reports:Array<{id:string;canAnchor:boolean;result:{difference:string;status:string}|null}>};
 const encode=(buffer:ArrayBuffer)=>{
   const bytes=new Uint8Array(buffer);
   const native=(bytes as Uint8Array&{toBase64?():string}).toBase64;
@@ -36,7 +40,10 @@ export function UnifiedImportPanel({revision,refresh,zh,format,chart,newAccount,
   const [transferKeys,setTransferKeys]=useState<string[]>([]);
   const [exchange,setExchange]=useState<SelectedExchange>();
   const [bankEdits,setBankEdits]=useState<Record<string,BankEdits>>({});
+  const [overlapChoices,setOverlapChoices]=useState<Record<string,string>>({});
   const [brokers,setBrokers]=useState<Record<string,BrokerChoice>>({});
+  const [payslips,setPayslips]=useState<Record<string,PayslipMapping|undefined>>({});
+  const [mappings,setMappings]=useState<Record<string,MappingInput|undefined>>({});
   const [drafts,setDrafts]=useState<Draft[]>([]);
   const [scanChecks,setScanChecks]=useState<Record<string,{count:string;opening:string;closing:string}>>({});
   const [assigned,setAssigned]=useState<Record<string,string>>({});
@@ -194,17 +201,21 @@ export function UnifiedImportPanel({revision,refresh,zh,format,chart,newAccount,
         const position=' · '+(index+1)+'/'+files.length;
         if(!mime) {unread.push(file.name+' · '+tr('Unsupported file type','不支持该文件类型'));continue;}
         try {
-          const result=await prepareEvidenceFile(file,new Date().toISOString(),step=>setMessage(stages[step]+position+': '+file.name),known,scanInBrowser);
+          let source:string[][]|undefined;
+          const result=await prepareEvidenceFile(file,new Date().toISOString(),step=>setMessage(stages[step]+position+': '+file.name),known,scanInBrowser,undefined,
+            ['application/pdf','text/csv','image/png','image/jpeg'].includes(mime)?rows=>{source=rows;}:undefined);
           if(!result.document) {unread.push(file.name+' · '+tr('Duplicate file in this selection','本次所选文件中有重复'));continue;}
           known.add(result.digest);
-          parsed.push({bytes:result.bytes,doc:result.document,mime,id:crypto.randomUUID(),scan:result.scan});
+          parsed.push({source:result.document.status==='unsupported'?source:undefined,bytes:result.bytes,doc:result.document,mime,id:crypto.randomUUID(),scan:result.scan});
         } catch(error) {
           const detail=error instanceof EvidenceReadError?errors[error.message]:undefined;
           unread.push(file.name+' · '+(detail??errors.file_read_failed));
         }
       }
       setDrafts(parsed);
-      setMessage(parsed.length?tr('Files recognized. Review the details before confirming.','文件已识别。请核对明细后确认。'):'');
+      const recognized=parsed.filter(draft=>draft.doc.status==='parsed').length;
+      setMessage(parsed.length?tr('Files read: '+parsed.length+' · Parsed: '+recognized+' · Needs mapping: '+(parsed.length-recognized),
+        '已读取 '+parsed.length+' 份 · 已解析 '+recognized+' 份 · 待映射 '+(parsed.length-recognized)+' 份'):'');
       if(unread.length) setFailed(unread.join('\n'));
     });
   }
@@ -212,7 +223,8 @@ export function UnifiedImportPanel({revision,refresh,zh,format,chart,newAccount,
     if(!exchange) return;
     void perform(async()=>{
       setMessage(tr('Saving the encrypted package and ledger…','正在保存加密数据包并入账…'));
-      try {await confirmExchange(exchange);}
+      let result:Awaited<ReturnType<typeof confirmExchange>>;
+      try {result=await confirmExchange(exchange);}
       catch(error) {
         if(error instanceof LedgerHttpError&&error.code==='revision_conflict') {
           try {setExchange(await previewExchange(exchange.file));}
@@ -224,7 +236,9 @@ export function UnifiedImportPanel({revision,refresh,zh,format,chart,newAccount,
       setExchange(undefined);
       try {
         await synchronize();
-        setMessage(tr('Exchange package imported.','数据包已导入。'));
+        setMessage(result.duplicate?tr('Package already recorded · No new ledger entries','数据包已有记录 · 没有新增分录'):
+          exchange.preview.posted||exchange.preview.openingCount?tr('Exchange package imported.','数据包已导入。'):
+            tr('Package saved · No new ledger entries','数据包已保存 · 没有新增分录'));
       } catch {
         setMessage(tr('The package is saved. Reload to see the latest balances.','数据包已保存，请刷新查看最新余额。'));
       }
@@ -237,17 +251,54 @@ export function UnifiedImportPanel({revision,refresh,zh,format,chart,newAccount,
     return {action:'confirm-broker',id,mappings:brokerSelection(doc,choice),edits:Object.values(choice.edits)};
   };
   const brokerReady=(id:string,doc:EvidenceDocument)=>!Object.values(brokerChoice(id).invalid).some(Boolean)&&
-    brokerSelection(doc,brokerChoice(id)).every(item=>item.wallet);
+    brokerSelection(doc,brokerChoice(id)).every((item,_,all)=>eligibleBrokerCashWallets(chart,item.currency,
+      new Set(all.filter(other=>other!==item).map(other=>other.wallet))).some(wallet=>wallet.id===item.wallet));
   const bankReview=(id:string,doc:EvidenceDocument)=>canCorrectBank(doc)&&<BankFieldReview doc={doc} tr={tr}
     edits={bankEdits[id]??[]} save={edits=>setBankEdits(previous=>({...previous,[id]:edits}))}/>;
-  const confirmAction=(id:string)=>bankEdits[id]?.length?{action:'confirm-bank',id,edits:bankEdits[id]}:{action:'confirm',id};
+  const hasMapping=(id:string)=>Boolean(mappings[id]||payslips[id]);
+  const pendingChoices=(doc:string)=>context?.pendingOverlaps?.filter(item=>item.document===doc)??[];
+  function overlapReview(doc:string) {
+    const items=pendingChoices(doc);
+    if(!items.length) return null;
+    return <div className="form">
+      <h4>{tr('Check possible duplicates','核对可能重复的流水')}</h4>
+      {items.map(item=><label key={item.id}>
+        {item.row?.description||item.locator} · {item.row?.posted} · {item.row&&format(BigInt(item.row.amount),item.row.currency)}
+        <select value={overlapChoices[item.id]??''} onChange={event=>setOverlapChoices(previous=>({...previous,[item.id]:event.target.value}))}>
+          <option value="">{tr('Choose how to import this row','选择本笔流水的处理方式')}</option>
+          {item.matches?.map(match=><option key={match.id} value={'match/'+match.id}>
+            {tr('Link to existing entry','关联已有交易')} · {match.memo||match.kind}</option>)}
+          {item.separate&&<option value="keep">{tr('Import as a separate entry','作为独立交易入账')}</option>}
+        </select>
+      </label>)}
+    </div>;
+  }
+  const showMapper=(id:string,doc:EvidenceDocument,source?:string[][])=>doc.status==='unsupported'&&
+    ['pdf','csv','image'].includes(doc.format)&&<>
+      {!payslips[id]&&<ManualStatementMapping doc={doc} chart={chart} tr={tr} source={source} value={mappings[id]}
+        save={value=>setMappings(previous=>({...previous,[id]:value}))}/>}
+      {doc.format==='pdf'&&!mappings[id]&&<ManualPayslipReview doc={doc.id} chart={chart} tr={tr} value={payslips[id]}
+        save={value=>setPayslips(previous=>({...previous,[id]:value}))}/>}
+    </>;
+  const confirmAction=(id:string,target=id)=>{
+    if(payslips[id]) return {action:'confirm-payroll',id:target,...payslips[id]};
+    if(mappings[id]) return {action:'confirm-mapped',id:target,mapping:mappings[id]};
+    const batch=context?.evidence.batches.find(item=>item.id===target);
+    const overlaps=(batch?.documents??[]).flatMap(doc=>pendingChoices(doc)).flatMap(item=>{
+      const choice=overlapChoices[item.id];
+      return choice?[{id:item.id,choice:choice==='keep'?'keep':'match',target:choice.startsWith('match/')?choice.slice(6):undefined}]:[];
+    });
+    return bankEdits[id]?.length?{action:'confirm-bank',id:target,edits:bankEdits[id],overlaps}:{action:'confirm',id:target,overlaps};
+  };
   function confirmDrafts() {
     void perform(async()=>{
-      let nextRevision=revision,posted=0,stored=0,skipped=0;
+      let nextRevision=revision,stored=0,skipped=0;
+      const submitted=new Set<string>();
       const done=new Set<string>();
       try {
         for(const draft of drafts) {
-          const prior=context?.evidence.batches.find(batch=>batch.id===draft.id);
+          const prior=context?.evidence.batches.find(batch=>batch.id===draft.id||hasMapping(draft.id)&&batch.documents.includes(draft.doc.id));
+          const target=prior?.id??draft.id;
           const isBroker=brokerTargets(draft.doc).length>0;
           if(!prior) {
             const account=!isBroker&&single(draft.doc)?selection(draft):undefined;
@@ -267,14 +318,13 @@ export function UnifiedImportPanel({revision,refresh,zh,format,chart,newAccount,
               continue;
             }
           }
-          if(!prior||prior.status==='pending') {
+          if(!prior||prior.status==='pending'||hasMapping(draft.id)&&prior.status==='confirmed') {
             setMessage(tr('Confirming in the ledger…','正在确认入账…')+' '+draft.doc.name);
-            const result=await unifiedWrite('evidence/action',nextRevision,isBroker?brokerAction(draft.id,draft.doc):confirmAction(draft.id));
+            const result=await unifiedWrite('evidence/action',nextRevision,isBroker?brokerAction(draft.id,draft.doc):confirmAction(draft.id,target));
             nextRevision=result.revision;
           }
           if(prior?.status==='reversed') skipped++;
-          else if(draft.doc.status==='unsupported') stored++;
-          else posted++;
+          else submitted.add(target);
           done.add(draft.id);
         }
       } catch(error) {
@@ -286,13 +336,17 @@ export function UnifiedImportPanel({revision,refresh,zh,format,chart,newAccount,
         setDrafts(previous=>previous.filter(draft=>!done.has(draft.id)));
       }
       setMessage(tr('Refreshing balances and reports…','正在更新余额及财报…'));
-      try {await synchronize();}
+      let latest:ReviewView;
+      try {latest=await synchronize();}
       catch(error) {
         setFailed(describeLedgerError(error,zh));
-        setMessage(tr('Confirmation completed. Latest balances could not be loaded.','确认已完成，最新余额未能加载。'));
+        setMessage(tr('Files were processed. Reload to verify posting results.','文件已处理，请刷新核对入账结果。'));
         return;
       }
-      setMessage(tr('Confirmed statements: '+posted,'已确认账单 '+posted+' 份')+
+      const batches=latest.evidence.batches.filter(batch=>submitted.has(batch.id));
+      const posted=batches.filter(batch=>batch.events.length>0).length;
+      stored+=batches.length-posted;
+      setMessage((posted?tr('Confirmed statements: '+posted,'已入账 '+posted+' 份'):tr('No new ledger entries','没有新增分录'))+
         (stored?tr(' · Originals saved: '+stored,' · 已保留原件 '+stored+' 份'):'')+
         (skipped?tr(' · Duplicates or withdrawn: '+skipped,' · 重复或已撤回 '+skipped+' 份'):''));
     });
@@ -305,15 +359,21 @@ export function UnifiedImportPanel({revision,refresh,zh,format,chart,newAccount,
       setTransferKeys([]);
       setRuleSelection({});
       setMessage(tr('Changes saved. Refreshing balances…','已保存，正在更新余额…'));
-      try {await synchronize();}
+      let latest:ReviewView;
+      try {latest=await synchronize();}
       catch {setFailed(tr('Changes were saved. Reload to see the latest balances.','修改已保存，请刷新查看最新余额。'));setMessage('');return;}
-      setMessage(tr('Ledger updated.','账本已更新。'));
+      const args=body as {action?:string;id?:string};
+      const batch=latest.evidence.batches.find(item=>item.id===args.id);
+      setMessage(args.action?.startsWith('confirm')&&batch&&!batch.events.length?
+        tr('Evidence saved · no new entries','凭证已保存 · 无新增分录'):tr('Ledger updated.','账本已更新。'));
     });
   }
   return <section className="panel statement-workflow">
     <div className="form statement-intro">
       <div className="statement-header"><span className="visual-icon"><Upload size={20}/></span><div><h2>{tr('Upload statements','上传账单')}</h2>
         <p className="muted">{tr('Choose a bank statement PDF, or add JSON, CSV or image evidence.','请选择银行账单 PDF，也可补充 JSON、CSV 或图片凭证。')}</p></div></div>
+      {!isLocalLedger()&&<a className="secondary compact" href="/?ledger=local#capture">
+        {tr('Open on-device import for private files','真实文件请使用本机账本')}</a>}
       <input ref={field} className="file-choice" id="statement-files" aria-label={tr('Choose files','选择文件')} type="file" multiple
         accept=".pdf,.csv,.json,.png,.jpg,.jpeg,application/pdf,text/csv,application/json,image/png,image/jpeg" disabled={busy} onClick={choosing} onChange={upload}/>
       <p className="message statement-status" role="status">{message}</p>
@@ -365,7 +425,9 @@ export function UnifiedImportPanel({revision,refresh,zh,format,chart,newAccount,
             {...item,doc:{id:draft.doc.id,name:draft.doc.name,importedAt:draft.doc.importedAt,format:draft.doc.format,
               status:'unsupported',parser:'none'}}:item))}>{tr('Keep original only','仅保留原件')}</button>
         </>}
+        {showMapper(draft.id,draft.doc,draft.source)}
         {bankReview(draft.id,draft.doc)}
+        {overlapReview(draft.doc.id)}
         {rows(draft.doc,3)}
         {(draft.doc.rows?.length??0)>3&&<details className="unified-evidence-row">
           <summary>{tr('Show more transactions','查看更多流水')}</summary>
@@ -374,7 +436,7 @@ export function UnifiedImportPanel({revision,refresh,zh,format,chart,newAccount,
         </details>}
       </div>)}
       <button className="primary" onClick={confirmDrafts} disabled={busy||drafts.some(draft=>draft.doc.extraction&&!checkedScan(draft))||drafts.some(draft=>!brokerReady(draft.id,draft.doc))||drafts.some(draft=>!brokerTargets(draft.doc).length&&single(draft.doc)&&!knownSource(draft)&&!selection(draft)&&
-        !context?.evidence.batches.some(batch=>batch.id===draft.id))}>{drafts.every(draft=>draft.doc.status==='unsupported')?
+        !context?.evidence.batches.some(batch=>batch.id===draft.id))}>{drafts.every(draft=>draft.doc.status==='unsupported'&&!hasMapping(draft.id))?
           tr('Save originals','保存原件'):tr('Confirm import','确认导入')}</button>
     </div>}
     {!!context?.evidence.batches.length&&<h3 className="section-title">{tr('Statement history','账单记录')}</h3>}
@@ -385,8 +447,10 @@ export function UnifiedImportPanel({revision,refresh,zh,format,chart,newAccount,
       const documents=context.evidence.documents.filter(doc=>batch.documents.includes(doc.id));
       const broker=documents.length===1&&brokerTargets(documents[0]).length>0?documents[0]:undefined;
       const originalsOnly=documents.length>0&&documents.every(doc=>doc.status==='unsupported');
+      const canMap=originalsOnly&&batch.documents.length===1&&batch.status!=='reversed'&&!batch.events.length;
       return <details className="unified-evidence-row" key={batch.id} >
-        <summary><span dir="auto">{(documents.find(doc=>doc.exchange?.packageVersion)?.name??documents.map(doc=>doc.name).join(', '))}</span><small>{batch.status==='pending'?tr('Pending review','待确认'):batch.status==='reversed'?tr('Reversed','已冲销'):tr('Confirmed','已确认')}</small></summary>
+        <summary><span dir="auto">{(documents.find(doc=>doc.exchange?.packageVersion)?.name??documents.map(doc=>doc.name).join(', '))}</span><small>{batch.status==='pending'?tr('Pending review','待确认'):batch.status==='reversed'?tr('Reversed','已冲销'):originalsOnly?tr('Original saved · not posted','原件已保存 · 未入账'):
+          batch.events.length?tr('Entries posted','已写入分录'):tr('Evidence saved · no new entries','凭证已保存 · 无新增分录')}</small></summary>
         <div className="form">
           {documents.map(doc=>{
             const report=context.reports.find(item=>item.id===doc.id);
@@ -417,7 +481,12 @@ export function UnifiedImportPanel({revision,refresh,zh,format,chart,newAccount,
               {batch.status==='confirmed'&&report?.result?.status==='verified'&&!sourceMismatch&&<p className="verified-note"><CheckCircle2 size={16}/>{tr('Balance reconciled','余额已对账')}</p>}
               {report?.canAnchor&&<button className="secondary compact" disabled={busy} onClick={()=>action({action:'anchor',id:doc.id})}>
                 {tr('Use verified opening balance','采用已核对期初余额')}</button>}
+              {canMap&&!drafts.some(draft=>draft.id===batch.id)&&showMapper(batch.id,doc)}
+              {doc.mappingProof&&<p className="muted">{doc.mappingProof.grade==='format'?tr('Format only · no balance check','仅格式校验 · 未对账'):
+                doc.mappingProof.grade==='totals'?tr('Totals and count checked','合计与笔数校验通过'):tr('Printed balances checked','原件余额检查通过')}</p>}
+              {!doc.mappingProof&&doc.rows?.length&&!doc.report&&<p className="muted">{tr('Format only · no balance check','仅格式校验 · 未对账')}</p>}
               {batch.status==='pending'&&!drafts.some(draft=>draft.id===batch.id)&&bankReview(batch.id,doc)}
+              {batch.status==='pending'&&!drafts.some(draft=>draft.id===batch.id)&&overlapReview(doc.id)}
               {!!doc.bankCorrections?.length&&<details className="unified-evidence-row">
                 <summary>{tr('Confirmed row corrections','已确认的流水纠正')} · {doc.bankCorrections.length}</summary>
                 {doc.bankCorrections.map(item=><p key={item.row}>{item.row} · {item.previous.date} → {item.date} ·
@@ -436,8 +505,8 @@ export function UnifiedImportPanel({revision,refresh,zh,format,chart,newAccount,
             onClick={()=>{setFailed('');setSignIn(false);setDeleting(batch.id);}}>{tr('Delete statement','删除账单')}</button>}
           {batch.status==='pending'&&broker&&!drafts.some(draft=>draft.id===batch.id)&&<BrokerStatementReview doc={broker} chart={chart} tr={tr}
             value={brokerChoice(batch.id)} onChange={choice=>setBrokerChoice(batch.id,choice)} rules={context.evidence.brokerRules}/>}
-          {batch.status==='pending'&&!drafts.some(draft=>draft.id===batch.id)&&(originalsOnly||documents.some(doc=>doc.status==='parsed'))&&<button className="primary" disabled={busy||!!broker&&!brokerReady(batch.id,broker)}
-            onClick={()=>action(broker?brokerAction(batch.id,broker):confirmAction(batch.id))}>{originalsOnly?tr('Keep original','保留原件'):tr('Confirm statement','确认入账')}</button>}
+          {(batch.status==='pending'||canMap&&hasMapping(batch.id))&&!drafts.some(draft=>draft.id===batch.id)&&(originalsOnly||documents.some(doc=>doc.status==='parsed'))&&<button className="primary" disabled={busy||!!broker&&!brokerReady(batch.id,broker)}
+            onClick={()=>action(broker?brokerAction(batch.id,broker):confirmAction(batch.id))}>{originalsOnly&&!hasMapping(batch.id)?tr('Keep original','保留原件'):tr('Confirm statement','确认入账')}</button>}
         </div>
       </details>;
     })}

@@ -562,3 +562,120 @@ test('correcting a retained PDF row requires reconciliation and keeps its origin
     assert.deepEqual(Buffer.from(await (await send(vault,'/evidence/originals/'+digest)).arrayBuffer()),pdf);
   } finally {await db.delete();}
 });
+
+test('unrecognized export requires explicit mapping checks and distinct cross-version references',async()=>{
+  const db=new LocalDatabase('mapped-source-'+crypto.randomUUID());
+  try {
+    const vault=await LocalVault.open(db,sql,migrations,phrase,true);
+    assert.equal((await send(vault,'/commands',{accounts:[account],events:[]},0)).status,200);
+    async function stage(data:string,batch:string,revision:number) {
+      const {document,bytes}=await prepareEvidenceFile(new File([data],'original.csv'),at,undefined,new Set(),undefined,undefined,()=>{});
+      assert.equal(document?.status,'unsupported');
+      const response=await send(vault,'/evidence/stage',{document,batch,mime:'text/csv',bytes:base64(new Uint8Array(bytes))},revision);
+      assert.equal(response.status,200,await response.text());
+      return document!;
+    }
+    const first=await stage('Date,Amount,Description\n'+posted+',12.34,Synthetic credit','mapped-first',1);
+    const mapping={account:account.id,institution:'OCBC',currency:'SGD',rows:[
+      {date:posted,amount:'1234',description:'Synthetic credit',type:'interest',reference:'ID-ONE',sourceLine:2}]};
+    const sendMapping=(id:string,revision:number,proof:unknown)=>send(vault,'/evidence/action',{action:'confirm-mapped',id,mapping:{...mapping,proof}},revision);
+    const invalid=await sendMapping('mapped-first',2,{grade:'totals',count:1,debits:'0',credits:'1235'});
+    assert.equal(invalid.status,422);
+    assert.equal((await invalid.json()).error,'statement_reconciliation_failed');
+    assert.equal((await vault.exportPacket()).book.events.length,0);
+    const confirmed=await sendMapping('mapped-first',2,{grade:'totals',count:1,debits:'0',credits:'1234'});
+    assert.equal(confirmed.status,200,await confirmed.text());
+    assert.equal((await vault.exportPacket()).evidence.documents.find(doc=>doc.id===first.id)?.mappingProof?.grade,'totals');
+    const retry=await sendMapping('mapped-first',3,{grade:'format'});
+    assert.equal(retry.status,422);
+    await stage('Amount,Date,Description\n12.34,'+posted+',Synthetic credit','mapped-second',3);
+    const alternate=await sendMapping('mapped-second',4,{grade:'format'});
+    assert.equal(alternate.status,200,await alternate.text());
+    const restored=await vault.exportPacket();
+    assert.equal(restored.book.events.length,1);
+    assert.equal(restored.evidence.links.length,2);
+    assert.equal(restored.evidence.batches.find(item=>item.id==='mapped-second')?.events.length,0);
+  } finally {await db.delete();}
+});
+
+test('an irreconcilable native PDF remains pending after a direct API confirmation',async()=>{
+  const db=new LocalDatabase('bank-reconciliation-'+crypto.randomUUID());
+  try {
+    const vault=await LocalVault.open(db,sql,migrations,phrase,true);
+    assert.equal((await send(vault,'/commands',{accounts:[account],events:[]},0)).status,200);
+    const data=readFileSync('tests/fixtures/bank-layout/ocbc-2026-09.pdf');
+    const {document,bytes}=await prepareEvidenceFile(new File([data],'bank.pdf'),at);
+    document!.statementCheck!.discrepancy='1';
+    const staged=await send(vault,'/evidence/stage',{document,batch:'unbalanced',mime:'application/pdf',account:account.id,
+      bytes:base64(new Uint8Array(bytes))},1);
+    assert.equal(staged.status,200,await staged.text());
+    const attempted=await send(vault,'/evidence/action',{action:'confirm',id:'unbalanced'},2);
+    assert.equal(attempted.status,422);
+    assert.equal((await attempted.json()).error,'statement_reconciliation_failed');
+    const after=await vault.exportPacket();
+    assert.equal(after.book.events.length,0);
+    assert.equal(after.evidence.batches[0].status,'pending');
+    assert.equal(after.files.length,1);
+  } finally {await db.delete();}
+});
+
+test('a pending PDF can link an existing manual entry without posting a duplicate or weakening reconciliation',async()=>{
+  const db=new LocalDatabase('pending-bank-overlap-'+crypto.randomUUID());
+  try {
+    const vault=await LocalVault.open(db,sql,migrations,phrase,true);
+    const data=readFileSync('tests/fixtures/bank-layout/ocbc-2026-09.pdf');
+    const {document,bytes}=await prepareEvidenceFile(new File([data],'bank.pdf'),at);
+    assert.ok(document?.report&&document.rows?.length);
+    const row=document.rows[0],amount=BigInt(row.amount),income=amount>0n;
+    const offset=systemAccount(income?'income':'expense','SGD','manual-review');
+    const manual=pair({id:'existing-manual',posted:row.posted,recordedAt:at,sourceKeys:['manual/existing-manual']},
+      income?'income':'expense',income?account:offset,income?offset:account,income?amount:-amount);
+    assert.equal((await send(vault,'/commands',{accounts:[account,offset],events:[manual]},0)).status,200);
+    const staged=await send(vault,'/evidence/stage',{document,batch:'manual-overlap',mime:'application/pdf',account:account.id,
+      bytes:base64(new Uint8Array(bytes))},1);
+    assert.equal(staged.status,200,await staged.text());
+    const {pendingOverlaps}=await (await send(vault,'/evidence')).json();
+    assert.ok(pendingOverlaps[0].matches.some((match:{id:string})=>match.id===manual.id));
+    const confirm={action:'confirm',id:'manual-overlap'};
+    for(const body of [confirm,{...confirm,overlaps:[{id:pendingOverlaps[0].id,choice:'keep'}]}]) {
+      const rejected=await send(vault,'/evidence/action',body,2);
+      assert.equal(rejected.status,422,await rejected.text());
+      assert.equal((await vault.exportPacket()).book.events.length,1);
+    }
+    const accepted=await send(vault,'/evidence/action',{...confirm,overlaps:[{
+      id:pendingOverlaps[0].id,choice:'match',target:manual.id
+    }]},2);
+    assert.equal(accepted.status,200,await accepted.text());
+    const after=await vault.exportPacket();
+    assert.equal(after.book.events.length,document.rows.length);
+    assert.ok(after.evidence.links.some(link=>link.document===document.id&&link.event===manual.id));
+  } finally {await db.delete();}
+});
+
+test('a manually mapped SMRT PDF checks gross and net and links the existing salary without double posting',async()=>{
+  const db=new LocalDatabase('mapped-smrt-'+crypto.randomUUID());
+  try {
+    const vault=await LocalVault.open(db,sql,migrations,phrase,true);
+    assert.equal((await send(vault,'/commands',{accounts:[account],events:[]},0)).status,200);
+    const csv=bankHeader+'\nDBS,test,SALARY1,'+posted+','+posted+',,SGD,42.00,salary,Synthetic payment,,';
+    const bank=await prepareEvidenceFile(new File([csv],'salary-bank.csv'),at);
+    assert.equal((await send(vault,'/evidence/stage',{document:bank.document,bytes:base64(new Uint8Array(bank.bytes)),
+      batch:'salary-bank',mime:'text/csv',account:account.id},1)).status,200);
+    assert.equal((await send(vault,'/evidence/action',{action:'confirm',id:'salary-bank'},2)).status,200);
+    const bytes=new TextEncoder().encode('%PDF-synthetic retained payroll evidence');
+    const {sha256}=await import('../src/server/crypto.ts');
+    const id=await sha256(bytes);
+    assert.equal((await send(vault,'/evidence/stage',{batch:'mapped-payroll',mime:'application/pdf',bytes:base64(bytes),
+      document:{id,name:'smrt-original.pdf',format:'pdf',status:'unsupported',parser:'none',importedAt:at}},3)).status,200);
+    const request={action:'confirm-payroll',id:'mapped-payroll',account:account.id,slip:{
+      id:'mapped/'+id,currency:'SGD',paidOn:{date:posted},bankReference:'SALARY1',gross:'5000',net:'4200',
+      lines:[{type:'base',workMonth:posted.slice(0,7),paid:'5000'},{type:'deduction',workMonth:posted.slice(0,7),paid:'800'}]
+    }};
+    assert.equal((await send(vault,'/evidence/action',{...request,slip:{...request.slip,net:'4201'}},4)).status,422);
+    const accepted=await send(vault,'/evidence/action',request,4);
+    assert.equal(accepted.status,200,await accepted.text());
+    const state=await vault.exportPacket();
+    assert.equal(state.book.events.length,1);
+    assert.ok(state.evidence.links.some(link=>link.document===id&&link.event===state.book.events[0].id));
+  } finally {await db.delete();}
+});

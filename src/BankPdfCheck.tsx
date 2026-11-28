@@ -1,6 +1,7 @@
+import {redactImport,type ImportTrace} from './finance/import-diagnostics.ts';
 import {scanInBrowser} from './evidence-scans.ts';
 import {useMemo,useRef,useState,type ChangeEvent} from 'react';
-import {EvidenceReadError,prepareEvidenceFile,rowLocator,type EvidenceDocument} from './finance/evidence.ts';
+import {EvidenceReadError,prepareEvidenceFile,rowLocator,type EvidenceDocument,type EvidenceReadStep} from './finance/evidence.ts';
 import {brokerStatements,reconcileBrokerCash} from './finance/broker.ts';
 import {localStatementReport,type StatementCheck} from './finance/statement-validation.ts';
 import {saveDownload} from './LedgerOriginal.tsx';
@@ -9,6 +10,7 @@ import {parseAmount,type Currency} from './core.ts';
 export function BankPdfCheck({zh,format,prior=[]}:{zh:boolean;prior?:EvidenceDocument[];format:(value:bigint,currency:Currency)=>string}) {
   const tr=(en:string,han:string)=>zh?han:en;
   const [checks,setChecks]=useState<StatementCheck[]>([]);
+  const [diagnostics,setDiagnostics]=useState<Array<Awaited<ReturnType<typeof redactImport>>>>([]);
   const [busy,setBusy]=useState(false);
   const [expected,setExpected]=useState<Record<string,{count:string;closing:string}>>({});
   const running=useRef(false);
@@ -17,33 +19,45 @@ export function BankPdfCheck({zh,format,prior=[]}:{zh:boolean;prior?:EvidenceDoc
     const files=Array.from(event.currentTarget.files??[]);
     event.currentTarget.value='';
     if(!files.length||running.current) return;
-    running.current=true;setBusy(true);setChecks([]);setExpected({});
+    running.current=true;setBusy(true);setChecks([]);setDiagnostics([]);setExpected({});
     try {
       if(files.length>12) {
         setChecks([{name:'',problem:tr('Choose up to 12 samples.','每次最多选择 12 份样本。')}]);return;
       }
       for(const file of files) {
-        let result:StatementCheck;
+        let result:StatementCheck,code:string|undefined;
+        const trace:ImportTrace={},stages:EvidenceReadStep[]=[];
         try {
-          const {document,scan,digest}=await prepareEvidenceFile(file,new Date().toISOString(),undefined,new Set(),scanInBrowser);
+          const {document,scan,digest}=await prepareEvidenceFile(file,new Date().toISOString(),step=>stages.push(step),new Set(),scanInBrowser,trace);
+          code=scan?.status==='failed'?scan.code:document?.status==='unsupported'?'unsupported_layout':undefined;
           result=document?.status==='parsed'?{name:file.name,document,digest}:
             {name:file.name,digest,problem:scan?.status==='failed'?tr('This scan could not be read wholly on this device.','此设备未能完整识别扫描件。'):
               tr('These tables did not provide enough verifiable data for import. Keep the original and check its printed fields.',
                 '没有找到足以入账的数据。请保留原件并核对原件所列字段。')};
         } catch(error) {
+          code=error instanceof EvidenceReadError?error.message:'file_read_failed';
           result={name:file.name,problem:error instanceof EvidenceReadError&&error.message==='pdf_password'?
             tr('Open the password-protected PDF first.','请先解锁受密码保护的 PDF。'):
             tr('The PDF or its statement fields could not be verified.','无法核验 PDF 或账单字段。')};
         }
+        const redacted=await redactImport(trace,stages,result.document,code);
         setChecks(previous=>[...previous,result]);
+        setDiagnostics(previous=>[...previous,redacted]);
       }
     } finally {running.current=false;setBusy(false);}
   }
   const identified=checks.filter(item=>item.document?.report).length;
   function download() {
-    const report={version:1,created:new Date().toISOString(),localOnly:true,moneyUnits:'minor',
-      files:results.map((item,index)=>({...item,printedCount:expected[index]?.count||null,printedClosing:expected[index]?.closing||null}))};
-    saveDownload(new Blob([JSON.stringify(report,null,2)],{type:'application/json'}),'Aurum-statement-check.json');
+    const report={version:2,localOnly:true,files:diagnostics.map((item,index)=>({...item,file:index+1,
+      duplicateOriginal:results[index].alreadyPresent,duplicateCandidates:results[index].duplicates.length,missing:results[index].missing,
+      confirmedCount:expected[index]?.count?Number(expected[index].count)===results[index].transactionCount:null,
+      confirmedClosing:expected[index]?.closing?sameClosing(index):null}))};
+    saveDownload(new Blob([JSON.stringify(report,null,2)],{type:'application/json'}),'Aurum-redacted-diagnostics.json');
+  }
+  function sameClosing(index:number) {
+    const account=checks[index]?.document?.report;
+    try {return account?parseAmount(expected[index].closing)===BigInt(account.closing):null;}
+    catch {return null;}
   }
   return <details className="unified-evidence-row">
     <summary>{tr('Verify bank PDFs on this device','在此设备核验银行 PDF')}</summary>
@@ -55,7 +69,7 @@ export function BankPdfCheck({zh,format,prior=[]}:{zh:boolean;prior?:EvidenceDoc
         multiple disabled={busy} onChange={event=>void read(event)}/>
       {busy&&<p role="status">{tr('Reading statements on this device…','正在此设备读取文件…')}</p>}
       {!!checks.length&&<p>{tr('Readable bank tables','识别到银行流水表')} · {identified}/{checks.length}</p>}
-      {!!results.length&&<button className="secondary compact" disabled={busy} onClick={download}>{tr('Download verification report','下载核验报告')}</button>}
+      {!!diagnostics.length&&<button className="secondary compact" disabled={busy} onClick={download}>{tr('Download redacted diagnostics','下载脱敏诊断')}</button>}
       {checks.map(({name,document,problem},index)=>{
         const wanted=expected[index]??{count:'',closing:''};
         const update=(field:'count'|'closing',value:string)=>setExpected(previous=>({...previous,[index]:{...wanted,[field]:value}}));
@@ -65,6 +79,9 @@ export function BankPdfCheck({zh,format,prior=[]}:{zh:boolean;prior?:EvidenceDoc
         catch { /* Leave comparison unavailable until the amount is complete. */ }
         return <div className="form" key={index}>
           <strong dir="auto">{name}</strong>
+          {diagnostics[index]&&<p className="muted">{tr('Pages','页数')} {diagnostics[index].pages??'—'} ·
+            {' '+tr('Text layer','文字层')} {diagnostics[index].textLayer===null?'—':diagnostics[index].textLayer?tr('Present','有'):tr('Absent','无')} ·
+            {' '+tr('Extracted lines','提取行数')} {diagnostics[index].extractionRows??'—'}</p>}
           {problem&&<p className="message error">{problem}</p>}
           {document?.payroll&&<div className="form">
             <p>{document.payroll.institution} · {document.payroll.slip.paidOn.date}</p>

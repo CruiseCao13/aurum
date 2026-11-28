@@ -1,3 +1,4 @@
+import {manualParser} from './manual-mapping.ts';
 import {brokerBankType,brokerCashParser} from './broker.ts';
 import {isDate,singaporeDate} from '../core.ts';
 import {rowLocator, validateEvidence,type Evidence,type EvidenceDocument} from './evidence.ts';
@@ -8,7 +9,7 @@ const canonicalBank=(value:string)=>/^(DBS|POSB|DBS\s*\/\s*POSB)$/i.test(value)?
 
 export function cleanStatement(document:EvidenceDocument) {
   const {report,rows,statementCheck} = document;
-  if (!['dbs-posb-text-v1','sg-bank-columns-v2','aurum-exchange-draft-0.1',brokerCashParser].includes(document.parser) || !report || !rows || !statementCheck ||
+  if (!['dbs-posb-text-v1','sg-bank-columns-v2','aurum-exchange-draft-0.1',brokerCashParser,manualParser].includes(document.parser) || !report || !rows || !statementCheck ||
     statementCheck.discrepancy !== '0' || statementCheck.mismatch.length) return false;
   if(document.parser===brokerCashParser) {
     const statement=document.brokerage,section=statement?.cash?.[0];

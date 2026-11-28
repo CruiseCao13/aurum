@@ -701,7 +701,8 @@ function App({leaveDemo}:{leaveDemo?:()=>void}={}) {
     </Modal>}
   </div>;
 }
-const ownDevice=!cloudMode&&(import.meta.env.VITE_AURUM_LOCAL==='true'||new URLSearchParams(location.search).get('ledger')==='local');
+const ownDevice=new URLSearchParams(location.search).get('ledger')==='local'||
+  !cloudMode&&import.meta.env.VITE_AURUM_LOCAL==='true';
 const LocalWorkspace=lazy(()=>import('./LocalWorkspace.tsx'));
 createRoot(document.getElementById('root')!).render(ownDevice?
   <Suspense fallback={<main className="login"><div className="login-card"><BrandIcon large/></div></main>}>

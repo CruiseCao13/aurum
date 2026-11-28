@@ -85,6 +85,9 @@ export function describeLedgerError(error:unknown,zh:boolean) {
   const detail=error.detail?' · '+error.detail:'';
   if(['storage_unavailable','encryption_unavailable','r2_get_failed','r2_put_failed'].includes(error.code??'')) return text(
     'Private document storage is unavailable. Your file has not been posted.','私有文件存储暂不可用，文件未入账。')+(detail||' · '+error.code);
+  if(error.code==='statement_reconciliation_failed') return text('The statement and ledger totals do not reconcile. Nothing was posted.','账单与账本无法对平，未写入分录。');
+  if(error.code==='mapping_balance_required') return text('The mapped running balances need a printed opening and closing balance.','映射了逐笔余额，请补充原件期初和期末余额。');
+  if(error.code==='mapping_invalid'||error.code==='mapping_requires_original') return text('Check the original, account and mapped rows, then try again.','请核对原件、账户和映射字段后重试。');
   if(error.code==='bank_correction_invalid') return text('Check the corrected date and original row reference.','请核对纠正后的日期和原件行号。');
   if(error.code==='bank_correction_unreconciled') return text('The corrected statement does not reconcile. Compare its rows and printed closing balance.','纠正后仍未对平，请核对各笔流水和原件期末余额。');
   if(error.code==='broker_cash_unreconciled') return text('The opening balance, individual cash entries or closing balance does not reconcile. The report remains pending.','期初、逐笔流水或期末余额未对平，账单仍待确认。');

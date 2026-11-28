@@ -36,7 +36,7 @@ export default function LocalWorkspace({demo}:{demo:(exit:()=>void)=>ReactNode})
     void database.exists().then(setExists,()=>setError(tr('Browser storage is unavailable.','浏览器存储暂不可用。')));
     const hide=(event:PageTransitionEvent)=>{if(event.persisted) lock();};
     window.addEventListener('pagehide',hide);
-    if(import.meta.env.PROD&&'serviceWorker' in navigator) void navigator.serviceWorker.register('/sw.js').catch(()=>{});
+    if(import.meta.env.PROD&&import.meta.env.VITE_AURUM_PRIVATE!=='true'&&'serviceWorker' in navigator) void navigator.serviceWorker.register('/sw.js').catch(()=>{});
     return ()=>{window.removeEventListener('pagehide',hide);session?.lock();session=undefined;};
   },[]);
   async function submit(event:FormEvent<HTMLFormElement>) {
