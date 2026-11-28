@@ -1,3 +1,4 @@
+import {csvStructure,pdfStructure,type ImportTrace} from './import-diagnostics.ts';
 import {bankAudit} from './bank-corrections.ts';
 import {watchlistSchema} from './security-search.ts';
 import {marketHistorySchema} from './market-history.ts';
@@ -148,13 +149,14 @@ async function beforeDeadline<T>(work:Promise<T>,ms:number,code:string) {
 }
 
 export async function prepareEvidenceFile(file:EvidenceFile,at:string,step:(step:EvidenceReadStep)=>void=()=>{},
-  known:ReadonlySet<string>=new Set(),ocr?:EvidenceScan):Promise<{bytes:ArrayBuffer;digest:string;document:EvidenceDocument|null;scan?:ScanPreview}> {
+  known:ReadonlySet<string>=new Set(),ocr?:EvidenceScan,trace?:ImportTrace):Promise<{bytes:ArrayBuffer;digest:string;document:EvidenceDocument|null;scan?:ScanPreview}> {
   if (!file.size || file.size > maxEvidenceFile) throw new EvidenceReadError('file_size');
   step('read');
   let bytes:ArrayBuffer;
   try {bytes=await beforeDeadline(file.arrayBuffer(),12000,'file_read_timeout');}
   catch(error) {throw error instanceof EvidenceReadError?error:new EvidenceReadError('file_read_failed');}
   if (bytes.byteLength !== file.size) throw new EvidenceReadError('file_read_failed');
+  if(trace) trace.bytesRead=true;
   const digest=await fileDigest(bytes);
   if (known.has(digest)) return {bytes,digest,document:null};
   try {
@@ -164,7 +166,10 @@ export async function prepareEvidenceFile(file:EvidenceFile,at:string,step:(step
     let scan:ScanPreview|undefined;
     const tryScan=async (run:()=>Promise<ScanSummary>)=>{
       step('ocr');
-      try {scan={status:'read',summary:await run()};}
+      try {
+        scan={status:'read',summary:await run()};
+        if(trace) {trace.layout=pdfStructure(scan.summary.lines);trace.extractionRows=scan.summary.lines.length;}
+      }
       catch(error) {
         const code=error instanceof Error?error.message:'';
         scan={status:'failed',code:code==='ocr_limit'||code==='ocr_timeout'?code:'ocr_unavailable'};
@@ -172,13 +177,16 @@ export async function prepareEvidenceFile(file:EvidenceFile,at:string,step:(step
     };
     if (prefix.startsWith('%PDF-') || /^\.?(png|jpeg|jpg|webp)$/i.test(file.name.split('.').at(-1) ?? '')) {
       const format = prefix.startsWith('%PDF-') ? 'pdf' : 'image';
+      if(trace) trace.fileType=format;
       document = {...base,format,parser:'none',status:'unsupported'};
       if (format === 'pdf') {
         step('pdf');
         const {extractPdf} = await beforeDeadline(import('./documents/index.ts'),8000,'pdf_start_failed')
           .catch(()=>{throw new EvidenceReadError('pdf_start_failed');});
         let textLayer=true;
-        const extracted = await extractPdf(bytes.slice(0),workerUrl,()=>step('parse'),present=>{textLayer=present;}).catch(error=>{
+        const extracted = await extractPdf(bytes.slice(0),workerUrl,()=>step('parse'),present=>{textLayer=present;if(trace) trace.textLayer=present;},trace?lines=>{
+          trace.layout=pdfStructure(lines);trace.extractionRows=lines.length;
+        }:undefined,trace?count=>{trace.pages=count;}:undefined).catch(error=>{
           const code=error instanceof Error?error.message:'';
           throw new EvidenceReadError(code==='pdfWorkerFailed'?'pdf_start_failed':code==='documentTimeout'?'pdf_timeout':
             code==='documentTooLong'?'pdf_limit':error?.name==='PasswordException'?'pdf_password':
@@ -190,6 +198,12 @@ export async function prepareEvidenceFile(file:EvidenceFile,at:string,step:(step
     } else {
       step('parse');
       const text = new TextDecoder('utf-8',{fatal:true}).decode(bytes);
+      if(trace&&/\.csv$/i.test(file.name)) {
+        trace.fileType='csv';
+        const parsed=Papa.parse<string[]>(text,{skipEmptyLines:'greedy'});
+        trace.extractionRows=parsed.data.length;
+        trace.layout=csvStructure(parsed.data);
+      }
       if (text.trimStart().startsWith('{')) {
         const raw:unknown = JSON.parse(text);
         const slip = payrollForm.safeParse(raw);

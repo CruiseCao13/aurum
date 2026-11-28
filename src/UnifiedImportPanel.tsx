@@ -16,7 +16,7 @@ import {ExchangePreview,confirmExchange,exchangeIssue,explainExchange,previewExc
 import {exchangeLimit} from './finance/exchange-schema.ts';
 import {minor} from './finance/exchange.ts';
 import {WorkspaceSheet} from './WorkspaceForms.tsx';
-import {describeLedgerError,LedgerHttpError,requestV2,unifiedWrite} from './incremental-client.ts';
+import {describeLedgerError,isLocalLedger,LedgerHttpError,requestV2,unifiedWrite} from './incremental-client.ts';
 
 type Draft={bytes:ArrayBuffer;doc:EvidenceDocument;mime:string;id:string;scan?:ScanPreview};
 type ReviewView={evidence:Evidence;originals:string[];exceptions:Exception[];transfers?:ReturnType<typeof reviewableTransfers>;reports:Array<{id:string;canAnchor:boolean;result:{difference:string;status:string}|null}>};
@@ -314,6 +314,8 @@ export function UnifiedImportPanel({revision,refresh,zh,format,chart,newAccount,
     <div className="form statement-intro">
       <div className="statement-header"><span className="visual-icon"><Upload size={20}/></span><div><h2>{tr('Upload statements','上传账单')}</h2>
         <p className="muted">{tr('Choose a bank statement PDF, or add JSON, CSV or image evidence.','请选择银行账单 PDF，也可补充 JSON、CSV 或图片凭证。')}</p></div></div>
+      {!isLocalLedger()&&<a className="secondary compact" href="/?ledger=local#capture">
+        {tr('Open on-device import for private files','真实文件请使用本机账本')}</a>}
       <input ref={field} className="file-choice" id="statement-files" aria-label={tr('Choose files','选择文件')} type="file" multiple
         accept=".pdf,.csv,.json,.png,.jpg,.jpeg,application/pdf,text/csv,application/json,image/png,image/jpeg" disabled={busy} onClick={choosing} onChange={upload}/>
       <p className="message statement-status" role="status">{message}</p>

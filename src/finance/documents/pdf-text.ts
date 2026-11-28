@@ -32,8 +32,8 @@ async function withPdf<T>(bytes:ArrayBuffer,read:(task:ReturnType<typeof getDocu
   }
 }
 
-export function pdfLines(bytes:ArrayBuffer,ready?:()=>void):Promise<TextLine[]> {
-  return withPdf(bytes,task=>bounded(readLines(task),'documentTimeout',12000),ready);
+export function pdfLines(bytes:ArrayBuffer,ready?:()=>void,pages?:(count:number)=>void):Promise<TextLine[]> {
+  return withPdf(bytes,task=>bounded(readLines(task,pages),'documentTimeout',12000),ready);
 }
 
 export function scanPdf<T>(bytes:ArrayBuffer,recognizePages:(pages:AsyncIterable<HTMLCanvasElement>)=>Promise<T>) {
@@ -57,8 +57,9 @@ export function scanPdf<T>(bytes:ArrayBuffer,recognizePages:(pages:AsyncIterable
   });
 }
 
-async function readLines(task:ReturnType<typeof getDocument>):Promise<TextLine[]> {
+async function readLines(task:ReturnType<typeof getDocument>,pages?:(count:number)=>void):Promise<TextLine[]> {
   const document = await task.promise;
+  pages?.(document.numPages);
   if (document.numPages > 24) throw new Error('documentTooLong');
   const lines:TextLine[] = [];
   let textUnits=0;

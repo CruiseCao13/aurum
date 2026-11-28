@@ -5,10 +5,11 @@ import {ocbcWealth,smrtPayslip} from './wealth-payroll.ts';
 import {pdfLines,pdfWorker,UnsupportedLayout} from './pdf-text.ts';
 
 export async function extractPdf(bytes:ArrayBuffer,workerUrl?:string,ready?:()=>void,
-  textLayer?:(present:boolean)=>void):Promise<ExtractedDocument | null> {
+  textLayer?:(present:boolean)=>void,layout?:(lines:import('./pdf-text.ts').TextLine[])=>void,pages?:(count:number)=>void):Promise<ExtractedDocument | null> {
   if (workerUrl) pdfWorker(workerUrl);
-  const lines = await pdfLines(bytes,ready);
+  const lines = await pdfLines(bytes,ready,pages);
   textLayer?.(lines.length>0);
+  layout?.(lines);
   if (!lines.length) return null;
   for (const parser of [bankStatement,geometryBankStatement,ocbcWealth,smrtPayslip,brokerStatement]) {
     try {return await protectBankAccount(parser(lines));}

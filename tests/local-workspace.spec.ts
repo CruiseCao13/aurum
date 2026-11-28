@@ -127,16 +127,17 @@ test('the statement checker exports only local, reviewable evidence and changes 
   await expect(page.getByText('The same original appears more than once.')).toBeVisible();
   await expect(page.getByText('1 transactions with duplicate candidates')).toBeVisible();
   const download=page.waitForEvent('download');
-  await page.getByRole('button',{name:'Download verification report'}).click();
+  await page.getByRole('button',{name:'Download redacted diagnostics'}).click();
   const archive=await download;
-  expect(archive.suggestedFilename()).toBe('Aurum-statement-check.json');
+  expect(archive.suggestedFilename()).toBe('Aurum-redacted-diagnostics.json');
   const {readFile}=await import('node:fs/promises');
-  const report=JSON.parse(await readFile((await archive.path())!,'utf8'));
-  expect(report.files[1]).toMatchObject({recognized:true,transactionCount:1,duplicates:[
-    {location:'R1',candidates:[{document:'first.csv',reason:'same_fields'}]}
-  ]});
-  expect(report.files[2].alreadyPresent).toBe(true);
-  expect(report.files[0].missing).toContainEqual({field:'printed_balance',quantity:1});
+  const text=await readFile((await archive.path())!,'utf8');
+  const report=JSON.parse(text);
+  expect(report.files[1]).toMatchObject({file:2,entries:{bank:1},duplicateCandidates:1,checks:[{grade:'format'}]});
+  expect(report.files[2].duplicateOriginal).toBe(true);
+  for(const value of ['first.csv','same-original.csv','2026-01-02','10.00','Synthetic same description','ABC','POSB']) {
+    expect(text).not.toContain(value);
+  }
   await nav(page,'Overview');
   await expect(page.getByRole('button',{name:'Add your first account'})).toBeVisible();
   assertNoRequests(requests);

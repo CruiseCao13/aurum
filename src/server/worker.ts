@@ -258,7 +258,7 @@ async function incremental(request:Request,env:Env,path:string,identity:{subject
 export function createWorker(localKeys?:JWTVerifyGetKey) {
   return {
     async fetch(request:Request,env:Env):Promise<Response> {
-      const path=new URL(request.url).pathname;
+      const url=new URL(request.url),path=url.pathname;
       try {
         if(!env.APP_ORIGIN) throw new HttpError(503,'origin_unavailable');
         if(new URL(request.url).origin!==env.APP_ORIGIN) throw new HttpError(403,'origin_denied');
@@ -267,7 +267,8 @@ export function createWorker(localKeys?:JWTVerifyGetKey) {
           if(request.method!=='GET'&&request.method!=='HEAD') throw new HttpError(405,'method_not_allowed');
           const raw=await env.ASSETS.fetch(request as never);
           const headers=privateHeaders(new Headers([...raw.headers]));
-          if(/^\/assets\/ocr-script-[A-Za-z0-9_-]{8,}\.js$/.test(path)) {
+          if(/^\/assets\/ocr-script-[A-Za-z0-9_-]{8,}\.js$/.test(path)||
+            path==='/'&&url.searchParams.get('ledger')==='local'&&headers.get('Content-Type')?.includes('text/html')) {
             headers.set('Content-Security-Policy',csp.replace("script-src 'self'","script-src 'self' 'wasm-unsafe-eval'"));
           }
           return new Response(raw.body as ReadableStream<Uint8Array>|null,{
