@@ -11,3 +11,11 @@ test('public security directory ranks exact ticker first and matches misspelled 
   assert.equal(search('00700')[0].symbol,'HK.00700');
   assert.deepEqual(search('x'),[]);
 });
+
+test('single-character tickers match exactly without fuzzy results',()=>{
+  const search=securitySearch([['US.F','Ford Motor','NYSE'],['US.C','Citigroup','NYSE'],['US.FA','Example','NYSE']]);
+  assert.deepEqual(search(' f ').map(item=>item.symbol),['US.F']);
+  assert.deepEqual(search('C').map(item=>item.symbol),['US.C']);
+  assert.deepEqual(search('x'),[]);
+  assert.deepEqual(search(' '),[]);
+});
