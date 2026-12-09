@@ -16,8 +16,9 @@ export function securitySearch(raw:unknown,additional:SecurityListing[] = []) {
   });
   return (input:string)=>{
     const query=input.trim().slice(0,80);
-    if(query.length<2) return [];
+    if(!query) return [];
     const direct=items.get(query.toUpperCase())??items.get('US.'+query.toUpperCase());
+    if(query.length<2) return direct?[direct]:[];
     return [
       ...direct?[direct]:[],
       ...index.search(query,{limit:12}).map(result=>result.item).filter(result=>result.symbol!==direct?.symbol)
