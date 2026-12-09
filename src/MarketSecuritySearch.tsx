@@ -18,7 +18,7 @@ export function MarketSecuritySearch({tr,watchlist,held,busy,toggle}:{tr:Transla
   const [directory,setDirectory]=useState<{find:ReturnType<typeof securitySearch> }>();
   const [unavailable,setUnavailable]=useState(false);
   const holdings=JSON.stringify(held.slice(0,128));
-  const searching=query.trim().length>=2;
+  const searching=query.trim().length>=1;
   useEffect(()=>{
     if(!searching) return;
     let active=true;
