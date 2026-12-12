@@ -1,6 +1,8 @@
+import {PurchaseReview} from './PurchaseReview.tsx';
+import {merchantKey,purchaseRules,type PurchaseCategory} from './finance/purchase-rules.ts';
 import {bindBankExport,nativeBankParser,type BankExport} from './finance/documents/bank-csv.ts';
 import {StatementSummary,PayrollDetails} from './StatementSummary.tsx';
-import {cleanStatement} from './finance/history.ts';
+import {cleanStatement,statementBoundary} from './finance/history.ts';
 import {usePdfPassword} from './usePdfPassword.tsx';
 import {ManualPayslipReview,type PayslipMapping} from './ManualPayslipReview.tsx';
 import {eligibleBrokerCashWallets} from './finance/broker-wallets.ts';
@@ -54,6 +56,7 @@ export function UnifiedImportPanel({revision,masked=false,refresh,zh,format,char
   const [drafts,setDrafts]=useState<Draft[]>([]);
   const [scanChecks,setScanChecks]=useState<Record<string,{count:string;opening:string;closing:string}>>({});
   const [openings,setOpenings]=useState<Record<string,string>>({});
+  const [categories,setCategories]=useState(new Map<string,PurchaseCategory>());
   const [assigned,setAssigned]=useState<Record<string,string>>({});
   const [remember,setRemember]=useState<Record<string,boolean>>({});
   const [failed,setFailed]=useState('');
@@ -161,6 +164,8 @@ export function UnifiedImportPanel({revision,masked=false,refresh,zh,format,char
   }
   const confirmed=new Set(context?.evidence.batches.filter(batch=>batch.status==='confirmed').flatMap(batch=>batch.documents));
   const previousRows=context?.evidence.documents.flatMap(doc=>confirmed.has(doc.id)?doc.rows??[]:[])??[];
+  const rules=purchaseRules(previousRows);
+  for(const [key,category] of categories) rules.set(key,category);
   const decisions=context?.evidence.decisions??[];
   const undoneDecisions=new Set(decisions.flatMap(item=>item.reverses?[item.reverses]:[]));
   const savedRules=context?.evidence.rules?.filter(rule=>!rule.disabledAt&&!undoneDecisions.has(rule.decision))??[];
@@ -320,7 +325,7 @@ export function UnifiedImportPanel({revision,masked=false,refresh,zh,format,char
     selector.value='';
     if(!files.length) {setMessage(tr('No file selected.','未选择文件。'));return;}
     void perform(async()=>{
-      setDrafts([]);setAssigned({});setOpenings({});setExchange(undefined);
+      setDrafts([]);setCategories(new Map());setAssigned({});setOpenings({});setExchange(undefined);
       const jsonFiles=files.filter(file=>/\.json$/i.test(file.name));
       for(const file of jsonFiles) {
         if(file.size>exchangeLimit) {
@@ -491,9 +496,17 @@ export function UnifiedImportPanel({revision,masked=false,refresh,zh,format,char
     const draft=drafts.find(item=>item.id===id);
     const proposals=draft&&!skipSuggestions[id]?suggestions(draft).map(({rule,locator})=>({rule,locator})):[];
     const suggested=proposals.length?proposals:undefined;
+    const selected=new Set<string>();
+    const choices=draft?.doc.rows?.flatMap((row,index)=>{
+      const key=merchantKey(row),category=key&&categories.get(key);
+      if(!key||!category||selected.has(key)) return [];
+      selected.add(key);
+      return [{index,category}];
+    });
+    const purchases=choices?.length?choices:undefined;
     const includeOpening=draft&&offerOpening(draft)&&openings[id]===selection(draft)?true:undefined;
-    return bankEdits[id]?.length?{action:'confirm-bank',id:target,edits:bankEdits[id],overlaps,includeOpening,suggested}:
-      {action:'confirm',id:target,overlaps,includeOpening,suggested};
+    return bankEdits[id]?.length?{action:'confirm-bank',id:target,edits:bankEdits[id],overlaps,includeOpening,suggested,purchases}:
+      {action:'confirm',id:target,overlaps,includeOpening,suggested,purchases};
   };
   function readyToSubmit(item:Draft) {
     if(item.doc.rows?.some(row=>row.allocation)&&!item.acceptAllocation) return false;
@@ -502,7 +515,41 @@ export function UnifiedImportPanel({revision,masked=false,refresh,zh,format,char
     if(brokerTargets(item.doc).length) return brokerReady(item.id,item.doc);
     return !single(item.doc)||!!knownSource(item)||!!selection(item)||!!context?.evidence.batches.some(batch=>batch.id===item.id);
   }
-  const readyDrafts=drafts.filter(readyToSubmit);
+  const boundaries=new Map<string,ReturnType<typeof statementBoundary>>();
+  const bySource=new Map<string,NonNullable<EvidenceDocument['report']>[]>();
+  for(const doc of context?.evidence.documents??[]) {
+    const row=doc.rows?.[0];
+    if(!confirmed.has(doc.id)||!doc.report||!row||!cleanStatement(doc)) continue;
+    const key=JSON.stringify([institution(row.institution),row.sourceAccount??row.account,row.currency]);
+    const intervals=bySource.get(key)??[];
+    intervals.push(doc.report);
+    bySource.set(key,intervals);
+  }
+  const heldSources=new Set<string>();
+  const readyDrafts=drafts.filter(draft=>{
+    const key=sourceKey(draft.doc),report=preview(draft).report;
+    const ready=readyToSubmit(draft);
+    if(!key||!report||confirmed.has(draft.doc.id)) return ready;
+    const history=bySource.get(key)??[];
+    const boundary=statementBoundary(report,history);
+    boundaries.set(draft.id,boundary);
+    history.push(report);
+    bySource.set(key,history);
+    // Do not jump ahead of an earlier period still awaiting review.
+    if(heldSources.has(key)) return false;
+    if(!ready||!cleanStatement(preview(draft))) heldSources.add(key);
+    return ready;
+  });
+  function boundaryWarning(draft:Draft) {
+    const issue=boundaries.get(draft.id);
+    if(!issue) return null;
+    if(issue.kind==='overlap') return <p className="muted">{tr('Overlapping statement dates. Check for duplicates.',
+      '账期重叠，请核对是否重复。')}</p>;
+    return <p className="message error">{issue.kind==='gap'&&
+      tr('Missing statement period ','缺少账期 ')+issue.from+' – '+issue.to+' · '}
+      {tr('Opening less previous closing','期初与上期期末差额')} {format(issue.difference,draft.doc.report!.currency)}{' · '}
+      {tr('Check the earlier records first.','请先核对较早的流水。')}</p>;
+  }
   function confirmDrafts() {
     void perform(async()=>{
       let nextRevision=revision,stored=0,skipped=0;
@@ -633,6 +680,7 @@ export function UnifiedImportPanel({revision,masked=false,refresh,zh,format,char
         <small>{draft.dateReview?.institution??draft.currencySource?.institution??draft.doc.report?.institution??draft.doc.payroll?.institution??draft.doc.brokerage?.broker??draft.doc.rows?.[0]?.institution??
           (draft.bankCandidate?tr('Bank table found','已找到银行流水表'):draft.doc.wealth?'OCBC':draft.doc.format==='image'?tr('Image original','图片原件'):tr('Layout not recognized','未识别版式'))}
           {draft.doc.rows?.length?' · '+draft.doc.rows.length+tr(' transactions',' 笔交易'):''}</small>
+        {boundaryWarning(draft)}
         <StatementSummary doc={preview(draft)} format={format} tr={tr}/>
         {draft.doc.brokerage&&<BrokerActivity doc={draft.doc} format={format} tr={tr} masked={masked}/>}
         {draft.doc.payroll&&<PayrollDetails slip={draft.doc.payroll.slip} tr={tr} format={format}/>}
@@ -732,6 +780,12 @@ export function UnifiedImportPanel({revision,masked=false,refresh,zh,format,char
         </>}
         {!draft.currencySource&&showMapper(draft.id,draft.doc,draft.source)}
         {bankReview(draft.id,draft.doc)}
+        {!confirmed.has(draft.doc.id)&&<PurchaseReview doc={preview(draft)} tr={tr} busy={busy} rules={rules}
+          change={(key,category)=>setCategories(previous=>{
+            const next=new Map(previous);
+            if(category) next.set(key,category);else next.delete(key);
+            return next;
+          })}/>}
         {suggestReview(draft)}
         {overlapReview(draft.doc.id)}
         {rows(preview(draft),3)}

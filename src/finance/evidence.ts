@@ -1,3 +1,4 @@
+import {purchaseCategories} from './purchase-rules.ts';
 import {BankDateError} from './documents/bank-dates.ts';
 import {bankExport,bindBankExport,type BankExport} from './documents/bank-csv.ts';
 import {assertMapping,manualParser,mappingProof} from './manual-mapping.ts';
@@ -31,7 +32,7 @@ const row = z.strictObject({
   institution:identifier, account:identifier, sourceAccount:identifier.optional(), reference:identifier, activity:moment.optional(),
   posted:date, dateFix:z.enum(['date','activity','value']).optional(),allocation:z.literal('period-start').optional(), booking:moment.optional(), settled:moment.optional(), value:date.optional(), currency:accountCurrency, amount:minor.refine(value => BigInt(value) !== 0n),
   type:z.enum(['salary','interest','income','expense','transfer','unknown','refund','dividend','fee','tax']),
-  referenceKind:z.literal('observed').optional(),balance:minor.optional(),observedBalance:minor.optional(),category:identifier.optional(),review:z.literal('overlap').optional(),
+  referenceKind:z.literal('observed').optional(),balance:minor.optional(),observedBalance:minor.optional(),category:identifier.optional(),savedCategory:z.enum(purchaseCategories).optional(),review:z.literal('overlap').optional(),
   fx:z.strictObject({rate:decimal.refine(value => exactDecimal(value).coefficient > 0n),source:identifier}).optional(),
   location:z.strictObject({page:z.number().int().positive().max(1024),row:z.number().int().positive().max(10000),y:z.number().int()}).optional(),
   description:z.string().max(180), counterparty:identifier.optional(), transferRef:identifier.optional()
@@ -373,6 +374,8 @@ export function validateEvidence(raw:unknown,book:Book): Evidence {
         (document.mappingProof.grade==='balance')!==Boolean(document.report&&document.statementCheck)) throw new Error('invalidEvidence');
       assertMapping(document.rows,document.mappingProof);
     }
+    if(document.rows?.some(row=>row.savedCategory&&(row.type!=='expense'||row.savedCategory!==row.category)))
+      throw new Error('invalidEvidence');
     if(document.rows?.some((row,i)=>row.allocation&&(
       document.format!=='pdf'||document.parser!==geometryBankParser||document.report?.institution!=='POSB'||
       !row.activity||row.booking||row.posted!==document.report.from||Date.parse(row.posted)-Date.parse(row.activity.date)!==86400000||

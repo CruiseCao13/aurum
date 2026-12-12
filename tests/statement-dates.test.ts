@@ -79,3 +79,47 @@ test('OCBC split value header, explicit period and independent totals exclude no
   assert.deepEqual((await extractDocumentLines(wrong))?.statementCheck?.mismatch,['printed-totals-P1']);
   await assert.rejects(extractDocumentLines(wealth().filter((_,i)=>i!==10)));
 });
+
+test('a separate reference line supports matching only when unambiguous',async()=>{
+  const lines=wealth();
+  lines[8].cells[0].text='Transfer Ref: TEST-ABC123';
+  assert.equal((await extractDocumentLines(lines))?.rows?.[0].transferRef,'TEST-ABC123');
+  lines[8].cells[0].text+=' Reference: TEST-ABC124';
+  assert.equal((await extractDocumentLines(lines))?.rows?.[0].transferRef,undefined);
+});
+
+test('a missing interval is independent of balance equality and overlapping dates',async()=>{
+  const {statementBoundary}=await import('../src/finance/history.ts');
+  const prior={from:'2023-12-01',to:'2023-12-31',opening:'1',closing:'300'};
+  const current={from:'2024-02-01',to:'2024-02-29',opening:'300',closing:'250'};
+  assert.deepEqual(statementBoundary(current,[prior]),{kind:'gap',from:'2024-01-01',to:'2024-01-31',difference:0n});
+  assert.equal(statementBoundary(current,[current])?.kind,'overlap');
+  assert.equal(statementBoundary({...current,from:'2024-01-01'},[prior]),undefined);
+  assert.deepEqual(statementBoundary({...current,from:'2024-01-01',opening:'301'},[prior]),{kind:'balance',difference:1n});
+});
+
+test('merchant overrides are restricted to expenses on the same source and currency',async()=>{
+  const {classifyPurchases}=await import('../src/finance/purchase-rules.ts');
+  const {document}=await prepareEvidenceFile(sample('cutoff'),at);
+  const saved=classifyPurchases(document!,[],[{index:0,category:'education'}]);
+  assert.equal(saved.rows![0].category,'education');
+  assert.throws(()=>classifyPurchases(document!,[],[{index:1,category:'education'}]));
+  const next=structuredClone(document!);
+  next.rows![0].description+=' SGP 01JAN';
+  assert.equal(classifyPurchases(next,saved.rows!).rows![0].category,'education');
+  next.rows![0].sourceAccount='separate';
+  assert.equal(classifyPurchases(next,saved.rows!).rows![0].category,undefined);
+  next.rows![0].sourceAccount=undefined;
+  next.rows![0].currency='USD';
+  assert.equal(classifyPurchases(next,saved.rows!).rows![0].category,undefined);
+});
+
+test('card date cleanup retains branch digits and never categorizes ambiguous transfers',async()=>{
+  const {merchantName,merchantCategory}=await import('../src/finance/documents/bank-common.ts');
+  const {document}=await prepareEvidenceFile(sample('cutoff'),at);
+  const row=document!.rows![0];
+  const description='Debit Card Transaction SAMPLE RESTAURANT 09 SGP 03FEB';
+  assert.equal(merchantName(description),'SAMPLE RESTAURANT 09');
+  assert.equal(merchantCategory({...row,description}),'dining');
+  assert.equal(merchantCategory({...row,type:'transfer',description}),undefined);
+});

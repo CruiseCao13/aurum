@@ -456,14 +456,12 @@ export function geometryBankStatement(lines:TextLine[],confirmDbs=false,
     const n=(occurrence.get(signature)??0)+1;
     occurrence.set(signature,n);
     const type=classify(description,signed);
-    const evidenceRef=/\b(?:transfer\s+)?ref(?:erence)?\s*[:#]\s*([A-Z0-9_.:-]{3,50})(?=\s|$)/i.exec(description)?.[1];
     const referenceLabel=edges.find(item=>item.role==='reference')?.text??'';
     const bankReference=/ref/i.test(referenceLabel)&&/^[A-Z0-9][A-Z0-9_.:/-]{2,49}$/i.test(cells.reference??'')?cells.reference:undefined;
     rows.push({institution,account,reference:bankReference??'observed/'+signature+'/'+n,referenceKind:bankReference?undefined:'observed',
       posted,dateFix:fix?.field,activity:activity?{date:activity}:undefined,allocation:allocated?'period-start':undefined,
       value,currency,amount:String(signed),balance:String(running),
-      observedBalance:observed===undefined?undefined:String(observed),type,description,location,
-      transferRef:type==='transfer'?evidenceRef:undefined});
+      observedBalance:observed===undefined?undefined:String(observed),type,description,location});
   }
   if(issues.length) throw new BankDateError(issues,rows,range,institution);
   if(rows.some(row=>row.allocation)&&rows.every(row=>row.allocation)) throw new Error('invalidStatementBookingDate');
@@ -476,6 +474,12 @@ export function geometryBankStatement(lines:TextLine[],confirmDbs=false,
   const discrepancy=closing-opening-deposits+withdrawals;
   if(confirmDbs&&(!rows.length||!/\d/.test(id)||discrepancy!==0n||mismatch.length||
     rows.some(row=>row.observedBalance===undefined))) throw new Error('invalidStatementBalance');
+  // Some exports place the shared transfer ID on a continuation line.
+  // Conflicting identifiers cannot authorize an automatic match.
+  for(const row of rows) if(row.type==='transfer') {
+    const refs=new Set(Array.from(row.description.matchAll(/\b(?:transfer\s+)?ref(?:erence)?\s*[:#]\s*([A-Z0-9_.:-]{3,50})(?=\s|$)/gi),m=>m[1]));
+    row.transferRef=refs.size===1?[...refs][0]:undefined;
+  }
   return {parser:geometryBankParser,rows,reportLocator,statementCheck:{discrepancy:String(discrepancy),mismatch},
     report:{format:'aurum-balance-v1',institution,account:id,currency,...range,opening:String(opening),closing:String(closing)}};
 }
