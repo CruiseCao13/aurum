@@ -164,7 +164,13 @@ test('D1 Worker authentication, migration, guarded batches, replay, recovery and
         await button(sheet,'Save account').click();
         await sheet.waitFor({state:'hidden'});
       }
+      await nav(phone,'Settings');
+      await phone.getByText('Workspace status',{exact:true}).click();
+      await expect(phone.locator('[data-ledger-revision]')).toContainText('Monthly import · Cloud revision');
+      await expect(phone.locator('.readiness-list').getByText('Available',{exact:true})).toHaveCount(3);
       await nav(phone,'Capture');
+      await expect(phone.getByText(/Cloud ledger · Preview on this device/)).toBeVisible();
+      await expect(phone.locator('a[href*="ledger=local"]')).toBeHidden();
       const count=requests.length;
       const picker=phone.getByLabel('Choose files',{exact:true});
       await picker.setInputFiles([file+'payroll.pdf',file+'tiger.pdf','tests/fixtures/monthly/ocbc.csv',file+'locked-bank.pdf',file+'moomoo.pdf']);

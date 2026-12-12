@@ -522,8 +522,14 @@ export function UnifiedImportPanel({revision,masked=false,refresh,zh,format,char
     <div className="form statement-intro">
       <div className="statement-header"><span className="visual-icon"><Upload size={20}/></span><div><h2>{tr('Upload statements','上传账单')}</h2>
         <p className="muted">{tr('Choose bank or broker statements, payslips, CSV, JSON or images. Unlock protected PDFs here.','选择银行账单、券商结单、工资单、CSV、JSON 或图片。加密 PDF 可在本机解锁。')}</p></div></div>
-      {!isLocalLedger()&&<a className="secondary compact" href="/?ledger=local#capture">
-        {tr('Open on-device import for private files','真实文件请使用本机账本')}</a>}
+      {!isLocalLedger()&&<div className="muted">
+        {tr('Cloud ledger · Preview on this device. After confirmation, originals are stored encrypted and entries sync across devices.',
+          '云端账本 · 本机预览，确认后原件加密保存，账目可跨设备查看。')}
+        <details><summary>{tr('Other storage option','其他存储方式')}</summary>
+          <a className="text-action" href="/?ledger=local#capture">
+            {tr('Open a separate on-device ledger without sync','打开独立本机账本（不与云端同步）')}</a>
+        </details>
+      </div>}
       <input ref={field} className="file-choice" id="statement-files" aria-label={tr('Choose files','选择文件')} type="file" multiple
         accept=".pdf,.csv,.json,.png,.jpg,.jpeg,application/pdf,text/csv,application/json,image/png,image/jpeg" disabled={busy} onClick={choosing} onChange={upload}/>
       <p className="message statement-status" role="status">{message}</p>
