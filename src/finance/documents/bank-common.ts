@@ -18,7 +18,7 @@ export function classify(description:string,signed:bigint):BankRow['type'] {
 }
 
 export async function accountAlias(institution:string,account:string) {
-  const hash=new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(institution.replace(/^POSB$/,'DBS')+':'+account.toUpperCase())));
+  const hash=new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(institution.replace(/^(?:POSB|DBS\/POSB)$/,'DBS')+':'+account.toUpperCase())));
   const alias='pdf-'+Array.from(hash.slice(0,12),part=>part.toString(16).padStart(2,'0')).join('');
   return alias;
 }

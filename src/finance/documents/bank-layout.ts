@@ -9,7 +9,7 @@ type Role='date'|'activity'|'value'|'description'|'reference'|'amount'|'debit'|'
 type Heading={x:number;role:Role;text:string;inline?:boolean};
 type Range={from:string;to:string};
 const dateToken='(?:\\d{4}[-/]\\d{2}[-/]\\d{2}|\\d{1,2}[-/]\\d{1,2}[-/]\\d{4}|\\d{1,2}[- ](?:JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)[- ]\\d{4})';
-const accountPattern=/\b(?:account|a\/c)\s*(?:no\.?|number|id|#)\s*[:.\-]?\s*([A-Z0-9*x•][A-Z0-9*x•-]{2,39})(?=\s|$)/i;
+const accountPattern=/\b(?:account|a\/c|acct)\s*(?:no\.?|number|id|#)\s*[:.\-]?\s*([A-Z0-9*x•][A-Z0-9*x•-]{2,39})(?=\s|$)/i;
 const openingLabel=/\b(?:balance brought forward|brought forward balance|opening balance|beginning balance|balance b\/?f|balance brought fwd|previous balance)\b/i;
 const closingLabel=/\b(?:(?:total )?balance carried fo(?:r)?ward|closing balance|ending balance|balance c\/?f|balance carried fwd|final balance)\b/i;
 const footer=/^(?:messages? for|end of (?:statement|transactions?)|page \d+(?: of \d+)?|please (?:note|check)|total (?:withdrawal|debit|deposit|credit))\b/i;
@@ -18,7 +18,8 @@ const footer=/^(?:messages? for|end of (?:statement|transactions?)|page \d+(?: o
 // ends at a non-transaction marker. Preserve dates and balance cells separately.
 const descriptionBoundary=/^(?:sub-total|subtotal|total|new transactions)\b/i;
 function headingRole(label:string):Role|undefined {
-  const cleaned=label.normalize('NFKC').toLowerCase().replace(/\p{Script=Han}/gu,'').replace(/\([^)]*\)/g,'').replace(/[：:.]/g,'').trim();
+  const cleaned=label.normalize('NFKC').toLowerCase().replace(/\p{Script=Han}/gu,'').replace(/\([^)]*\)/g,'')
+    .replace(/[：:.]/g,'').replace(/[−–—]/g,'-').replace(/\s+/g,' ').trim();
   if(/^(?:transaction|transac\w*)(?: ?date)?$/.test(cleaned)) return 'activity';
   if(/^(?:(?:posting|posted|booking) ?)?date$/.test(cleaned)||cleaned==='posting') return 'date';
   if(/^value(?: date)?$/.test(cleaned)) return 'value';
@@ -31,11 +32,12 @@ function headingRole(label:string):Role|undefined {
 }
 
 // Some PDF producers flatten one printed line to a single text object.
-// Recover only the exact date/description/amount/balance grammar. Never use
-// this path to reinterpret a failed debit/credit table.
+// Recover the exact printed grammar only when column boundaries are gone.
+// A normally positioned debit/credit table always keeps its printed signs.
 const inlineHeader=/^((?:(?:posting|transaction|booking) )?date) (description|details|particulars) ((?:(?:net|transaction|signed) )?amount(?: \([a-z]{3}\))?) ((?:running )?balance(?: \([a-z]{3}\))?)$/i;
+const joinedDeposit=/^((?:transaction |posting )?date) (description|particulars|transaction details) (withdrawals?\s*(?:\(\s*[-−–]\s*\))?\s+deposits?\s*(?:\(\s*\+\s*\))?) (balance(?:\s*\(\s*(?:[a-z]{3}|S\$)\s*\))?)$/i;
 const inlineMoney=/(?:^|\s)((?:(?:SGD|USD|CNY|S\$)\s*)?(?:[-+\u2212]?\d[\d,]{0,16}\.\d{2}(?:\s*(?:CR|DR|[-+]))?|\(\d[\d,]{0,16}\.\d{2}\)))$/i;
-function inlineCells(line:TextLine):Partial<Record<Role,string>> {
+function inlineCells(line:TextLine,deposit:boolean):Partial<Record<Role,string>> {
   const text=lineText(line).replace(/\s+/g,' ').trim();
   if(text.length>500) throw new Error('malformedStatementRow');
   const balance=inlineMoney.exec(text);
@@ -44,6 +46,15 @@ function inlineCells(line:TextLine):Partial<Record<Role,string>> {
     return {description:text};
   }
   const body=text.slice(0,balance.index).trim();
+  if(deposit&&closingLabel.test(body)) {
+    const credit=inlineMoney.exec(body);
+    const debit=credit&&inlineMoney.exec(body.slice(0,credit.index).trim());
+    if(credit&&debit) {
+      const label=body.slice(0,debit.index).trim();
+      if(!closingLabel.test(label)||/\d/.test(label)) throw new Error('invalidStatementClosing');
+      return {description:label,debit:debit[1],credit:credit[1],balance:balance[1]};
+    }
+  }
   if(openingLabel.test(body)||closingLabel.test(body)) {
     if(/^\d|[\d,]\.\d{2}/.test(body)) throw new Error('malformedStatementRow');
     return {description:body,balance:balance[1]};
@@ -58,7 +69,8 @@ function inlineCells(line:TextLine):Partial<Record<Role,string>> {
 
 function tableHeading(page:TextLine[],index:number) {
   const current=page[index],headings:Heading[]=[];
-  const flattened=current.cells.length===1&&inlineHeader.exec(current.cells[0].text.replace(/\s+/g,' '));
+  const header=lineText(current).replace(/\s+/g,' ').trim();
+  const flattened=current.cells.length===1&&inlineHeader.exec(header);
   if(flattened) return (['date','description','amount','balance'] as const).map((role,i):Heading=>
     ({role,x:current.cells[0].x,text:flattened[i+1],inline:true}));
   const next=page[index+1];
@@ -78,7 +90,12 @@ function tableHeading(page:TextLine[],index:number) {
   if(new Set(roles).size!==roles.length) return null;
   const mandatory=roles.filter(role=>!['value','activity','reference'].includes(role)).join('/');
   if(!['date/description/debit/credit/balance','date/description/credit/debit/balance',
-    'date/description/amount/balance'].includes(mandatory)) return null;
+    'date/description/amount/balance'].includes(mandatory)) {
+    const joined=joinedDeposit.exec(header);
+    if(!joined||roles.includes('debit')&&roles.includes('credit')) return null;
+    return (['date','description','amount','balance'] as const).map((role,i):Heading=>
+      ({role,x:current.cells[0].x,text:joined[i+1],inline:true}));
+  }
   return headings;
 }
 
@@ -89,7 +106,7 @@ function adjacentRange(range:Range):Range {
 }
 
 function tableCells(line:TextLine,headings:Heading[]) {
-  if(headings[0].inline) return inlineCells(line);
+  if(headings[0].inline) return inlineCells(line,/^withdrawal/i.test(headings[2].text));
   const result:Partial<Record<Role,string>>={};
   const [left,right]=headings.filter(item=>['debit','credit','amount','balance'].includes(item.role));
   for(const cell of line.cells) {
@@ -122,7 +139,10 @@ function singleAmount(raw:string,previous:bigint,observed:bigint|undefined,curre
   return change;
 }
 
+const shortMonths=(text:string)=>text.replace(/\b(?:January|February|March|April|June|July|August|September|Sept|October|November|December)\b/gi,word=>word.slice(0,3));
+
 function printedDate(value:string,range?:Range):string {
+  value=shortMonths(value);
   value=value.trim().replace(/^(\d{1,2})([A-Za-z]{3})\b/,'$1 $2');
   const short=range&&/^(\d{1,2}[- /](?:[A-Za-z]{3}|\d{1,2}))[- /](\d{2})$/.exec(value);
   if(short) {
@@ -152,7 +172,7 @@ function printedDate(value:string,range?:Range):string {
 }
 
 function statementRange(lines:TextLine[]):Range {
-  const content=lines.map(line=>lineText(line).replace(/\s+/g,' '));
+  const content=lines.map(line=>shortMonths(lineText(line)).replace(/\s+/g,' '));
   const explicit=content.flatMap(line=>{
     const match=new RegExp('('+dateToken+')\\s*(?:to|through|[–—]|\\s-\\s)\\s*('+dateToken+')','i').exec(line);
     return match?[{from:printedDate(match[1]),to:printedDate(match[2])}]:[];
@@ -173,12 +193,10 @@ function statementRange(lines:TextLine[]):Range {
   return {from:to.slice(0,7)+'-01',to};
 }
 
-export function geometryBankStatement(lines:TextLine[]):ExtractedDocument {
+export function geometryBankStatement(lines:TextLine[],confirmDbs=false):ExtractedDocument {
   const whole=lines.map(lineText);
   const imprint=lines.filter(line=>line.page===1).slice(0,26).flatMap(line=>line.cells.map(item=>item.text));
   const ocbc=imprint.some(text=>/^(?:OCBC(?: Bank)?\b|Oversea.Chinese Banking)/i.test(text));
-  const dbs=imprint.some(text=>/^(?:DBS|POSB)(?:\/POSB|\b)/i.test(text));
-  if(ocbc===dbs) throw new UnsupportedLayout();
   const headers=new Map<number,Heading[]>();
   for(const index of lines.keys()) {
     const found=tableHeading(lines,index);
@@ -186,13 +204,24 @@ export function geometryBankStatement(lines:TextLine[]):ExtractedDocument {
   }
   const headerIndices=[...headers.keys()];
   if(!headerIndices.length) throw new UnsupportedLayout();
+  // Consolidated statements can have a cover and an account summary before
+  // the first deposit table. Limit issuer evidence to account headings and
+  // issuer imprints. A transfer mentioning a bank is not a bank heading.
+  const firstHeader=headerIndices[0];
+  const lead=lines.slice(0,firstHeader).map(lineText);
+  const brand=lead.slice(-8).findLast(text=>/^(?:POSB|DBS)\b/i.test(text)&&accountPattern.test(text));
+  const dbs=!!brand||imprint.some(text=>/^(?:DBS|POSB)(?:\/POSB|\b)/i.test(text))||
+    lead.some(text=>/^(?:DBS Bank (?:Ltd|Limited)\b|(?:www\.)?(?:dbs|posb)\.com\.sg(?:\/|$))/i.test(text));
+  if(confirmDbs) {
+    if(dbs||ocbc||lead.some(text=>/\b(?:OCBC|UOB|HSBC|CITIBANK|STANDARD CHARTERED|MAYBANK|CARD STATEMENT)\b/i.test(text))||
+      !headerIndices.every(index=>joinedDeposit.test(whole[index].replace(/\s+/g,' ').trim()))) throw new UnsupportedLayout();
+  } else if(ocbc===dbs) throw new UnsupportedLayout();
   const range=statementRange(lines);
   const activityRange=adjacentRange(range);
-  const firstHeader=headerIndices[0];
   const accountBrand=lines.slice(Math.max(0,firstHeader-8),firstHeader)
     .filter(line=>line.page===lines[firstHeader].page&&accountPattern.test(lineText(line)))
     .map(line=>/^(DBS|POSB)\s/i.exec(lineText(line))?.[1].toUpperCase()).filter(Boolean).at(-1);
-  const institution=ocbc?'OCBC':accountBrand??(imprint.some(text=>/^POSB(?:$|[ \u2013\u2014-])/i.test(text))?'POSB':'DBS');
+  const institution=ocbc?'OCBC':confirmDbs?'DBS/POSB':accountBrand??(imprint.some(text=>/^POSB(?:$|[ \u2013\u2014-])/i.test(text))?'POSB':'DBS');
   const accountCodes=new Set<string>();
   const rows:BankRow[]=[];
   const mismatch:string[]=[];
@@ -313,6 +342,8 @@ export function geometryBankStatement(lines:TextLine[]):ExtractedDocument {
   const id=[...accountCodes][0];
   if(rows.some(row=>row.account!==id)) throw new Error('multipleBankSections');
   const discrepancy=closing-opening-deposits+withdrawals;
+  if(confirmDbs&&(!rows.length||!/\d/.test(id)||discrepancy!==0n||mismatch.length||
+    rows.some(row=>row.observedBalance===undefined))) throw new Error('invalidStatementBalance');
   return {parser:geometryBankParser,rows,reportLocator,statementCheck:{discrepancy:String(discrepancy),mismatch},
     report:{format:'aurum-balance-v1',institution,account:id,currency,...range,opening:String(opening),closing:String(closing)}};
 }

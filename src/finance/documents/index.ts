@@ -48,3 +48,11 @@ export async function extractScan(lines:import('./pdf-text.ts').TextLine[]) {
     return extracted;
   } catch {return null;}
 }
+
+// Called only for a previously unrecognised text PDF. The result is a local
+// suggestion, separate from the document that can be staged for posting.
+export async function suggestDbsTable(lines:import('./pdf-text.ts').TextLine[]) {
+  if(!lines.length) return;
+  try {return await protectBankAccount(geometryBankStatement(lines,true));}
+  catch {return;}
+}
