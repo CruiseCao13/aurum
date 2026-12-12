@@ -1,5 +1,5 @@
 import {PurchaseReview} from './PurchaseReview.tsx';
-import {merchantKey,purchaseRules,type PurchaseCategory} from './finance/purchase-rules.ts';
+import {purchaseSelections,purchaseRules,type PurchaseCategory} from './finance/purchase-rules.ts';
 import {bindBankExport,nativeBankParser,type BankExport} from './finance/documents/bank-csv.ts';
 import {StatementSummary,PayrollDetails} from './StatementSummary.tsx';
 import {cleanStatement,statementBoundary} from './finance/history.ts';
@@ -174,7 +174,7 @@ export function UnifiedImportPanel({revision,masked=false,refresh,zh,format,char
   const confirmed=new Set(context?.evidence.batches.filter(batch=>batch.status==='confirmed').flatMap(batch=>batch.documents));
   const previousRows=context?.evidence.documents.flatMap(doc=>confirmed.has(doc.id)?doc.rows??[]:[])??[];
   const rules=purchaseRules(previousRows);
-  for(const [key,category] of categories) rules.set(key,category);
+
   const decisions=context?.evidence.decisions??[];
   const undoneDecisions=new Set(decisions.flatMap(item=>item.reverses?[item.reverses]:[]));
   const savedRules=context?.evidence.rules?.filter(rule=>!rule.disabledAt&&!undoneDecisions.has(rule.decision))??[];
@@ -235,6 +235,15 @@ export function UnifiedImportPanel({revision,masked=false,refresh,zh,format,char
     if(!edits?.length) return draft.doc;
     try {return correctBankRows(draft.doc,edits);}
     catch {return draft.doc;}
+  }
+  function purchaseReview() {
+    const docs=drafts.filter(draft=>!confirmed.has(draft.doc.id)).map(preview);
+    return <PurchaseReview docs={docs} tr={tr} busy={busy} rules={rules} changes={categories} format={format}
+      change={(key,category)=>setCategories(previous=>{
+        const next=new Map(previous);
+        if(category) next.set(key,category);else next.delete(key);
+        return next;
+      })}/>;
   }
   function offerOpening(draft:Draft) {
     const {report}=draft.doc;
@@ -505,14 +514,7 @@ export function UnifiedImportPanel({revision,masked=false,refresh,zh,format,char
     const draft=drafts.find(item=>item.id===id);
     const proposals=draft&&!skipSuggestions[id]?suggestions(draft).map(({rule,locator})=>({rule,locator})):[];
     const suggested=proposals.length?proposals:undefined;
-    const selected=new Set<string>();
-    const choices=draft?.doc.rows?.flatMap((row,index)=>{
-      const key=merchantKey(row),category=key&&categories.get(key);
-      if(!key||!category||selected.has(key)) return [];
-      selected.add(key);
-      return [{index,category}];
-    });
-    const purchases=choices?.length?choices:undefined;
+    const purchases=draft?purchaseSelections(preview(draft),categories):undefined;
     const includeOpening=draft&&offerOpening(draft)&&openings[id]===selection(draft)?true:undefined;
     return bankEdits[id]?.length?{action:'confirm-bank',id:target,edits:bankEdits[id],overlaps,includeOpening,suggested,purchases}:
       {action:'confirm',id:target,overlaps,includeOpening,suggested,purchases};
@@ -680,6 +682,7 @@ export function UnifiedImportPanel({revision,masked=false,refresh,zh,format,char
     {exchange&&<ExchangePreview selection={exchange} busy={busy} tr={tr} format={format} accept={acceptExchange} close={()=>setExchange(undefined)}/>}
     {drafts.length>0&&<div className="form statement-preview">
       <h3>{tr('Review files','核对文件')}</h3>
+      {drafts.length>1&&purchaseReview()}
       {drafts.map(draft=><div className="draft-file" id={draft.id} key={draft.id}>
         <div className="draft-heading"><p><FileText size={17}/><strong>{draft.doc.name}</strong></p>
           <button className="text-action" disabled={busy} type="button" onClick={()=>{
@@ -789,12 +792,7 @@ export function UnifiedImportPanel({revision,masked=false,refresh,zh,format,char
         </>}
         {!draft.currencySource&&showMapper(draft.id,draft.doc,draft.source)}
         {bankReview(draft.id,draft.doc)}
-        {!confirmed.has(draft.doc.id)&&<PurchaseReview doc={preview(draft)} tr={tr} busy={busy} rules={rules}
-          change={(key,category)=>setCategories(previous=>{
-            const next=new Map(previous);
-            if(category) next.set(key,category);else next.delete(key);
-            return next;
-          })}/>}
+        {drafts.length===1&&purchaseReview()}
         {suggestReview(draft)}
         {overlapReview(draft.doc.id)}
         {rows(preview(draft),3)}

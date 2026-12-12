@@ -496,3 +496,10 @@ html[lang=zh-Hans] .finance-heading h1,html[lang=zh-Hans] .section-heading h2 {l
 .draft-file .draft-heading {display:flex;align-items:center;justify-content:space-between;gap:.5rem}
 .draft-file .draft-heading p {min-width:0}
 .draft-file .draft-heading button {flex-shrink:0}
+
+.purchase-review {min-width:0}
+.purchase-group {padding-block-start:.75rem;border-top:1px solid var(--line);min-width:0}
+.purchase-group small {display:block;margin-block:.3rem;color:var(--muted)}
+.purchase-group ul {padding-inline-start:1rem}
+.purchase-group li {margin-block:.7rem}
+.purchase-group summary,.purchase-group strong {font-variant-numeric:tabular-nums}

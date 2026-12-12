@@ -1,3 +1,5 @@
+import {purchaseLabel} from './purchase-labels.ts';
+import {purchaseCategories} from './finance/purchase-rules.ts';
 import {PayrollReport} from './PayrollReport.tsx';
 import type {PayBreakdown} from './finance/payroll-report.ts';
 import {LedgerOriginal,saveDownload} from './LedgerOriginal.tsx';
@@ -152,7 +154,9 @@ function offsetMonth(day:string,shift:number) {
   return first.toISOString().slice(0,10);
 }
 function categoryLabel(value:string,zh:boolean) {
-  const map:Record<string,[string,string]>={groceries:['Groceries','超市采购'],transport:['Transport','交通'],telecom:['Telecom','通信'],education:['Education','教育'],health:['Health','健康'],
+  const purchase=purchaseCategories.find(name=>name===value);
+  if(purchase) return purchaseLabel(purchase,(en,cn)=>zh?cn:en);
+  const map:Record<string,[string,string]>={fee:['Bank fees','银行手续费'],health:['Health','健康'],
     'self-development':['Personal development','自我提升'],expense:['Other expenses','其他支出']};
   return map[value]?.[zh?1:0]??value;
 }

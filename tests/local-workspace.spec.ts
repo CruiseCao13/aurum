@@ -452,3 +452,35 @@ test('date exception preserves the preview and merchant rules require confirmati
   await expect(preview.getByRole('combobox',{name:'EXAMPLE STORE · 1',exact:true})).toHaveValue('dining');
   await expect(preview).toContainText('Overlapping statement dates');
 });
+
+test('batch purchase review edits repeated merchants once and can undo without posting',async({page})=>{
+  await page.goto('/?ledger=local');
+  await page.getByLabel('Ledger password',{exact:true}).fill(password);
+  await page.getByLabel('Repeat ledger password').fill(password);
+  await page.getByRole('button',{name:'Create private ledger'}).click();
+  await nav(page,'Capture');
+  const statement=(day:string)=>({name:'demo-'+day.replaceAll('/','-')+'.csv',mimeType:'text/csv',buffer:Buffer.from(
+    'Account details for:,360 Account 000-111111-333\n'+
+    'Transaction date,Value date,Description,Withdrawals (SGD),Deposits (SGD)\n'+
+    day+','+day+',NETS PURCHASE Example Outlet,1.38,\n'+day+','+day+',NETS PURCHASE Example Canteen,4.30,\n')});
+  await page.getByLabel('Choose files',{exact:true}).setInputFiles([statement('01/11/2025'),statement('01/12/2025')]);
+  const panel=page.locator('.purchase-review');
+  await expect(panel).toHaveCount(1);
+  await expect(panel).toContainText('Uncategorised 1 merchant · 2 purchases');
+  await panel.getByText(/Purchase categories/).click();
+  await panel.getByLabel('Find merchant').fill('outlet');
+  await expect(panel.locator('.purchase-group')).toHaveCount(1);
+  await panel.getByText(/See entries/).click();
+  await expect(panel.locator('li')).toHaveCount(2);
+  await expect(panel.locator('li').first()).toContainText('1.38');
+  const choice=panel.getByRole('combobox',{name:'EXAMPLE OUTLET · 2'});
+  await choice.selectOption('education');
+  await panel.getByLabel('Show purchases').selectOption('changed');
+  await expect(choice).toHaveValue('education');
+  await expect(panel).toContainText('Uncategorised 0 merchants');
+  await panel.getByText('Undo edit').click();
+  await expect(panel).toContainText('No merchants in this view');
+  await panel.getByLabel('Show purchases').selectOption('missing');
+  await expect(choice).toHaveValue('');
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth-document.documentElement.clientWidth)).toBe(0);
+});
