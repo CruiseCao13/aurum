@@ -10,6 +10,8 @@ type Heading={x:number;role:Role;text:string;inline?:boolean};
 type Range={from:string;to:string};
 const dateToken='(?:\\d{4}[-/]\\d{2}[-/]\\d{2}|\\d{1,2}[-/]\\d{1,2}[-/]\\d{4}|\\d{1,2}[- ](?:JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)[- ]\\d{4})';
 const accountPattern=/\b(?:account|a\/c|acct)\s*(?:no\.?|number|id|#)\s*[:.\-]?\s*([A-Z0-9*x•][A-Z0-9*x•-]{2,39})(?=\s|$)/i;
+const payrollTitle=/^(?:details of (?:your )?)?POSB Payroll Account(?:\s+Account No\b|$)/i;
+const payrollHead=/^date\s+details of transactions\s+withdrawal\s*\(\s*\$\s*\)\s+deposit\s*\(\s*\$\s*\)\s+balance\s*\(\s*\$\s*\)$/i;
 const openingLabel=/\b(?:balance brought forward|brought forward balance|opening balance|beginning balance|balance b\/?f|balance brought fwd|previous balance)\b/i;
 const closingLabel=/\b(?:(?:total )?balance carried fo(?:r)?ward|closing balance|ending balance|balance c\/?f|balance carried fwd|final balance)\b/i;
 const footer=/^(?:messages? for|end of (?:statement|transactions?)|page \d+(?: of \d+)?|please (?:note|check)|total (?:withdrawal|debit|deposit|credit))\b/i;
@@ -23,7 +25,7 @@ function headingRole(label:string):Role|undefined {
   if(/^(?:transaction|transac\w*)(?: ?date)?$/.test(cleaned)) return 'activity';
   if(/^(?:(?:posting|posted|booking) ?)?date$/.test(cleaned)||cleaned==='posting') return 'date';
   if(/^value(?: date)?$/.test(cleaned)) return 'value';
-  if(/^(?:description|particulars|transaction description|details|transactions? details|transaction particulars|narrative)$/.test(cleaned)) return 'description';
+  if(/^(?:description|particulars|transaction description|details|transactions? details|details of transactions|transaction particulars|narrative)$/.test(cleaned)) return 'description';
   if(/^(?:cheque|check|ref(?:erence)?|cheque no|transaction reference|reference no)$/.test(cleaned)) return 'reference';
   if(/^(?:(?:transaction|signed|net) )?amount(?: [a-z]{3})?$/.test(cleaned)) return 'amount';
   if(/^(?:withdrawals?|debits?|money out|amount debited|debit amount)(?:\s*-)?$/.test(cleaned)) return 'debit';
@@ -171,8 +173,20 @@ function printedDate(value:string,range?:Range):string {
   }
 }
 
-function statementRange(lines:TextLine[]):Range {
+function statementRange(lines:TextLine[],payroll=false):Range {
   const content=lines.map(line=>shortMonths(lineText(line)).replace(/\s+/g,' '));
+  if(payroll) {
+    const asAt=new RegExp('^as at\\s*:?\\s*('+dateToken+')$','i');
+    const dates=new Set(content.flatMap(text=>{
+      const match=asAt.exec(text);
+      return match?[printedDate(match[1])]:[];
+    }));
+    if(dates.size!==1) throw new Error('ambiguousStatementPeriod');
+    const [to]=dates;
+    const next=new Date(Date.parse(to)+86400000);
+    if(next.getUTCDate()!==1) throw new Error('invalidStatementPeriod');
+    return {from:to.slice(0,7)+'-01',to};
+  }
   const explicit=content.flatMap(line=>{
     const match=new RegExp('('+dateToken+')\\s*(?:to|through|[–—]|\\s-\\s)\\s*('+dateToken+')','i').exec(line);
     return match?[{from:printedDate(match[1]),to:printedDate(match[2])}]:[];
@@ -209,19 +223,20 @@ export function geometryBankStatement(lines:TextLine[],confirmDbs=false):Extract
   // issuer imprints. A transfer mentioning a bank is not a bank heading.
   const firstHeader=headerIndices[0];
   const lead=lines.slice(0,firstHeader).map(lineText);
+  const payroll=lead.slice(-6).some(text=>payrollTitle.test(text))&&payrollHead.test(whole[firstHeader]);
   const brand=lead.slice(-8).findLast(text=>/^(?:POSB|DBS)\b/i.test(text)&&accountPattern.test(text));
-  const dbs=!!brand||imprint.some(text=>/^(?:DBS|POSB)(?:\/POSB|\b)/i.test(text))||
+  const dbs=payroll||!!brand||imprint.some(text=>/^(?:DBS|POSB)(?:\/POSB|\b)/i.test(text))||
     lead.some(text=>/^(?:DBS Bank (?:Ltd|Limited)\b|(?:www\.)?(?:dbs|posb)\.com\.sg(?:\/|$))/i.test(text));
   if(confirmDbs) {
     if(dbs||ocbc||lead.some(text=>/\b(?:OCBC|UOB|HSBC|CITIBANK|STANDARD CHARTERED|MAYBANK|CARD STATEMENT)\b/i.test(text))||
       !headerIndices.every(index=>joinedDeposit.test(whole[index].replace(/\s+/g,' ').trim()))) throw new UnsupportedLayout();
   } else if(ocbc===dbs) throw new UnsupportedLayout();
-  const range=statementRange(lines);
+  const range=statementRange(payroll?lines.slice(0,firstHeader):lines,payroll);
   const activityRange=adjacentRange(range);
   const accountBrand=lines.slice(Math.max(0,firstHeader-8),firstHeader)
     .filter(line=>line.page===lines[firstHeader].page&&accountPattern.test(lineText(line)))
     .map(line=>/^(DBS|POSB)\s/i.exec(lineText(line))?.[1].toUpperCase()).filter(Boolean).at(-1);
-  const institution=ocbc?'OCBC':confirmDbs?'DBS/POSB':accountBrand??(imprint.some(text=>/^POSB(?:$|[ \u2013\u2014-])/i.test(text))?'POSB':'DBS');
+  const institution=ocbc?'OCBC':confirmDbs?'DBS/POSB':payroll?'POSB':accountBrand??(imprint.some(text=>/^POSB(?:$|[ \u2013\u2014-])/i.test(text))?'POSB':'DBS');
   const accountCodes=new Set<string>();
   const rows:BankRow[]=[];
   const mismatch:string[]=[];
@@ -229,6 +244,8 @@ export function geometryBankStatement(lines:TextLine[],confirmDbs=false):Extract
   let previous:bigint|undefined,opening:bigint|undefined,closing:bigint|undefined,reportLocator:string|undefined;
   let account='',currency:Currency|undefined,edges:Heading[]|null=null,entered=false,closed=false;
   let page=0,rowNumber=0,withdrawals=0n,deposits=0n,pageDebits=0n,pageCredits=0n,carryPage=0;
+  let lastTablePage=0,totalPage=0;
+  const cardRefs=new Set<string>();
   const explicitCurrencies=new Set<string>(whole.flatMap(text=>{
     const match=/\b(?:account )?currency(?: code)?(?:\s*:\s*|\s+)([A-Z]{3})(?=\s*$|[ \t]+(?:account|a\/c)\b)/i.exec(text);
     if(match) return [match[1].toUpperCase()];
@@ -247,6 +264,16 @@ export function geometryBankStatement(lines:TextLine[],confirmDbs=false):Extract
     if(heading) {
       if(!account) throw new Error('missingStatementAccount');
       const printed=new Set<string>(explicitCurrencies);
+      if(payroll) {
+        // The bare dollar sign is scoped to this particular SGD product.
+        // Never infer a currency from "$" on arbitrary bank statements.
+        const title=lines.slice(Math.max(0,index-6),index).findLast(item=>item.page===page&&payrollTitle.test(lineText(item)));
+        if(!title||!accountPattern.test(lineText(title))||!payrollHead.test(text)||!/\d/.test(account)||
+          totalPage||lastTablePage&&(!closed||carryPage!==lastTablePage||page!==lastTablePage+1))
+          throw new Error('incompleteStatementTable');
+        lastTablePage=page;
+        printed.add('SGD');
+      }
       // PDF.js can emit "Balance" and "(SGD)" in separate cells.
       const units=/\(\s*([a-z]{3}|S\$)\s*\)|\b(?:balance|amount|withdrawal|deposit|debit|credit)\s+([a-z]{3}|S\$)(?=\s|$)/gi;
       for(const match of text.matchAll(units)) {
@@ -267,6 +294,14 @@ export function geometryBankStatement(lines:TextLine[],confirmDbs=false):Extract
     const cells=tableCells(line,edges);
     const money=(value:string)=>printedMoney(value,currency!).units;
     const hasMovement=cells.debit||cells.credit||cells.amount;
+    if(payroll&&/^total\s*:?$/i.test(cells.description??'')) {
+      if(!entered||totalPage||cells.date||cells.balance||!cells.debit||!cells.credit)
+        throw new Error('invalidStatementTotals');
+      if(money(cells.debit)!==withdrawals||money(cells.credit)!==deposits) mismatch.push('printed-totals-P'+page);
+      totalPage=page;
+      continue;
+    }
+    if(payroll&&totalPage&&!closingLabel.test(text)) throw new Error('invalidStatementClosing');
     if(openingLabel.test(text)&&cells.balance&&(!cells.date||!/\d/.test(cells.date)&&openingLabel.test(cells.date))) {
       if(hasMovement) throw new Error('invalidStatementOpening');
       const reported=money(cells.balance);
@@ -289,7 +324,7 @@ export function geometryBankStatement(lines:TextLine[],confirmDbs=false):Extract
       const totalOk=(debit===undefined||debit===withdrawals)&&(credit===undefined||credit===deposits);
       const pageOk=(debit===undefined||debit===pageDebits)&&(credit===undefined||credit===pageCredits);
       if(!totalOk&&!pageOk) mismatch.push('printed-totals-P'+page);
-      if(previous!==reported) mismatch.push('closing');
+      if(previous!==reported) mismatch.push(payroll&&!totalPage?'page-closing-P'+page:'closing');
       closing=reported;closed=true;carryPage=/carried (?:fo(?:r)?ward|fwd)|balance c\/?f/i.test(text)?page:0;edges=null;continue;
     }
     if(!cells.date) {
@@ -297,6 +332,18 @@ export function geometryBankStatement(lines:TextLine[],confirmDbs=false):Extract
       if(cells.description&&!hasMovement&&!cells.balance&&rows.at(-1)?.location?.page===page) {
         if(!descriptionBoundary.test(cells.description)) {
           const previousRow=rows.at(-1)!;
+          if(payroll&&/^debit card transaction\b/i.test(previousRow.description)) {
+            // The card number and the transaction reference occupy different
+            // continuation lines. Keep the latter as a fingerprint, not a memo.
+            if(/^(?:\d{4}-){3}\d{4}$/.test(cells.description)) continue;
+            if(/^\d{15}$/.test(cells.description)) {
+              if(cardRefs.has(cells.description)||!previousRow.referenceKind) throw new Error('duplicateStatementReference');
+              cardRefs.add(cells.description);
+              previousRow.reference='posb-card/'+cells.description;
+              previousRow.referenceKind=undefined;
+              continue;
+            }
+          }
           previousRow.description=statementDescription(previousRow.description+' '+cells.description);
           previousRow.type=classify(previousRow.description,BigInt(previousRow.amount));
         }
@@ -336,7 +383,8 @@ export function geometryBankStatement(lines:TextLine[],confirmDbs=false):Extract
       observedBalance:observed===undefined?undefined:String(observed),type,description,location,
       transferRef:type==='transfer'?evidenceRef:undefined});
   }
-  if(!closed||opening===undefined||closing===undefined||!currency||!reportLocator||accountCodes.size!==1||rows.length>1000) {
+  if(!closed||opening===undefined||closing===undefined||!currency||!reportLocator||accountCodes.size!==1||rows.length>1000||
+    payroll&&(!totalPage||totalPage!==lastTablePage||!rows.length)) {
     throw new Error('incompleteStatementTable');
   }
   const id=[...accountCodes][0];
@@ -352,5 +400,10 @@ export async function protectBankAccount(result:ExtractedDocument) {
   if(result.parser!==geometryBankParser||!result.report) return result;
   const {account,institution}=result.report;
   const alias=await accountAlias(institution,account);
-  return {...result,report:{...result.report,account:alias},rows:result.rows?.map(row=>({...row,account:alias}))};
+  const rows=result.rows&&await Promise.all(result.rows.map(async row=>{
+    const reference=/^posb-card\/\d{15}$/.test(row.reference)?
+      'card/'+(await accountAlias(alias,row.reference)).slice(4):row.reference;
+    return {...row,reference,account:alias};
+  }));
+  return {...result,report:{...result.report,account:alias},rows};
 }

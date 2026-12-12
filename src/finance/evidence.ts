@@ -169,7 +169,7 @@ async function beforeDeadline<T>(work:Promise<T>,ms:number,code:string) {
 
 export async function prepareEvidenceFile(file:EvidenceFile,at:string,step:(step:EvidenceReadStep)=>void=()=>{},
   known:ReadonlySet<string>=new Set(),ocr?:EvidenceScan,trace?:ImportTrace,capture?:(rows:string[][])=>void,
-  requestPassword?:RequestPdfPassword,retryScan=false):Promise<{bytes:ArrayBuffer;digest:string;document:EvidenceDocument|null;scan?:ScanPreview;reason?:PdfReviewReason;currencySource?:BankExport;bankCandidate?:EvidenceDocument}> {
+  requestPassword?:RequestPdfPassword):Promise<{bytes:ArrayBuffer;digest:string;document:EvidenceDocument|null;scan?:ScanPreview;reason?:PdfReviewReason;currencySource?:BankExport;bankCandidate?:EvidenceDocument}> {
   if (!file.size || file.size > maxEvidenceFile) throw new EvidenceReadError('file_size');
   step('read');
   let bytes:ArrayBuffer;
@@ -226,7 +226,7 @@ export async function prepareEvidenceFile(file:EvidenceFile,at:string,step:(step
           try {
             const extracted=await readPdf();
             if(extracted) document={...base,...extracted,format,status:'parsed'};
-            else if(ocr&&(!textLayer||retryScan&&!reason)) await tryScan(()=>ocr('pdf',bytes.slice(0),password));
+            else if(ocr&&!textLayer) await tryScan(()=>ocr('pdf',bytes.slice(0),password));
             else if(!reason&&source.length&&capture) {
               const proposed=await suggestDbsTable(source);
               if(proposed) bankCandidate=documentSchema.parse({...base,...proposed,format,status:'parsed'});

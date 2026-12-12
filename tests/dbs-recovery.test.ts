@@ -61,11 +61,11 @@ test('joined output cannot cover up an extra amount, missing balance, conflictin
   }
 });
 
-test('a user-requested raster pass is confined to unreadable layouts and never overrides a valid text table',async()=>{
+test('both matched and ambiguous statements with selectable text stay on the PDF text path',async()=>{
   let scans=0;
   const scan=async()=>{scans++;return {text:'test image',pages:2,lines:[]};};
-  const retry=(name:string)=>prepareEvidenceFile(file(name),at,undefined,undefined,scan,undefined,()=>{},undefined,true);
+  const retry=(name:string)=>prepareEvidenceFile(file(name),at,undefined,undefined,scan,undefined,()=>{});
   assert.equal((await retry('late-issuer')).scan,undefined);
-  assert.equal((await retry('logo-only')).scan?.status,'read');
-  assert.equal(scans,1);
+  assert.equal((await retry('logo-only')).scan,undefined);
+  assert.equal(scans,0);
 });

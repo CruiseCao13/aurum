@@ -23,7 +23,7 @@ import type {Exception} from './finance/reconciliation.ts';
 import {ruleBatchLimit,ruleImpact,suggestRule} from './finance/review.ts';
 import {ExchangePreview,confirmExchange,exchangeIssue,explainExchange,previewExchange,type SelectedExchange} from './ExchangePreview.tsx';
 import {exchangeLimit} from './finance/exchange-schema.ts';
-import {minor} from './finance/exchange.ts';
+import {institution,minor} from './finance/exchange.ts';
 import {WorkspaceSheet} from './WorkspaceForms.tsx';
 import {describeLedgerError,isLocalLedger,LedgerHttpError,requestV2,unifiedWrite,workspaceFetch} from './incremental-client.ts';
 
@@ -166,7 +166,7 @@ export function UnifiedImportPanel({revision,masked=false,refresh,zh,format,char
   const savedRules=context?.evidence.rules?.filter(rule=>!rule.disabledAt&&!undoneDecisions.has(rule.decision))??[];
   function sourceKey(doc:EvidenceDocument) {
     const row=doc.rows?.[0];
-    return row&&(doc.report||doc.parser===nativeBankParser)&&!doc.brokerage?JSON.stringify([row.institution,row.account,row.currency]):undefined;
+    return row&&(doc.report||doc.parser===nativeBankParser)&&!doc.brokerage?JSON.stringify([institution(row.institution),row.account,row.currency]):undefined;
   }
   const bankWallets=chart.filter(item=>item.role==='asset'&&!item.componentOf&&!item.security&&!item.profile?.archived&&
     ['bank','savings','cash'].includes(item.profile?.kind??'cash'));
@@ -197,7 +197,7 @@ export function UnifiedImportPanel({revision,masked=false,refresh,zh,format,char
       return accounts.size===1?available.find(account=>accounts.has(account.id))?.id??'':'';
     }
     if(!first) return '';
-    const mapped=new Set(previousRows.filter(row=>row.institution===first.institution&&row.currency===first.currency&&
+    const mapped=new Set(previousRows.filter(row=>institution(row.institution)===institution(first.institution)&&row.currency===first.currency&&
       (row.sourceAccount??row.account)===first.account).map(row=>'account/'+row.account));
     const key=sourceKey(draft.doc);
     if(key&&mapped.size<=1) {
@@ -205,6 +205,14 @@ export function UnifiedImportPanel({revision,masked=false,refresh,zh,format,char
       if(choices.size) return choices.size===1?available.find(item=>choices.has(item.id))?.id??'':'';
     }
     if(mapped.size) return mapped.size===1?available.find(item=>mapped.has(item.id))?.id??'':'';
+    if(key&&first.account.startsWith('pdf-')&&institution(first.institution)==='DBS / POSB') {
+      const eligible=bankWallets.filter(wallet=>wallet.currency===first.currency&&
+        institution(wallet.profile?.institution??'')==='DBS / POSB');
+      if(eligible.length===1&&!previousRows.some(row=>row.sourceAccount&&'account/'+row.account===eligible[0].id&&
+        row.sourceAccount!==first.account)&&!drafts.some(other=>other!==draft&&sourceKey(other.doc)&&sourceKey(other.doc)!==key&&
+        institution(other.doc.rows![0].institution)==='DBS / POSB'&&other.doc.rows![0].currency===first.currency))
+        return eligible[0].id;
+    }
     return available.find(item=>item.id==='account/'+first.account)?.id??'';
   }
   function preview(draft:Draft) {
@@ -231,7 +239,7 @@ export function UnifiedImportPanel({revision,masked=false,refresh,zh,format,char
     const order=(draft:Draft)=>draft.doc.report?.from??draft.doc.brokerage?.from??(draft.doc.payroll?'payroll':'other');
     return order(a).localeCompare(order(b));
   }
-  async function readDraft(file:File,mime:string,known:Set<string>,position:string,retryScan=false):Promise<Draft|undefined> {
+  async function readDraft(file:File,mime:string,known:Set<string>,position:string):Promise<Draft|undefined> {
     const stages={read:tr('Reading file','读取文件'),pdf:tr('Starting PDF reader','启动 PDF 阅读器'),
         parse:tr('Extracting statement data','提取账单数据'),ocr:tr('Reading the image on this device','正在此设备识别图片文字')};
     let source:string[][]|undefined;
@@ -240,7 +248,7 @@ export function UnifiedImportPanel({revision,masked=false,refresh,zh,format,char
       steps.push(step);
       setMessage(stages[step]+position+': '+file.name);
     },known,scanInBrowser,mime==='application/pdf'?trace:undefined,
-      ['application/pdf','text/csv','image/png','image/jpeg'].includes(mime)?rows=>{source=rows;}:undefined,requestPassword,retryScan);
+      ['application/pdf','text/csv','image/png','image/jpeg'].includes(mime)?rows=>{source=rows;}:undefined,requestPassword);
     if(!result.document) return;
     const csv=result.currencySource;
     if(csv) {
@@ -255,19 +263,17 @@ export function UnifiedImportPanel({revision,masked=false,refresh,zh,format,char
     return {currencySource:csv,reason:result.reason,source:!csv&&needsHelp?source:undefined,bytes:result.bytes,
       doc:result.document,mime,id:crypto.randomUUID(),scan:result.scan,diagnostics,bankCandidate:result.bankCandidate};
   }
-  function reread(doc:EvidenceDocument,scan?:Draft) {
+  function reread(doc:EvidenceDocument) {
     void perform(async()=>{
       setMessage(tr('Reading the original on this device…','正在本机重新识别原件…'));
-      let bytes=scan?.bytes;
-      if(!bytes) {
-        const response=await workspaceFetch('/api/v2/evidence/originals/'+encodeURIComponent(doc.id),{cache:'no-store',redirect:'error'});
-        if(!response.ok) throw new LedgerHttpError(response.status,'original_missing');
-        bytes=await response.arrayBuffer();
-      }
+      const response=await workspaceFetch('/api/v2/evidence/originals/'+encodeURIComponent(doc.id),{
+        cache:'no-store',redirect:'manual',signal:AbortSignal.timeout(24000)});
+      if(!response.ok) throw new LedgerHttpError(response.type==='opaqueredirect'?401:response.status,'original_missing');
+      const bytes=await response.arrayBuffer();
       if(await fileDigest(bytes)!==doc.id) throw new LedgerHttpError(422,'invalid_original');
       const file=new File([bytes],doc.name,{type:'application/pdf'});
       let result:Draft|undefined;
-      try {result=await readDraft(file,file.type,new Set(),'',!!scan);}
+      try {result=await readDraft(file,file.type,new Set(),'');}
       catch(error) {
         if(error instanceof EvidenceReadError) {
           setMessage(error.message==='pdf_skipped'?tr('Skipped locked PDF.','已跳过加密 PDF。'):
@@ -278,7 +284,6 @@ export function UnifiedImportPanel({revision,masked=false,refresh,zh,format,char
       }
       if(!result) return;
       const draft=result;
-      if(scan&&draft.scan?.status==='failed') draft.source=scan.source;
       setDrafts(previous=>[...previous.filter(item=>item.doc.id!==doc.id),draft].sort(byPeriod));
       setMessage(tr('Check the preview before confirming. No transactions have been posted.','请核对识别结果，确认前不会入账。'));
       requestAnimationFrame(()=>document.getElementById(draft.id)?.scrollIntoView({block:'center'}));
@@ -355,7 +360,8 @@ export function UnifiedImportPanel({revision,masked=false,refresh,zh,format,char
       parsed.sort(byPeriod);
       setDrafts(parsed);
       const recognized=parsed.filter(draft=>draft.doc.status==='parsed').length;
-      setMessage(parsed.length?tr('Files read: '+parsed.length+' · Parsed: '+recognized+' · Needs mapping: '+(parsed.length-recognized),
+      const bankChecks=parsed.filter(draft=>draft.bankCandidate).length;
+      setMessage(bankChecks?tr('Check the source bank before confirming.','请先确认所识别流水表的银行。'):parsed.length?tr('Files read: '+parsed.length+' · Parsed: '+recognized+' · Needs mapping: '+(parsed.length-recognized),
         '已读取 '+parsed.length+' 份 · 已解析 '+recognized+' 份 · 待映射 '+(parsed.length-recognized)+' 份'):'');
       if(unread.length) setFailed(unread.join('\n'));
     });
@@ -648,9 +654,6 @@ export function UnifiedImportPanel({revision,masked=false,refresh,zh,format,char
         </>}
         {draft.diagnostics&&!draft.bankCandidate&&!hasMapping(draft.id)&&<>
           <small>{tr('Pages','页数')} {draft.diagnostics.pages??'—'} · {tr('Text lines','文字行数')} {draft.diagnostics.extractionRows??0}</small>
-          {!draft.scan&&draft.diagnostics.textLayer&&(draft.diagnostics.pages??5)<=4&&(!draft.reason||draft.reason==='columns')&&
-            <button type="button" className="secondary compact" disabled={busy} onClick={()=>reread(draft.doc,draft)}>
-              {tr('Scan bank table on this device','在本机扫描银行流水表')}</button>}
           <button type="button" className="text-action" onClick={()=>downloadLayout(draft)}>
             {tr('Download redacted layout','下载脱敏版式')}</button>
         </>}
