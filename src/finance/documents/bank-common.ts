@@ -12,6 +12,7 @@ export function classify(description:string,signed:bigint):BankRow['type'] {
   if(signed>0n&&/^(?:DEBIT )?CARD REFUND\b/i.test(description)) return 'refund';
   if(signed<0n&&/^(?:POINT[ -]OF[ -]SALE|POS PURCHASE|(?:DEBIT )?CARD PURCHASE|NETS PURCHASE)\b/i.test(description)) return 'expense';
   if(signed<0n&&/^(?:MONTHLY )?(?:ACCOUNT FEE|SERVICE CHARGE|BANK CHARGE)\b/i.test(description)) return 'fee';
+  if(/^(?:FAST|GIRO|PAYNOW|IBG|TRANSFER|FUNDS TRANSFER)\b.*\b(?:TIGER BROKERS?|MOOMOO|FUTU SG)\b/i.test(description)) return 'transfer';
   if(/^(?:INTERNAL TRANSFER|TRANSFER(?: TO| FROM)?|FAST TRANSFER|FUNDS TRANSFER|INTERBANK TRANSFER|FAST PAYMENT TO|FAST PAYMENT FROM|TRANSFER VIA FAST|PAYNOW TRANSFER|FAST (?:TO|FROM))\b/i.test(description)) return 'transfer';
   return 'unknown';
 }
@@ -20,4 +21,12 @@ export async function accountAlias(institution:string,account:string) {
   const hash=new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(institution.replace(/^POSB$/,'DBS')+':'+account.toUpperCase())));
   const alias='pdf-'+Array.from(hash.slice(0,12),part=>part.toString(16).padStart(2,'0')).join('');
   return alias;
+}
+
+export function merchantCategory(row:BankRow) {
+  if(row.category||row.type!=='expense') return row.category;
+  const merchant=row.description.replace(/^(?:(?:DEBIT )?CARD PURCHASE|NETS(?: PURCHASE| QR)|POS PURCHASE|VISA(?: PURCHASE| DEBIT)|MASTERCARD PURCHASE)\s*[-:]*\s*/i,'');
+  if(/^(?:NTUC FAIRPRICE|FAIRPRICE|SHENG SIONG|COLD STORAGE)\b/i.test(merchant)) return 'groceries';
+  if(/^(?:SIMPLYGO|BUS\/MRT|TRANSITLINK|EZ-LINK)\b/i.test(merchant)) return 'transport';
+  if(/^(?:SINGTEL|STARHUB|SIMBA TELECOM)\b/i.test(merchant)) return 'telecom';
 }

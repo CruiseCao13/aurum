@@ -14,7 +14,7 @@ import {brokerScopes,postBrokerBatch} from '../finance/broker-posting.ts';
 import {brokerCashParser,brokerCorrections,brokerMappings} from '../finance/broker.ts';
 import {bankSource,bankRows,documentSchema,geometryBankParser,emptyEvidence,evidenceSchema,rowLocator,scanReviewSchema,stageBatch,validateEvidence,type Evidence,type EvidenceDocument} from '../finance/evidence.ts';
 import {confirmBatch,decide,exceptions,pendingBankOverlaps,resolveOverlap,undoBatch,undoDecision} from '../finance/reconciliation.ts';
-import {applyRule,disableRule,rememberRule,ruleBatchLimit,undoRuleRun} from '../finance/review.ts';
+import {applyRule,disableRule,rememberRule,ruleBatchLimit,suggestRule,undoRuleRun} from '../finance/review.ts';
 import {bankOverlap} from '../finance/bank-overlap.ts';
 import {acceptAnchor,canAnchor,cleanStatement} from '../finance/history.ts';
 import type {Book,JournalEvent} from '../finance/journal.ts';
@@ -34,17 +34,18 @@ export const legacySchema=stateSchema.omit({journal:true,evidence:true});
 export const stageSchema=z.strictObject({document:documentSchema,batch:z.string().min(1).max(100),
   mime,account:z.string().min(1).max(100).optional(),scanReview:scanReviewSchema.optional(),bytes:z.string().max(Math.ceil(maxUnifiedFileBytes/3)*4)});
 const overlaps=z.array(z.strictObject({id,choice:z.enum(['match','keep']),target:id.optional()})).max(100).optional();
+const suggested=z.array(z.strictObject({rule:id,locator:id})).min(1).max(ruleBatchLimit).optional();
 const actionSchema=z.discriminatedUnion('action',[
   z.strictObject({action:z.literal('confirm-payroll'),id,account:z.string().startsWith('account/').max(100),slip:payroll}),
   z.strictObject({action:z.literal('confirm-mapped'),id,mapping:mappingInput}),
   z.strictObject({action:z.literal('disable-broker-rule'),document:fileId,locator:id}),
-  z.strictObject({action:z.literal('confirm-bank'),id,edits:bankEdits,overlaps,includeOpening:z.boolean().optional()}),
+  z.strictObject({action:z.literal('confirm-bank'),id,edits:bankEdits,overlaps,suggested,includeOpening:z.boolean().optional()}),
   z.strictObject({action:z.literal('confirm-broker'),id,mappings:brokerMappings,edits:brokerCorrections.optional()}),
   z.strictObject({action:z.literal('apply-rule'),id,items:z.array(id).min(1).max(ruleBatchLimit)}),
   z.strictObject({action:z.literal('undo-rule-run'),id}),
   z.strictObject({action:z.literal('unmatch-transfer'),flow:id}),
   z.strictObject({action:z.literal('rematch-transfer'),keys:z.array(id).min(2).max(12)}),
-  z.strictObject({action:z.literal('confirm'),id,overlaps,includeOpening:z.boolean().optional()}),
+  z.strictObject({action:z.literal('confirm'),id,overlaps,suggested,includeOpening:z.boolean().optional()}),
   z.strictObject({action:z.enum(['reverse','anchor','undo','delete','disable-rule']),id}),
   z.strictObject({action:z.enum(['match-overlap','keep-overlap']),id,target:id.optional()}),
   z.strictObject({action:z.literal('resolve'),id,choice:z.enum(['expense','income','transfer','loan','defer']),counter:id.optional(),
@@ -353,6 +354,22 @@ export class UnifiedEvidence {
           }
         }
         await this.verifyBalancePosting(result.evidence,verifyBalanceBatch,result.book.events.slice(book.events.length));
+        if((item.action==='confirm'||item.action==='confirm-bank')&&item.suggested?.length) {
+          const batch=result.evidence.batches.find(entry=>entry.id===verifyBalanceBatch);
+          if(batch?.documents.length!==1) throw new Error('invalid_rule_preview');
+          // Recheck scope after overlap handling. Never change a prior ledger entry
+          // or classify a row merely because its locator appeared in the request.
+          const fresh=exceptions(result.book,result.evidence).filter(entry=>entry.document===batch.documents[0]&&
+            entry.event&&batch.events.includes(entry.event)&&entry.reason==='unknown');
+          const groups=new Map<string,Set<string>>();
+          for(const choice of item.suggested) {
+            const entry=fresh.find(candidate=>candidate.locator===choice.locator);
+            if(!entry?.row||suggestRule(result.evidence,entry.row)?.id!==choice.rule) continue;
+            if(!groups.has(choice.rule)) groups.set(choice.rule,new Set());
+            groups.get(choice.rule)!.add(entry.id);
+          }
+          for(const [rule,ids] of groups) result=applyRule(result.book,result.evidence,rule,[...ids],'rule-run/'+crypto.randomUUID(),at);
+        }
         // A first statement can establish a balance only after its movements have
         // reconciled. Commit the opening and the rows together or neither.
         if(includeOpening&&openingDoc?.report) {

@@ -37,8 +37,11 @@ function cashChange(values:string[],layout:NonNullable<ReturnType<typeof cashCol
 }
 
 const labels=new Map<string,NonNullable<BrokerageStatement['cash']>[number]['rows'][number]['kind']>([
+  ['funds deposited','deposit'],['fund deposit','deposit'],['bank deposit','deposit'],['deposit via fast','deposit'],
+  ['fund withdrawal','withdrawal'],['funds withdrawn','withdrawal'],['bank withdrawal','withdrawal'],
   ['cash deposit','deposit'],['deposit','deposit'],['cash withdrawal','withdrawal'],['withdrawal','withdrawal'],
   ['cash dividend','dividend'],['dividend','dividend'],['credit interest','interest'],['interest','interest'],
+  ['platform fee','fee'],['trading fee','fee'],['clearing fee','fee'],['dividend withholding tax','tax'],
   ['fee','fee'],['commission','fee'],['withholding tax','tax'],['tax','tax'],['buy','buy'],['sell','sell'],
   ['buy settlement','buy'],['sell settlement','sell'],['fx conversion','fx'],['currency exchange','fx']
 ]);

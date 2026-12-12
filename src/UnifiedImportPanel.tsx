@@ -40,6 +40,7 @@ const mimes:Record<string,string>={pdf:'application/pdf',csv:'text/csv',json:'ap
 
 export function UnifiedImportPanel({revision,refresh,zh,format,chart,newAccount,openStatus}:{revision:number;refresh:()=>Promise<void>;zh:boolean;format:(n:bigint,c:Currency)=>string;chart:JournalAccount[];newAccount?:()=>void;openStatus:()=>void}) {
   const [context,setContext]=useState<ReviewView|null>(null);
+  const [skipSuggestions,setSkipSuggestions]=useState<Record<string,boolean>>({});
   const [ruleSelection,setRuleSelection]=useState<Record<string,string[]>>({});
   const [transferKeys,setTransferKeys]=useState<string[]>([]);
   const [exchange,setExchange]=useState<SelectedExchange>();
@@ -377,6 +378,28 @@ export function UnifiedImportPanel({revision,refresh,zh,format,chart,newAccount,
       {doc.format==='pdf'&&!mappings[id]&&<ManualPayslipReview doc={doc.id} chart={chart} tr={tr} value={payslips[id]}
         save={value=>setPayslips(previous=>({...previous,[id]:value}))}/>}
     </>;
+  function suggestions(draft:Draft) {
+    if(!context||draft.doc.brokerage||!draft.doc.rows?.length||confirmed.has(draft.doc.id)) return [];
+    const account=selection(draft);
+    if(!account) return [];
+    return (preview(draft).rows??[]).flatMap((row,index)=>{
+      const rule=suggestRule(context.evidence,{...row,account:account.slice(8)});
+      return rule?[{rule:rule.id,locator:rowLocator(row,index),action:rule.action,row}]:[];
+    }).slice(0,ruleBatchLimit);
+  }
+  function suggestReview(draft:Draft) {
+    const proposed=suggestions(draft);
+    if(!proposed.length) return null;
+    return <div>
+      <label className="reset-agreement"><input type="checkbox" disabled={busy} checked={!skipSuggestions[draft.id]}
+        onChange={event=>setSkipSuggestions({...skipSuggestions,[draft.id]:!event.target.checked})}/>
+        {tr('Apply saved classifications','应用已确认的商户分类')} · {proposed.length}
+      </label>
+      {proposed.map(({row,action,locator})=><small key={locator} style={{display:'block'}}>
+        {row.posted} · {row.description} · {format(BigInt(row.amount),row.currency)} · {action==='income'?tr('Income','收入'):tr('Expense','支出')}
+      </small>)}
+    </div>;
+  }
   const confirmAction=(id:string,target=id)=>{
     if(payslips[id]) return {action:'confirm-payroll',id:target,...payslips[id]};
     if(mappings[id]) return {action:'confirm-mapped',id:target,mapping:mappings[id]};
@@ -386,9 +409,11 @@ export function UnifiedImportPanel({revision,refresh,zh,format,chart,newAccount,
       return choice?[{id:item.id,choice:choice==='keep'?'keep':'match',target:choice.startsWith('match/')?choice.slice(6):undefined}]:[];
     });
     const draft=drafts.find(item=>item.id===id);
+    const proposals=draft&&!skipSuggestions[id]?suggestions(draft).map(({rule,locator})=>({rule,locator})):[];
+    const suggested=proposals.length?proposals:undefined;
     const includeOpening=draft&&offerOpening(draft)&&openings[id]===selection(draft)?true:undefined;
-    return bankEdits[id]?.length?{action:'confirm-bank',id:target,edits:bankEdits[id],overlaps,includeOpening}:
-      {action:'confirm',id:target,overlaps,includeOpening};
+    return bankEdits[id]?.length?{action:'confirm-bank',id:target,edits:bankEdits[id],overlaps,includeOpening,suggested}:
+      {action:'confirm',id:target,overlaps,includeOpening,suggested};
   };
   function confirmDrafts() {
     void perform(async()=>{
@@ -558,6 +583,7 @@ export function UnifiedImportPanel({revision,refresh,zh,format,chart,newAccount,
         </>}
         {!draft.currencySource&&showMapper(draft.id,draft.doc,draft.source)}
         {bankReview(draft.id,draft.doc)}
+        {suggestReview(draft)}
         {overlapReview(draft.doc.id)}
         {rows(preview(draft),3)}
         {(draft.doc.rows?.length??0)>3&&<details className="unified-evidence-row">
@@ -702,6 +728,12 @@ export function UnifiedImportPanel({revision,refresh,zh,format,chart,newAccount,
           <ul>{match.rows.map(row=><li key={row.key}>{row.posted} · {chart.find(account=>account.id==='account/'+row.account)?.label??row.account} · {row.description} · {format(BigInt(row.amount),row.currency)}</li>)}</ul>
           <button className="secondary compact" disabled={busy} onClick={()=>action({action:'unmatch-transfer',flow:match.id})}>
             {tr('Undo this match','撤销这组匹配')}</button>
+        </div>)}
+        {context?.transfers?.suggestions?.map(pair=><div className="form" key={pair[0].key}>
+          <strong>{tr('Possible internal transfer','可能是账户间转账')}</strong>
+          {pair.map(row=><span key={row.key}>{row.posted} · {chart.find(item=>item.id==='account/'+row.account)?.label??row.account} · {row.description} · {format(BigInt(row.amount),row.currency)}</span>)}
+          <button className="secondary compact" disabled={busy} onClick={()=>action({action:'rematch-transfer',keys:pair.map(row=>row.key)})}>
+            {tr('Confirm this pair','确认这两笔属于同一转账')}</button>
         </div>)}
         {!!context?.transfers?.pending.length&&<fieldset>
           <legend>{tr('Choose entries for one transfer','选择属于同一笔转账的流水')}</legend>

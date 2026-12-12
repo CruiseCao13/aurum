@@ -56,3 +56,51 @@ export function planTransfers<T extends {row:BankRow}>(rows:T[],book:Book):Trans
   }
   return plans;
 }
+
+// A window and amount alone are enough to preselect a pair for review.
+// Do not break ties by file order or proximity. A reference match has priority.
+export function transferPairs<T extends {row:BankRow}>(items:T[],book:Book) {
+  const chart=new Map(book.accounts.map(account=>[account.id,account]));
+  const groups=new Map<string,T[]>();
+  const key=(row:BankRow,day:number,amount:bigint)=>[row.currency,day,amount].join('/');
+  const day=(row:BankRow)=>Date.parse(row.posted)/86400000;
+  for(const item of items) {
+    const row=item.row,account=chart.get(accountKey(row.account));
+    if(row.type!=='transfer'||row.review||row.fx||account?.role!=='asset'||account.currency!==row.currency||
+      account.ownership?.scope!=='included'||account.ownership.ppm!==1000000||account.ownership.beneficial!=='personal'||
+      account.profile?.archived||account.security||account.componentOf) continue;
+    const id=key(row,day(row),BigInt(row.amount));
+    const entries=groups.get(id)??[];
+    entries.push(item);
+    groups.set(id,entries);
+  }
+  function only(item:T) {
+    const value=BigInt(item.row.amount);
+    let pair:T|undefined;
+    for(let lag=0;lag<=3;lag++) {
+      const matches=groups.get(key(item.row,day(item.row)+(value<0n?lag:-lag),-value));
+      if(!matches?.length) continue;
+      if(matches.length>1||pair) return;
+      pair=matches[0];
+    }
+    return pair;
+  }
+  const pairs:{sent:T;received:T;namedBroker:boolean}[]=[];
+  for(const group of groups.values()) {
+    if(group.length!==1||BigInt(group[0].row.amount)>=0n) continue;
+    const sent=group[0],received=only(sent);
+    if(!received||only(received)!==sent) continue;
+    const a=sent.row,b=received.row;
+    if(a.account===b.account||a.transferRef&&b.transferRef&&a.transferRef!==b.transferRef) continue;
+    const named=(bank:BankRow,broker:BankRow)=>{
+      if(!/^(?:DBS|POSB|DBS\/POSB|OCBC)$/i.test(bank.institution)) return false;
+      const target=chart.get(accountKey(broker.account))!;
+      if((target.profile?.kind??target.ownership?.purpose)!=='investment') return false;
+      const tiger=/\bTIGER BROKERS?\b/i.test(bank.description),moomoo=/\b(?:MOOMOO|FUTU SG)\b/i.test(bank.description);
+      return tiger!==moomoo&&broker.institution.toLowerCase()===(tiger?'tiger':'moomoo')&&
+        (!target.profile?.institution||target.profile.institution.toLowerCase()===broker.institution.toLowerCase());
+    };
+    pairs.push({sent,received,namedBroker:named(a,b)||named(b,a)});
+  }
+  return pairs;
+}

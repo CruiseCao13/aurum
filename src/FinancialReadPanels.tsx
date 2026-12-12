@@ -152,7 +152,7 @@ function offsetMonth(day:string,shift:number) {
   return first.toISOString().slice(0,10);
 }
 function categoryLabel(value:string,zh:boolean) {
-  const map:Record<string,[string,string]>={education:['Education','教育'],health:['Health','健康'],
+  const map:Record<string,[string,string]>={groceries:['Groceries','超市采购'],transport:['Transport','交通'],telecom:['Telecom','通信'],education:['Education','教育'],health:['Health','健康'],
     'self-development':['Personal development','自我提升'],expense:['Other expenses','其他支出']};
   return map[value]?.[zh?1:0]??value;
 }

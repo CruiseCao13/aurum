@@ -427,6 +427,16 @@ test('classification rules apply only to selected pending evidence and can rever
     const expenses=async()=>(await (await send(vault,'/reports?from='+posted+'&to='+posted)).json()).currencies[0].expenses;
     assert.equal(await expenses(),'700');
     const run=(await info()).evidence.ruleRuns[0];
+    const another=bankHeader+'\n'+['MATCH','OTHER-NEW'].map((reference,i)=>
+      ['POSB','test',reference,posted,posted,'','SGD','-4.00','unknown',i?'Synthetic station':'Synthetic cafe','',''].join(',')).join('\n');
+    const next=await prepareEvidenceFile(new File([another],'next.csv'),at);
+    await mutate('/evidence/stage',{document:next.document,bytes:base64(new Uint8Array(next.bytes)),batch:'next',mime:'text/csv',account:account.id});
+    await mutate('/evidence/action',{action:'confirm',id:'next',suggested:[{rule:rule.id,locator:'R1'},{rule:rule.id,locator:'R2'}]});
+    assert.equal(await expenses(),'1100');
+    const second=(await info()).evidence.ruleRuns[1];
+    assert.equal(second.decisions.length,1);
+    await mutate('/evidence/action',{action:'undo-rule-run',id:second.id});
+    assert.equal(await expenses(),'700');
     await mutate('/evidence/action',{action:'disable-rule',id:rule.id});
     await mutate('/evidence/action',{action:'undo-rule-run',id:run.id});
     assert.equal(await expenses(),'150');

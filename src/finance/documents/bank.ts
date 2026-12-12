@@ -1,3 +1,4 @@
+import {classify} from './bank-common.ts';
 import type {BankRow,EvidenceDocument} from '../evidence.ts';
 import {amount,calendar,cellsFor,columns,documentMoment,field,lineText,period,timeZone} from './layout.ts';
 import {UnsupportedLayout,type TextLine} from './pdf-text.ts';
@@ -60,7 +61,7 @@ export function bankStatement(lines:TextLine[]):ExtractedDocument {
     const type = transfer?'transfer':/^(?:GIRO )?SALARY\b/i.test(description) && signed > 0n ? 'salary' :
       /^INTEREST\b/i.test(description) && signed > 0n ? 'interest' :
       /^CARD REFUND\b/i.test(description) && signed > 0n ? 'refund' :
-      /^(?:CARD PURCHASE|DEBIT CARD PURCHASE)\b/i.test(description) && signed < 0n ? 'expense' : 'unknown';
+      /^(?:CARD PURCHASE|DEBIT CARD PURCHASE)\b/i.test(description) && signed < 0n ? 'expense' : classify(description,signed);
     rows.push({institution,account,reference,activity,posted:booking,booking:'instant' in booked?booked:undefined,value:value ? calendar(value) : undefined,
       currency,amount:String(signed),balance:String(running),type,description,
       counterparty:transfer?explicit[2]:undefined,transferRef:transfer?explicit[3]:undefined,location:{page,row,y:Math.round(line.y)}});
