@@ -415,42 +415,60 @@ export function UnifiedImportPanel({revision,refresh,zh,format,chart,newAccount,
     return bankEdits[id]?.length?{action:'confirm-bank',id:target,edits:bankEdits[id],overlaps,includeOpening,suggested}:
       {action:'confirm',id:target,overlaps,includeOpening,suggested};
   };
+  function readyToSubmit(item:Draft) {
+    if(item.currencySource&&!item.doc.rows||item.doc.extraction&&!checkedScan(item)) return false;
+    if(brokerTargets(item.doc).length) return brokerReady(item.id,item.doc);
+    return !single(item.doc)||!!knownSource(item)||!!selection(item)||!!context?.evidence.batches.some(batch=>batch.id===item.id);
+  }
+  const readyDrafts=drafts.filter(readyToSubmit);
   function confirmDrafts() {
     void perform(async()=>{
       let nextRevision=revision,stored=0,skipped=0;
       const submitted=new Set<string>();
       const done=new Set<string>();
+      const issues:string[]=[];
+      const held=new Set<string>();
       try {
-        for(const draft of drafts) {
-          const prior=context?.evidence.batches.find(batch=>batch.id===draft.id||hasMapping(draft.id)&&batch.documents.includes(draft.doc.id));
-          const target=prior?.id??draft.id;
-          const isBroker=brokerTargets(draft.doc).length>0;
-          if(!prior) {
-            const account=!isBroker&&single(draft.doc)?selection(draft):undefined;
-            if(!isBroker&&single(draft.doc)&&!account&&!knownSource(draft)) throw new LedgerHttpError(422,'statement_account_mismatch');
-            const scanReview=checkedScan(draft);
-            if(draft.doc.extraction&&!scanReview) throw new LedgerHttpError(422,'scan_review_required');
-            setMessage((isLocalLedger()?tr('Saving on this device…','正在本机加密保存…'):tr('Encrypting and uploading…','正在加密上传…'))+' '+draft.doc.name);
-            try {
-              const result=await unifiedWrite('evidence/stage',nextRevision,{batch:draft.id,mime:draft.mime,account:account||undefined,
-                document:draft.doc,scanReview,bytes:encode(draft.bytes)});
-              nextRevision=result.revision;
-              if(result.attached||knownSource(draft)) {stored++;done.add(draft.id);continue;}
-            } catch(error) {
-              if(!(error instanceof LedgerHttpError&&error.code==='duplicate_original')) throw error;
-              skipped++;
-              done.add(draft.id);
-              continue;
+        for(const draft of readyDrafts) {
+          const targetAccount=selection(draft);
+          if(targetAccount&&held.has(targetAccount)) continue;
+          try {
+            const prior=context?.evidence.batches.find(batch=>batch.id===draft.id||hasMapping(draft.id)&&batch.documents.includes(draft.doc.id));
+            const target=prior?.id??draft.id;
+            const isBroker=brokerTargets(draft.doc).length>0;
+            if(!prior) {
+              const account=!isBroker&&single(draft.doc)?selection(draft):undefined;
+              if(!isBroker&&single(draft.doc)&&!account&&!knownSource(draft)) throw new LedgerHttpError(422,'statement_account_mismatch');
+              const scanReview=checkedScan(draft);
+              if(draft.doc.extraction&&!scanReview) throw new LedgerHttpError(422,'scan_review_required');
+              setMessage((isLocalLedger()?tr('Saving on this device…','正在本机加密保存…'):tr('Encrypting and uploading…','正在加密上传…'))+' '+draft.doc.name);
+              try {
+                const result=await unifiedWrite('evidence/stage',nextRevision,{batch:draft.id,mime:draft.mime,account:account||undefined,
+                  document:draft.doc,scanReview,bytes:encode(draft.bytes)});
+                nextRevision=result.revision;
+                if(result.attached||knownSource(draft)) {stored++;done.add(draft.id);continue;}
+              } catch(error) {
+                if(!(error instanceof LedgerHttpError&&error.code==='duplicate_original')) throw error;
+                skipped++;
+                done.add(draft.id);
+                continue;
+              }
             }
+            if(!prior||prior.status==='pending'||hasMapping(draft.id)&&prior.status==='confirmed') {
+              setMessage(tr('Confirming in the ledger…','正在确认入账…')+' '+draft.doc.name);
+              const result=await unifiedWrite('evidence/action',nextRevision,isBroker?brokerAction(draft.id,draft.doc):confirmAction(draft.id,target));
+              nextRevision=result.revision;
+            }
+            if(prior?.status==='reversed') skipped++;
+            else submitted.add(target);
+            done.add(draft.id);
+          } catch(error) {
+            // A validation failure leaves this file pending. Later months of
+            // the same account must not jump over a missing statement.
+            if(!(error instanceof LedgerHttpError&&error.status===422)||readyDrafts.length===1) throw error;
+            if(targetAccount) held.add(targetAccount);
+            issues.push(draft.doc.name+' · '+describeLedgerError(error,zh));
           }
-          if(!prior||prior.status==='pending'||hasMapping(draft.id)&&prior.status==='confirmed') {
-            setMessage(tr('Confirming in the ledger…','正在确认入账…')+' '+draft.doc.name);
-            const result=await unifiedWrite('evidence/action',nextRevision,isBroker?brokerAction(draft.id,draft.doc):confirmAction(draft.id,target));
-            nextRevision=result.revision;
-          }
-          if(prior?.status==='reversed') skipped++;
-          else submitted.add(target);
-          done.add(draft.id);
         }
       } catch(error) {
         if(done.size&&!(error instanceof LedgerHttpError&&error.code==='revision_conflict')) {
@@ -474,6 +492,7 @@ export function UnifiedImportPanel({revision,refresh,zh,format,chart,newAccount,
         setMessage(tr('Files were processed. Reload to verify posting results.','文件已处理，请刷新核对入账结果。'));
         return;
       }
+      if(issues.length) setFailed(issues.join('\n'));
       const batches=latest.evidence.batches.filter(batch=>submitted.has(batch.id));
       const posted=batches.filter(batch=>batch.events.length>0).length;
       stored+=batches.length-posted;
@@ -591,8 +610,11 @@ export function UnifiedImportPanel({revision,refresh,zh,format,chart,newAccount,
           {rows({...draft.doc,rows:preview(draft).rows?.slice(3)},1000)}
         </details>}
       </div>)}
-      <button className="primary" onClick={confirmDrafts} disabled={busy||drafts.some(item=>item.currencySource&&!item.doc.rows)||drafts.some(draft=>draft.doc.extraction&&!checkedScan(draft))||drafts.some(draft=>!brokerReady(draft.id,draft.doc))||drafts.some(draft=>!brokerTargets(draft.doc).length&&single(draft.doc)&&!knownSource(draft)&&!selection(draft)&&
-        !context?.evidence.batches.some(batch=>batch.id===draft.id))}>{drafts.every(draft=>!draft.currencySource&&draft.doc.status==='unsupported'&&!hasMapping(draft.id))?
+      {readyDrafts.length<drafts.length&&<p role="status" className="muted">
+        {tr('Ready to import','可确认')} {readyDrafts.length} · {tr('Waiting for review','待核对')} {drafts.length-readyDrafts.length}
+      </p>}
+      <button className="primary" onClick={confirmDrafts} disabled={busy||!readyDrafts.length}>{readyDrafts.length>0&&readyDrafts.length<drafts.length?
+        tr('Confirm ready files','确认已就绪的文件'):drafts.every(draft=>!draft.currencySource&&draft.doc.status==='unsupported'&&!hasMapping(draft.id))?
           tr('Save originals','保存原件'):tr('Confirm import','确认导入')}</button>
     </div>}
     {!!context?.evidence.batches.length&&<h3 className="section-title">{tr('Statement history','账单记录')}</h3>}

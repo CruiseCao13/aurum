@@ -116,6 +116,114 @@ test('D1 Worker authentication, migration, guarded batches, replay, recovery and
       assert.equal(response.status,status,raw);
       return JSON.parse(raw);
     }
+  async function monthlyFlow() {
+    const folder='monthly-browser';
+    migrate(folder);
+    let live=boot(folder,fileKey,'f1',true);
+    await live.ready;
+    const {chromium,expect}=await import('@playwright/test');
+    const packaged=process.env.AURUM_BUILD_CHROMIUM?(await import('@sparticuz/chromium')).default:null;
+    const browser=await chromium.launch({executablePath:packaged?await packaged.executablePath():process.env.CHROMIUM_PATH});
+    const out=process.env.EVIDENCE_DIR??'test-results/unified';
+    mkdirSync(out,{recursive:true});
+    const open=async mobile=>{
+      const context=await browser.newContext({viewport:mobile?{width:390,height:844}:{width:1280,height:900},isMobile:mobile,
+        hasTouch:mobile,extraHTTPHeaders:headers(),locale:'en-SG',reducedMotion:'reduce'});
+      const page=await context.newPage();
+      page.setDefaultTimeout(12000);
+      await page.clock.setFixedTime(new Date('2026-11-27T10:00:00Z'));
+      await page.goto(host);
+      await page.getByRole('navigation').waitFor();
+      return page;
+    };
+    const nav=(page,name)=>page.getByRole('navigation').getByRole('link',{name,exact:true}).click();
+    const button=(page,name)=>page.getByRole('button',{name,exact:true});
+    const evidence=()=>okResponse(get7(live,'evidence'));
+    const okResponse=async response=>ok(await response);
+    const report=()=>okResponse(get7(live,'reports?from=2026-10-01&to=2026-10-31'));
+    const file='tests/fixtures/autofill/';
+    try {
+      const phone=await open(true);
+      const other=await open(false);
+      const requests=[];
+      phone.on('request',req=>{
+        if(req.method()==='POST'&&new URL(req.url()).pathname.startsWith('/api/v2/')) {
+          requests.push({url:new URL(req.url()).pathname,leak:!!req.postData()?.includes('test-only-123')});
+        }
+      });
+      await button(phone,'Add your first account').click();
+      const sheet=phone.getByRole('dialog');
+      const accounts=['Daily POSB','Second OCBC','Tiger Cash','Moomoo Cash'];
+      for(const [index,name] of accounts.entries()) {
+        if(index) {await nav(phone,'Assets');await button(phone,'Add account').click();}
+        if(index>=2) {
+          await sheet.getByLabel('Institution',{exact:true}).selectOption(index===2?'Tiger':'Moomoo');
+          await sheet.getByLabel('Currency',{exact:true}).selectOption('USD');
+        }
+        await sheet.getByLabel('Account name').fill(name);
+        await button(sheet,'Save account').click();
+        await sheet.waitFor({state:'hidden'});
+      }
+      await nav(phone,'Capture');
+      const count=requests.length;
+      const picker=phone.getByLabel('Choose files',{exact:true});
+      await picker.setInputFiles([file+'payroll.pdf',file+'tiger.pdf','tests/fixtures/monthly/ocbc.csv',file+'locked-bank.pdf',file+'moomoo.pdf']);
+      await sheet.getByLabel('PDF password').fill('test-only-123');
+      await button(sheet,'Unlock and read').click();
+      const draft=name=>phone.locator('.draft-file').filter({hasText:name});
+      await draft('locked-bank.pdf').getByLabel('Statement account').selectOption({label:accounts[0]+' · SGD'});
+      await draft('locked-bank.pdf').getByLabel(/Use the printed opening/).check();
+      await expect(draft('payroll.pdf').getByLabel('Receiving account').locator('option:checked')).toContainText(accounts[0]);
+      await draft('ocbc.csv').getByLabel('Statement account').selectOption({label:accounts[1]+' · SGD'});
+      await draft('tiger.pdf').getByLabel('Brokerage cash account').selectOption({label:accounts[2]});
+      await expect(button(phone,'Confirm ready files')).toBeEnabled();
+      await draft('moomoo.pdf').getByLabel('Brokerage cash account').selectOption({label:accounts[3]});
+      assert.equal(await phone.evaluate(()=>document.documentElement.scrollWidth-document.documentElement.clientWidth),0);
+      assert.equal(requests.length,count);
+      await button(phone,'Confirm import').click();
+      await expect(phone.locator('.statement-status')).toContainText('Confirmed statements: 4',{timeout:35000});
+      assert.ok(!requests.some(request=>request.leak));
+      const initial=await report();
+      const sgd=initial.currencies.find(row=>row.currency==='SGD');
+      assert.deepEqual([sgd.assets,sgd.salary,sgd.expenses],['180924','174842','4356']);
+      assert.equal(initial.currencies.find(row=>row.currency==='USD').assets,'1370');
+      assert.equal(initial.payroll[0].totals.overtime,'4875');
+      const index=await evidence();
+      assert.equal(index.originals.length,5);
+      const locked=index.evidence.documents.find(item=>item.name==='locked-bank.pdf');
+      assert.deepEqual(Buffer.from(await (await get7(live,'evidence/originals/'+locked.id)).arrayBuffer()),readFileSync(file+'locked-bank.pdf'));
+      await other.evaluate(()=>window.dispatchEvent(new Event('focus')));
+      await expect(other.getByText(accounts[0],{exact:true}).first()).toBeVisible();
+      await button(other,'Personal statement').click();
+      const dialog=other.getByRole('dialog');
+      await dialog.locator('select:has(option[value=lastMonth])').selectOption('lastMonth');
+      await button(dialog,'Generate statement').click();
+      await dialog.getByText(/Salary breakdown/).click();
+      await expect(dialog).toContainText('3.25');
+      await expect(dialog).toContainText('2026-09');
+      await dialog.screenshot({path:join(out,'monthly-salary.png')});
+      await picker.setInputFiles(file+'bank.pdf');
+      await button(phone,'Confirm import').click();
+      await expect(phone.locator('.statement-status')).toContainText('No new ledger entries');
+      assert.deepEqual((await report()).currencies,initial.currencies);
+      await other.context().close();await phone.context().close();
+      await live.dispose();running.delete(live);
+      live=boot(folder,fileKey,'f1',true);
+      await live.ready;
+      const fresh=await open(true);
+      await nav(fresh,'Assets');
+      await expect(fresh.getByText(accounts[0],{exact:true}).first()).toBeVisible();
+      await expect(fresh.locator('main')).toContainText('451.54');
+      assert.deepEqual((await report()).currencies,initial.currencies);
+      assert.equal((await evidence()).originals.length,6);
+      await fresh.context().close();
+      console.log('Five-file monthly import, separate browser profiles, encrypted originals, stable totals and server restart verified.');
+    } finally {
+      await browser.close();
+      await live.dispose();running.delete(live);
+    }
+  }
+
   async function productFlow() {
       const productKeys=join(temporary,'product-keys.json');
       writeFileSync(productKeys,JSON.stringify({b1:backupKey}),{mode:0o600});
@@ -801,6 +909,7 @@ test('D1 Worker authentication, migration, guarded batches, replay, recovery and
 
   try {
     execFileSync('./node_modules/.bin/esbuild',['tests/cloud-worker.ts','--bundle','--format=esm','--platform=browser','--outfile='+sandbox],{stdio:'pipe'});
+    if(process.env.AURUM_MONTHLY_ONLY) {await monthlyFlow();return;}
     if(process.env.AURUM_PRODUCT_ONLY) {await productFlow();return;}
     migrate('source');
     migrate('source');
@@ -1165,7 +1274,7 @@ test('D1 Worker authentication, migration, guarded batches, replay, recovery and
     console.log('Sequential/repeated D1 migrations, failed migration rollback and compressed evidence recovery passed.');
     console.log('Unified V1 migration, historical FX transit, authenticated PDF original, repeat import, timed large CSV, cross-account FX, report and segmented original recovery passed.');
 
-    if(process.env.AURUM_UNIFIED_BROWSER) await productFlow();
+    if(process.env.AURUM_UNIFIED_BROWSER) {await monthlyFlow();await productFlow();}
 
     if(process.env.AURUM_CLOUD_BROWSER) {
       migrate('browser');

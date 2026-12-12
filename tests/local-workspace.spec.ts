@@ -328,3 +328,35 @@ test('unlock and import a statement with its payslip, check the opening, then re
   await expect(page.locator('.net-number')).toContainText('451.54');
   assertNoRequests(sent);
 });
+
+test('native CSV with an unstated currency posts only after account selection, leaving other drafts for review',async({page})=>{
+  await page.clock.setFixedTime(new Date('2026-11-27T10:00:00Z'));
+  await page.goto('/?ledger=local');
+  await page.getByLabel('Ledger password',{exact:true}).fill(password);
+  await page.getByLabel('Repeat ledger password').fill(password);
+  await page.getByRole('button',{name:'Create private ledger'}).click();
+  await page.getByRole('button',{name:'Add your first account'}).click();
+  const form=page.getByRole('dialog');
+  await form.getByLabel('Account name').fill('Daily POSB');
+  await form.getByRole('button',{name:'Save account'}).click();
+  await nav(page,'Capture');
+  const picker=page.getByLabel('Choose files',{exact:true});
+  await picker.setInputFiles(['tests/fixtures/monthly/posb.csv','tests/fixtures/monthly/ocbc.csv']);
+  const posb=page.locator('.draft-file').filter({hasText:'posb.csv'});
+  const ocbc=page.locator('.draft-file').filter({hasText:'ocbc.csv'});
+  await expect(posb).toContainText('No currency in the export');
+  await expect(page.getByRole('button',{name:'Confirm import',exact:true})).toBeDisabled();
+  await posb.getByLabel('Statement account').selectOption({label:'Daily POSB · SGD'});
+  await expect(posb).toContainText('3 transactions');
+  await page.getByRole('button',{name:'Confirm ready files'}).click();
+  await expect(page.locator('.statement-status')).toContainText('Confirmed statements: 1');
+  await expect(ocbc).toBeVisible();
+  await expect(posb).toHaveCount(0);
+  await ocbc.getByRole('button',{name:'Remove',exact:true}).click();
+  await picker.setInputFiles('tests/fixtures/monthly/posb.csv');
+  await expect(posb.getByLabel('Statement account').locator('option:checked')).toContainText('Daily POSB');
+  await page.getByRole('button',{name:'Confirm import',exact:true}).click();
+  await expect(page.locator('.statement-status')).toContainText('Duplicates or withdrawn: 1');
+  await nav(page,'Overview');
+  await expect(page.locator('.net-number')).toContainText('349.35');
+});

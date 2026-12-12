@@ -20,7 +20,7 @@ export function PayrollReport({data,format,tr,masked}:{data:PayBreakdown;format:
     </>;
   };
   return <details className="unified-evidence-row">
-    <summary>{tr('Salary breakdown','工资构成')} · {data.currency} · {data.payments} {tr('linked payments','笔已匹配')}</summary>
+    <summary>{tr('Salary breakdown','工资构成')} · {data.currency} · {data.payments} {tr(data.payments===1?'linked payment':'linked payments','笔已匹配')}</summary>
     <p className="muted">{tr('Includes only linked payslips for salary credited in this period.','仅展示本期银行到账且已匹配工资单的明细。')}</p>
     {(data.unmatched>0||data.conflicts>0)&&<p className="message">{tr('Waiting for payment match','待匹配')} {data.unmatched} · {tr('Conflicts excluded','冲突已排除')} {data.conflicts}</p>}
     {data.payments>0&&<>
