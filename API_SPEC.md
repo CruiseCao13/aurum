@@ -57,6 +57,8 @@ Normalized CSV retains optional supplied activity, booking and settlement timest
 
 ## V0.6-alpha.1 导入与报表
 
+`GET /api/v2/evidence` 在 `transfers.suggestions` 之外增加 `transfers.alternatives`。每个对象的 `sent` 和 `receipts[]` 引用 `pending` 中的流水键。`truncated` 表示候选显示不完整。只有用户明确选择后才提交 `rematch-transfer`，已配对的键不可重复使用。客户端兼容没有该数组的早期响应。消费批量核对沿用每份文件的 `purchases`，`vending` 表示自动售货机。
+
 `/api/v2/evidence` 与写入动作通过已索引的来源键及相关撤销/修正记录构造匹配上下文。月结单对账通过每日投影重建区间余额，提交时仍检查全局资金在途余额。5,000 笔事件的全局拒绝已移除。证据文档继续受每批 30 个文件、每份 2 MiB 和 250 行，以及工作区 1,500,000 字节元数据上限约束。
 
 `/api/v2/reports` 从按日、原币、流量类型和分类增量累加的投影读取新事件。迁移 0005 固定旧账本序列边界，报表按序分页重放范围内的旧前缀。前后比较读到不同账本修订号时返回冲突或隐藏比较。结果新增原币工资、已入账交易实现收益、财富期初/变化/余项，以及独立的券商凭证分析。缺证据的结果使用空值。同步重放大型旧前缀仍需远端额度验收，未来可用可暂停的增量回填代替。

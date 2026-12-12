@@ -498,6 +498,9 @@ html[lang=zh-Hans] .finance-heading h1,html[lang=zh-Hans] .section-heading h2 {l
 .draft-file .draft-heading button {flex-shrink:0}
 
 .purchase-review {min-width:0}
+.statement-preview > .purchase-review,.statement-preview > .transfer-candidates {padding-inline:.2rem}
+.purchase-review > .form,.transfer-candidates > .form,.transfer-candidates .purchase-group {padding-inline:0;min-width:0}
+.transfer-candidates .purchase-group p {margin:.25rem 0;overflow-wrap:anywhere}
 .purchase-group {padding-block-start:.75rem;border-top:1px solid var(--line);min-width:0}
 .purchase-group small {display:block;margin-block:.3rem;color:var(--muted)}
 .purchase-group ul {padding-inline-start:1rem}

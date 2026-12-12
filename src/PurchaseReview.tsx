@@ -21,8 +21,11 @@ export function PurchaseReview({docs,tr,rules,changes,change,busy,format}:{docs:
   const query=search.normalize('NFKC').trim().toUpperCase();
   const visible=groups.filter(g=>(filter==='all'||filter==='changed'&&changes.has(g.key)||
     filter==='missing'&&!g.category&&!changes.has(g.key)||filter==='repeat'&&g.entries.length>1)&&g.name.includes(query));
-  const counts=(list:typeof groups)=>tr(list.length+' merchant'+(list.length===1?'':'s')+' · '+rows(list)+' purchase'+(rows(list)===1?'':'s'),
-    list.length+' 个商户 · '+rows(list)+' 笔消费');
+  function counts(list:typeof groups) {
+    const total=rows(list);
+    return tr(list.length+' merchant'+(list.length===1?'':'s')+' · '+total+' purchase'+(total===1?'':'s'),
+      list.length+' 个商户 · '+total+' 笔消费');
+  }
   return <details className="unified-evidence-row purchase-review" onToggle={e=>setOpen(e.currentTarget.open)}>
     <summary>{tr('Purchase categories','消费分类')} · {counts(groups)}
       <small>{docs.length>1&&tr('Across the selected files · ','合并核对本批文件 · ')}
@@ -56,7 +59,7 @@ export function PurchaseReview({docs,tr,rules,changes,change,busy,format}:{docs:
           {changes.has(key)&&<button type="button" className="text-action" disabled={busy}
             onClick={()=>change(key)}>{tr('Undo edit','撤销更改')}</button>}
           <details>
-            <summary>{first.institution} · {first.currency} · {format(total,first.currency)} · {tr('See entries','查看明细')}</summary>
+            <summary>{first.institution} · {format(total,first.currency)} · {tr('See entries','查看明细')}</summary>
             <ul>{entries.map(({doc,row,index})=><li key={doc.id+'/'+index}>
               <strong>{row.posted} · {format(BigInt(row.amount),row.currency)}</strong>
               <small dir="auto">{doc.name} · {row.location?'P'+row.location.page+' R'+row.location.row:'#'+(index+1)}</small>
