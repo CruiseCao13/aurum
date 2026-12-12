@@ -31,7 +31,7 @@ export const originalRecord=z.strictObject({
   id:fileId,mime,size:z.number().int().min(1).max(maxUnifiedFileBytes),stored_at:z.iso.datetime()
 });
 export const legacySchema=stateSchema.omit({journal:true,evidence:true});
-export const stageSchema=z.strictObject({document:documentSchema,batch:z.string().min(1).max(100),
+export const stageSchema=z.strictObject({acceptAllocation:z.literal(true).optional(),document:documentSchema,batch:z.string().min(1).max(100),
   mime,account:z.string().min(1).max(100).optional(),scanReview:scanReviewSchema.optional(),bytes:z.string().max(Math.ceil(maxUnifiedFileBytes/3)*4)});
 const overlaps=z.array(z.strictObject({id,choice:z.enum(['match','keep']),target:id.optional()})).max(100).optional();
 const suggested=z.array(z.strictObject({rule:id,locator:id})).min(1).max(ruleBatchLimit).optional();
@@ -133,6 +133,8 @@ export class UnifiedEvidence {
     if(!input.success) throw new HttpError(422,'invalid_evidence');
     const {batch,mime,account,scanReview}=input.data;
     const draft=input.data.document;
+    if(draft.rows?.some(row=>row.allocation)&&(!input.data.acceptAllocation||!cleanStatement(draft)))
+      throw new HttpError(422,'invalid_evidence');
     if(draft.parser===nativeBankParser&&(mime!=='text/csv'||!account)) throw new HttpError(422,'invalid_evidence');
     if(draft.exchange||draft.mappingProof||draft.parser===manualParser||draft.bankCorrections||draft.brokerMappings||draft.brokerCorrections||draft.parser==='broker-booked-v1'||draft.scanReview||draft.rows?.some(row=>row.review||row.category||
       ![geometryBankParser,brokerCashParser,nativeBankParser].includes(draft.parser)&&(row.observedBalance!==undefined||row.referenceKind))) throw new HttpError(422,'invalid_evidence');

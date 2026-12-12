@@ -1,3 +1,4 @@
+import {BankDateError} from './documents/bank-dates.ts';
 import {bankExport,bindBankExport,type BankExport} from './documents/bank-csv.ts';
 import {assertMapping,manualParser,mappingProof} from './manual-mapping.ts';
 import {csvStructure,pdfStructure,type ImportTrace} from './import-diagnostics.ts';
@@ -28,7 +29,7 @@ export type BankEdits=z.infer<typeof bankEdits>;
 const accountCurrency = z.enum(currencies);
 const row = z.strictObject({
   institution:identifier, account:identifier, sourceAccount:identifier.optional(), reference:identifier, activity:moment.optional(),
-  posted:date, booking:moment.optional(), settled:moment.optional(), value:date.optional(), currency:accountCurrency, amount:minor.refine(value => BigInt(value) !== 0n),
+  posted:date, dateFix:z.enum(['date','activity','value']).optional(),allocation:z.literal('period-start').optional(), booking:moment.optional(), settled:moment.optional(), value:date.optional(), currency:accountCurrency, amount:minor.refine(value => BigInt(value) !== 0n),
   type:z.enum(['salary','interest','income','expense','transfer','unknown','refund','dividend','fee','tax']),
   referenceKind:z.literal('observed').optional(),balance:minor.optional(),observedBalance:minor.optional(),category:identifier.optional(),review:z.literal('overlap').optional(),
   fx:z.strictObject({rate:decimal.refine(value => exactDecimal(value).coefficient > 0n),source:identifier}).optional(),
@@ -99,7 +100,7 @@ export type EvidenceBatch = Evidence['batches'][number];
 export const emptyEvidence = (): Evidence => ({version:1,documents:[],batches:[],links:[],decisions:[]});
 export const geometryBankParser='sg-bank-columns-v2';
 export const maxEvidenceFile = 4*1024*1024;
-export const maxBatchFiles = 10;
+export const maxBatchFiles = 24;
 export const bankHeader = 'institution,account_id,reference,activity_date,posted_date,value_date,currency,amount,type,description,counterparty,transfer_ref';
 export const bankSource = (item:Pick<BankRow,'institution'|'account'|'sourceAccount'|'reference'>) => 'bank/'+JSON.stringify([item.institution,item.sourceAccount??item.account,item.reference]);
 
@@ -152,7 +153,7 @@ export type EvidenceScan=(format:'pdf'|'image',bytes:ArrayBuffer,password?:strin
 export type PdfReviewReason='account'|'period'|'currency'|'amount'|'payroll'|'table'|'summary'|'columns';
 function reviewReason(code:string):PdfReviewReason {
   if(/StatementAccount|BankSections/.test(code)) return 'account';
-  if(/StatementPeriod|DocumentDate|BookingDate/.test(code)) return 'period';
+  if(/StatementPeriod|DocumentDate|BookingDate|StatementRowDate/.test(code)) return 'period';
   if(/Currency/.test(code)) return 'currency';
   if(/Amount|Direction|StatementBalance|StatementOpening|StatementClosing/.test(code)) return 'amount';
   if(/Payslip|Payroll/.test(code)) return 'payroll';
@@ -167,9 +168,10 @@ async function beforeDeadline<T>(work:Promise<T>,ms:number,code:string) {
   })]);} finally {clearTimeout(timer);}
 }
 
+export type DateRetry=(dates:string[])=>Promise<EvidenceDocument>;
 export async function prepareEvidenceFile(file:EvidenceFile,at:string,step:(step:EvidenceReadStep)=>void=()=>{},
   known:ReadonlySet<string>=new Set(),ocr?:EvidenceScan,trace?:ImportTrace,capture?:(rows:string[][])=>void,
-  requestPassword?:RequestPdfPassword):Promise<{bytes:ArrayBuffer;digest:string;document:EvidenceDocument|null;scan?:ScanPreview;reason?:PdfReviewReason;currencySource?:BankExport;bankCandidate?:EvidenceDocument}> {
+  requestPassword?:RequestPdfPassword):Promise<{bytes:ArrayBuffer;digest:string;document:EvidenceDocument|null;scan?:ScanPreview;reason?:PdfReviewReason;dateReview?:BankDateError;retryDates?:DateRetry;currencySource?:BankExport;bankCandidate?:EvidenceDocument}> {
   if (!file.size || file.size > maxEvidenceFile) throw new EvidenceReadError('file_size');
   step('read');
   let bytes:ArrayBuffer;
@@ -184,6 +186,7 @@ export async function prepareEvidenceFile(file:EvidenceFile,at:string,step:(step
     const prefix = new TextDecoder().decode(bytes.slice(0,12));
     const base = {id:digest,name:file.name.slice(0,200),importedAt:at};
     let document:EvidenceDocument;
+    let dateReview:BankDateError|undefined,retryDates:DateRetry|undefined;
     let scan:ScanPreview|undefined,reason:PdfReviewReason|undefined,bankCandidate:EvidenceDocument|undefined;
     const tryScan=async (run:()=>Promise<ScanSummary>)=>{
       step('ocr');
@@ -217,7 +220,31 @@ export async function prepareEvidenceFile(file:EvidenceFile,at:string,step:(step
           capture?.(lines.map(line=>line.cells.map(cell=>cell.text)));
         }:undefined,trace?count=>{trace.pages=count;}:undefined,{password,digest}).catch(error=>{
           const code=error instanceof Error?error.message:'';
-          if(capture&&readable) {reason=reviewReason(code);return null;}
+          if(capture&&readable) {
+            reason=reviewReason(code);
+            if(error instanceof BankDateError) {
+              dateReview=error;
+              // Re-run the entire table locally. Neither password nor extracted
+              // text is part of the uploaded document or diagnostic download.
+              retryDates=async dates=>{
+                const {geometryBankStatement,protectBankAccount}=await import('./documents/bank-layout.ts');
+                const {cleanStatement}=await import('./history.ts');
+                if(dates.length!==error.issues.length) throw new Error('invalidDocumentDate');
+                const fixes=new Map(error.issues.map(({page,line,field},i)=>[page+':'+line,{field,date:dates[i]}]));
+                const parsed=await protectBankAccount(geometryBankStatement(source,false,fixes));
+                const doc=documentSchema.parse({...base,...parsed,format:'pdf',status:'parsed'});
+                if(!cleanStatement(doc)||doc.rows?.filter(row=>row.dateFix).length!==dates.length)
+                  throw new Error('statement_reconciliation_failed');
+                return doc;
+              };
+            }
+            if(trace&&reason==='period') {
+              trace.dateIssues=dateReview?.issues;
+              if(['missingStatementPeriod','invalidStatementPeriod','ambiguousStatementPeriod','invalidStatementBookingDate',
+                'invalidDocumentDate','missingStatementRowDate'].includes(code)) trace.dateRule=code;
+            }
+            return null;
+          }
           throw new EvidenceReadError(code==='pdfWorkerFailed'?'pdf_start_failed':code==='documentTimeout'?'pdf_timeout':
             code==='documentTooLong'?'pdf_limit':error?.name==='PasswordException'?'pdf_password':
             /(?:Statement|DocumentDate|DocumentAmount|DocumentHeader|DocumentTime|BankSections|TableCell)/.test(code)?'pdf_bank_layout':'pdf_invalid');
@@ -280,7 +307,7 @@ export async function prepareEvidenceFile(file:EvidenceFile,at:string,step:(step
       const parsed=await extractScan(scan.summary.lines);
       if(parsed) document={...document,...parsed,extraction:'ocr',status:'parsed'};
     }
-    return {bytes,digest,document:documentSchema.parse(document),scan,reason,currencySource,bankCandidate};
+    return {bytes,digest,document:documentSchema.parse(document),scan,reason,dateReview,retryDates,currencySource,bankCandidate};
   } catch(error) {
     throw error instanceof EvidenceReadError?error:new EvidenceReadError('file_layout_invalid');
   }
@@ -346,6 +373,10 @@ export function validateEvidence(raw:unknown,book:Book): Evidence {
         (document.mappingProof.grade==='balance')!==Boolean(document.report&&document.statementCheck)) throw new Error('invalidEvidence');
       assertMapping(document.rows,document.mappingProof);
     }
+    if(document.rows?.some((row,i)=>row.allocation&&(
+      document.format!=='pdf'||document.parser!==geometryBankParser||document.report?.institution!=='POSB'||
+      !row.activity||row.booking||row.posted!==document.report.from||Date.parse(row.posted)-Date.parse(row.activity.date)!==86400000||
+      i>0&&!document.rows![i-1].allocation))) throw new Error('invalidEvidence');
     const matched = document.mappingProof?true:document.format === 'pdf' ? Boolean(document.report || document.payroll || document.wealth || document.brokerage) :
       document.format === 'csv' ? Boolean(document.rows?.length||document.exchange&&document.report) :
       document.format === 'payroll' ? Boolean(document.payroll) :

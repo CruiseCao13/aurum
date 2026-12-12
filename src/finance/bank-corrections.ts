@@ -14,7 +14,7 @@ export function correctBankRows(doc:EvidenceDocument,edits:BankEdits) {
   const mismatch=doc.statementCheck?.mismatch.filter(key=>key!=='closing'&&!/^P\d+:R\d+$/.test(key))??[];
   const rows=doc.rows.map((row,index)=>{
     const location=rowLocator(row,index),edit=changes.get(location);
-    if(edit&&(edit.date<from||edit.date>to)) throw new Error('bank_correction_invalid');
+    if(edit&&(row.allocation&&edit.date!==row.posted||edit.date<from||edit.date>to)) throw new Error('bank_correction_invalid');
     const delta=edit?.amount??row.amount;
     const observed=edit?.balance??row.observedBalance;
     running+=BigInt(delta);

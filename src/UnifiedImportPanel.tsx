@@ -16,7 +16,7 @@ import {useEffect,useRef,useState,type ChangeEvent} from 'react';
 import {BankPdfCheck} from './BankPdfCheck.tsx';
 import {momentInstant,type JournalAccount} from './finance/journal.ts';
 import {parseAmount,singaporeDate,type Currency} from './core.ts';
-import {bankSource,EvidenceReadError,fileDigest,prepareEvidenceFile,rowLocator,type BankRow,type Evidence,type EvidenceDocument,type ScanPreview,type PdfReviewReason} from './finance/evidence.ts';
+import {maxBatchFiles,bankSource,EvidenceReadError,fileDigest,prepareEvidenceFile,rowLocator,type BankRow,type Evidence,type EvidenceDocument,type ScanPreview,type PdfReviewReason} from './finance/evidence.ts';
 import {scanInBrowser} from './evidence-scans.ts';
 import type {reviewableTransfers} from './finance/transfer-review.ts';
 import type {Exception} from './finance/reconciliation.ts';
@@ -27,7 +27,7 @@ import {institution,minor} from './finance/exchange.ts';
 import {WorkspaceSheet} from './WorkspaceForms.tsx';
 import {describeLedgerError,isLocalLedger,LedgerHttpError,requestV2,unifiedWrite,workspaceFetch} from './incremental-client.ts';
 
-type Draft={diagnostics?:Awaited<ReturnType<typeof redactImport>>;bankCandidate?:EvidenceDocument;
+type Draft={retryDates?:import('./finance/evidence.ts').DateRetry;dateReview?:import('./finance/documents/bank-dates.ts').BankDateError;acceptAllocation?:true;diagnostics?:Awaited<ReturnType<typeof redactImport>>;bankCandidate?:EvidenceDocument;
   currencySource?:BankExport;reason?:PdfReviewReason;source?:string[][];bytes:ArrayBuffer;doc:EvidenceDocument;mime:string;id:string;scan?:ScanPreview};
 type ReviewView={evidence:Evidence;originals:string[];exceptions:Exception[];pendingOverlaps?:Exception[];transfers?:ReturnType<typeof reviewableTransfers>;reports:Array<{id:string;canAnchor:boolean;result:{difference:string;status:string}|null}>};
 const encode=(buffer:ArrayBuffer)=>{
@@ -90,7 +90,7 @@ export function UnifiedImportPanel({revision,masked=false,refresh,zh,format,char
       const date=instant?timeFormat.format(new Date(instant)):dateFormat.format(new Date(day+'T00:00:00Z'));
       return <li key={rowLocator(row,index)}>
         <time className="muted" dateTime={instant??day} title={instant}>{date}</time>
-        <span dir="auto">{row.description}</span>
+        <span dir="auto">{row.description}{row.dateFix&&<small>{tr('Date corrected','已核对日期')} · {row.dateFix}</small>}</span>
         <strong>{format(BigInt(row.amount),row.currency)}</strong>
         {doc.extraction==='ocr'&&row.observedBalance!==undefined&&<small>
           {tr('Posted','入账')} · {dateFormat.format(new Date(row.posted+'T00:00:00Z'))}
@@ -205,12 +205,13 @@ export function UnifiedImportPanel({revision,masked=false,refresh,zh,format,char
       if(choices.size) return choices.size===1?available.find(item=>choices.has(item.id))?.id??'':'';
     }
     if(mapped.size) return mapped.size===1?available.find(item=>mapped.has(item.id))?.id??'':'';
-    if(key&&first.account.startsWith('pdf-')&&institution(first.institution)==='DBS / POSB') {
+    const issuer=institution(first.institution);
+    if(key&&first.account.startsWith('pdf-')&&['DBS / POSB','OCBC'].includes(issuer)) {
       const eligible=bankWallets.filter(wallet=>wallet.currency===first.currency&&
-        institution(wallet.profile?.institution??'')==='DBS / POSB');
+        institution(wallet.profile?.institution??'')===issuer);
       if(eligible.length===1&&!previousRows.some(row=>row.sourceAccount&&'account/'+row.account===eligible[0].id&&
         row.sourceAccount!==first.account)&&!drafts.some(other=>other!==draft&&sourceKey(other.doc)&&sourceKey(other.doc)!==key&&
-        institution(other.doc.rows![0].institution)==='DBS / POSB'&&other.doc.rows![0].currency===first.currency))
+        institution(other.doc.rows![0].institution)===issuer&&other.doc.rows![0].currency===first.currency))
         return eligible[0].id;
     }
     return available.find(item=>item.id==='account/'+first.account)?.id??'';
@@ -260,8 +261,21 @@ export function UnifiedImportPanel({revision,masked=false,refresh,zh,format,char
     const needsHelp=result.document.status==='unsupported';
     const diagnostics=needsHelp&&trace.fileType==='pdf'?await redactImport(trace,steps,undefined,
       result.scan?.status==='failed'?result.scan.code:undefined):undefined;
-    return {currencySource:csv,reason:result.reason,source:!csv&&needsHelp?source:undefined,bytes:result.bytes,
+    return {currencySource:csv,retryDates:result.retryDates,dateReview:result.dateReview,reason:result.reason,source:!csv&&needsHelp?source:undefined,bytes:result.bytes,
       doc:result.document,mime,id:crypto.randomUUID(),scan:result.scan,diagnostics,bankCandidate:result.bankCandidate};
+  }
+  function checkDates(draft:Draft,form:FormData) {
+    void perform(async()=>{
+      try {
+        const doc=await draft.retryDates!(form.getAll('date').map(String));
+        setDrafts(previous=>previous.map(item=>item===draft?{...item,doc,reason:undefined,dateReview:undefined,
+          retryDates:undefined,source:undefined,diagnostics:undefined}:item).sort(byPeriod));
+        setMessage(tr('Dates checked. Review the statement balances.','日期已核验，请确认账单余额。'));
+      } catch {
+        setFailed(tr('Check the dates, row order and printed balances. No transactions were posted.',
+          '日期、流水顺序或原件余额仍有异常，尚未入账。'));
+      }
+    });
   }
   function reread(doc:EvidenceDocument) {
     void perform(async()=>{
@@ -326,7 +340,7 @@ export function UnifiedImportPanel({revision,masked=false,refresh,zh,format,char
         } catch(error) {setFailed(explainExchange(error,zh));setMessage('');}
         return;
       }
-      if(files.length>10) {setFailed(tr('Choose up to 10 files at a time.','每次最多选择 10 份文件。'));return;}
+      if(files.length>maxBatchFiles) {setFailed(tr('Choose up to '+maxBatchFiles+' files at a time.','每次最多选择 '+maxBatchFiles+' 份文件。'));return;}
       const parsed:Draft[]=[],unread:string[]=[];
       const known=new Set<string>();
       const errors:Record<string,string>={
@@ -482,6 +496,7 @@ export function UnifiedImportPanel({revision,masked=false,refresh,zh,format,char
       {action:'confirm',id:target,overlaps,includeOpening,suggested};
   };
   function readyToSubmit(item:Draft) {
+    if(item.doc.rows?.some(row=>row.allocation)&&!item.acceptAllocation) return false;
     if(item.doc.status==='unsupported'&&context?.originals.includes(item.doc.id)&&!hasMapping(item.id)) return false;
     if(item.currencySource&&!item.doc.rows||item.doc.extraction&&!checkedScan(item)) return false;
     if(brokerTargets(item.doc).length) return brokerReady(item.id,item.doc);
@@ -511,7 +526,7 @@ export function UnifiedImportPanel({revision,masked=false,refresh,zh,format,char
               setMessage((isLocalLedger()?tr('Saving on this device…','正在本机加密保存…'):tr('Encrypting and uploading…','正在加密上传…'))+' '+draft.doc.name);
               try {
                 const result=await unifiedWrite('evidence/stage',nextRevision,{batch:draft.id,mime:draft.mime,account:account||undefined,
-                  document:draft.doc,scanReview,bytes:encode(draft.bytes)});
+                  document:draft.doc,acceptAllocation:draft.acceptAllocation,scanReview,bytes:encode(draft.bytes)});
                 nextRevision=result.revision;
                 if(result.attached||knownSource(draft)) {stored++;done.add(draft.id);continue;}
               } catch(error) {
@@ -615,7 +630,7 @@ export function UnifiedImportPanel({revision,masked=false,refresh,zh,format,char
             setDrafts(previous=>previous.filter(item=>draft.id!==item.id));setMessage('');
           }}>{tr('Remove','移除')}</button>
         </div>
-        <small>{draft.currencySource?.institution??draft.doc.report?.institution??draft.doc.payroll?.institution??draft.doc.brokerage?.broker??draft.doc.rows?.[0]?.institution??
+        <small>{draft.dateReview?.institution??draft.currencySource?.institution??draft.doc.report?.institution??draft.doc.payroll?.institution??draft.doc.brokerage?.broker??draft.doc.rows?.[0]?.institution??
           (draft.bankCandidate?tr('Bank table found','已找到银行流水表'):draft.doc.wealth?'OCBC':draft.doc.format==='image'?tr('Image original','图片原件'):tr('Layout not recognized','未识别版式'))}
           {draft.doc.rows?.length?' · '+draft.doc.rows.length+tr(' transactions',' 笔交易'):''}</small>
         <StatementSummary doc={preview(draft)} format={format} tr={tr}/>
@@ -645,7 +660,36 @@ export function UnifiedImportPanel({revision,masked=false,refresh,zh,format,char
             onChange={event=>setOpenings({...openings,[draft.id]:event.target.checked?selection(draft):''})}/>
           {tr('Use the printed opening balance if this is the first statement','若账本没有更早记录，采用原件期初余额')}
         </label>}
-        {draft.reason&&<p className="message error">{reviewMessages[draft.reason]}</p>}
+        {draft.doc.rows?.some(row=>row.allocation)&&<label className="reset-agreement">
+          <input type="checkbox" disabled={busy} checked={!!draft.acceptAllocation}
+            onChange={event=>{
+              const checked=event.target.checked;
+              setDrafts(items=>items.map(item=>item===draft?{...item,acceptAllocation:checked?true:undefined}:item));
+            }}/>
+          <span>{tr('Keep the printed date and allocate to the start of this statement. The bank did not specify a posting date.',
+            '保留原件日期，按本账期首日归账。银行未单列入账日，请核对后勾选。')}
+            {' '+draft.doc.rows.filter(row=>row.allocation).length+tr(' transactions',' 笔交易')+' · '+
+              draft.doc.rows[0].activity?.date+' → '+draft.doc.report?.from}</span>
+        </label>}
+        {draft.reason&&<p className="message error">{reviewMessages[draft.reason]} {draft.diagnostics?.dateRule}</p>}
+        {draft.dateReview&&<details className="unified-evidence-row" open>
+          <summary>{draft.dateReview.period.from} – {draft.dateReview.period.to} · {draft.dateReview.preview.length}
+            {tr(' readable rows · Date issues ',' 笔可预览 · 日期异常 ')}{draft.dateReview.issues.length}</summary>
+          <small>{tr('Preview only. Check these lines against the original before mapping.',
+            '仅供预览。请按页码和文字行号核对原件，日期未确认前不入账。')}</small>
+          <form className="form" onSubmit={event=>{event.preventDefault();checkDates(draft,new FormData(event.currentTarget));}}>
+            {draft.dateReview.issues.map(issue=><label key={issue.page+'-'+issue.line}>
+              {tr('Page ','第 ')}{issue.page}{tr(' · Line ',' 页 · 行 ')}{issue.line} · {issue.field} · {issue.code}
+              <input type="date" name="date" required min={draft.dateReview!.period.from} max={draft.dateReview!.period.to}/>
+            </label>)}
+            <button className="secondary compact" disabled={busy} type="submit">{tr('Check dates and balances','重新核对日期与余额')}</button>
+          </form>
+          <details><summary>{tr('Show readable rows','查看其余流水')}</summary>
+            <ul className="statement-lines">{draft.dateReview.preview.map(row=>
+              <li key={row.location!.page+'-'+row.location!.row}><time>{row.posted}</time>
+                <span dir="auto">{row.description}</span><strong>{format(BigInt(row.amount),row.currency)}</strong></li>)}</ul>
+          </details>
+        </details>}
         {draft.bankCandidate&&!hasMapping(draft.id)&&<>
           <p>{tr('All printed balances match. Confirm the bank for these transactions.','原件余额全部相符，请确认这些流水的来源。')}
             {' · '+draft.bankCandidate.rows!.length+tr(' transactions',' 笔交易')}</p>
@@ -724,7 +768,7 @@ export function UnifiedImportPanel({revision,masked=false,refresh,zh,format,char
               {context.originals.includes(doc.id)?<LedgerOriginal className="secondary compact" id={doc.id} name={doc.name}>{tr('Download original','下载原件')}</LedgerOriginal>:
                 <p className="muted">{tr('Original unavailable','原件缺失')}</p>}
               {canMap&&doc.format==='pdf'&&context.originals.includes(doc.id)&&
-                <button type="button" className="secondary compact" disabled={busy||drafts.length>=10||drafts.some(item=>item.doc.id===doc.id)}
+                <button type="button" className="secondary compact" disabled={busy||drafts.length>=maxBatchFiles||drafts.some(item=>item.doc.id===doc.id)}
                   onClick={()=>reread(doc)}>{tr('Read saved PDF again','重新识别已存 PDF')}</button>}
               <p>{doc.status==='parsed'?
                 doc.brokerage?tr(doc.brokerage.broker+' · '+doc.brokerage.fills.length+' executions',doc.brokerage.broker+' · '+doc.brokerage.fills.length+' 笔成交'):

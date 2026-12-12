@@ -25,7 +25,7 @@ export const copy = {
   fileDuplicate:['Duplicate file','重复文件'], fileFailed:['Failed · choose the file again to retry','处理失败 · 可重新选择文件'],
   fileDetails:['Documents and preview','凭证及预览'], batchPending:['Ready for confirmation','待批量确认'], batchConfirmed:['Batch confirmed','批次已确认'], batchReversed:['Batch reversed','批次已冲销'],
   confirmBatch:['Confirm batch','确认批次'], undoBatch:['Reverse batch','冲销批次'], confirmUndoBatch:['Confirm reversal','确认冲销'], undoClassification:['Undo the related classification before reversing this batch.','请先撤销对应分类，再冲销批次。'],
-  invalidEvidence:['This evidence or action could not be validated.','无法验证此凭证或操作。'], tooManyFiles:['Choose up to 10 files per batch.','每批最多选择 10 份文件。'], evidenceChanged:['Data changed while processing. Choose the files again.','处理期间数据已更新，请重新选择文件。'],
+  invalidEvidence:['This evidence or action could not be validated.','无法验证此凭证或操作。'], tooManyFiles:['Choose up to 24 files per batch.','每批最多选择 24 份文件。'], evidenceChanged:['Data changed while processing. Choose the files again.','处理期间数据已更新，请重新选择文件。'],
   reviewInbox:['Review inbox','异常中心'], noExceptions:['No exceptions to review.','暂无待确认异常。'], unknownPurpose:['Unidentified transaction','交易用途不明'],
   missingLeg:['Transfer counterpart missing','缺少转账对应记录'], unknownAccount:['Account or currency is unrecognized','账户或币种无法识别'], sourceConflict:['Conflicting records share a bank reference','相同银行编号的记录存在冲突'],
   unmatchedPayroll:['Payroll bank receipt missing','工资单缺少对应银行到账'], notPosted:['Transaction not posted','交易尚未入账'],

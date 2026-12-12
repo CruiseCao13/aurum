@@ -8,12 +8,12 @@ export function statementDescription(value:string) {
 export function classify(description:string,signed:bigint):BankRow['type'] {
   if(signed>0n&&/^(?:(?:GIRO|IBG|GIRO CREDIT|INWARD GIRO)[ :/-]+)?(?:SALARY|PAYROLL|WAGES|SALA)\b/i.test(description)) return 'salary';
   if(signed<0n&&/^(?:POSB |DBS |OCBC )?(?:VISA (?:DEBIT|PURCHASE)|MASTERCARD PURCHASE|PAY OTHER BK VS\/MC|(?:DEBIT )?CARD TRANSACTION|NETS QR)\b/i.test(description)) return 'expense';
-  if(signed>0n&&/^INTEREST(?: EARNED| CREDIT)?\b/i.test(description)) return 'interest';
+  if(signed>0n&&/^(?:BONUS )?INTEREST(?: EARNED| CREDIT)?\b/i.test(description)) return 'interest';
   if(signed>0n&&/^(?:DEBIT )?CARD REFUND\b/i.test(description)) return 'refund';
   if(signed<0n&&/^(?:POINT[ -]OF[ -]SALE|POS PURCHASE|(?:DEBIT )?CARD PURCHASE|NETS PURCHASE)\b/i.test(description)) return 'expense';
   if(signed<0n&&/^(?:MONTHLY )?(?:ACCOUNT FEE|SERVICE CHARGE|BANK CHARGE)\b/i.test(description)) return 'fee';
   if(/^(?:FAST|GIRO|PAYNOW|IBG|TRANSFER|FUNDS TRANSFER)\b.*\b(?:TIGER BROKERS?|MOOMOO|FUTU SG)\b/i.test(description)) return 'transfer';
-  if(/^(?:INTERNAL TRANSFER|TRANSFER(?: TO| FROM)?|FAST TRANSFER|FUNDS TRANSFER|INTERBANK TRANSFER|FAST PAYMENT TO|FAST PAYMENT FROM|FAST PAYMENT\s*\/\s*RECEIPT|(?:INWARD|OUTWARD) TELEGRAPHIC TRANSFER|TRANSFER VIA FAST|PAYNOW TRANSFER|FAST (?:TO|FROM))\b/i.test(description)) return 'transfer';
+  if(/^(?:PAYMENT\s*\/\s*TRANSFER|REMITTANCE TRANSFER|INTERNAL TRANSFER|TRANSFER(?: TO| FROM)?|FAST TRANSFER|FUNDS TRANSFER|INTERBANK TRANSFER|FAST PAYMENT TO|FAST PAYMENT FROM|FAST PAYMENT\s*\/\s*RECEIPT|(?:INWARD|OUTWARD) TELEGRAPHIC TRANSFER|TRANSFER VIA FAST|PAYNOW TRANSFER|FAST (?:TO|FROM))\b/i.test(description)) return 'transfer';
   return 'unknown';
 }
 

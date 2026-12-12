@@ -1,3 +1,4 @@
+import {BankDateError,type DateIssue} from './bank-dates.ts';
 import {classify,statementDescription,accountAlias} from './bank-common.ts';
 import {currencies,isDate,type Currency} from '../../core.ts';
 import {geometryBankParser,type BankRow} from '../evidence.ts';
@@ -87,6 +88,7 @@ function tableHeading(page:TextLine[],index:number) {
   if(!headings.some(item=>item.role==='date')) {
     const onlyDate=headings.find(item=>item.role==='activity');
     if(onlyDate) onlyDate.role='date';
+    else if(headings[0]?.role==='value'&&/^value date$/i.test(headings[0].text)) headings[0].role='date';
   }
   const roles=headings.map(item=>item.role);
   if(new Set(roles).size!==roles.length) return null;
@@ -175,12 +177,27 @@ function printedDate(value:string,range?:Range):string {
 
 function statementRange(lines:TextLine[],payroll=false):Range {
   const content=lines.map(line=>shortMonths(lineText(line)).replace(/\s+/g,' '));
+  const labelled=content.filter(line=>/^(?:statement period|for the period of)\b/i.test(line));
+  if(labelled.length) {
+    const ranges=labelled.map(line=>{
+      const match=new RegExp('^(?:statement period|for the period of)\\s*:?\\s*('+dateToken+')\\s*(?:to|through|[–—-])\\s*('+dateToken+')$','i').exec(line);
+      if(!match) throw new Error('invalidStatementPeriod');
+      return {from:printedDate(match[1]),to:printedDate(match[2])};
+    });
+    const first=ranges[0];
+    if(first.from>first.to) throw new Error('invalidStatementPeriod');
+    if(ranges.some(r=>r.from!==first.from||r.to!==first.to)) throw new Error('ambiguousStatementPeriod');
+    if(payroll&&content.some(line=>/^as at\b/i.test(line)&&printedDate(line.replace(/^as at\s*:?\s*/i,''))!==first.to))
+      throw new Error('ambiguousStatementPeriod');
+    return first;
+  }
   if(payroll) {
     const asAt=new RegExp('^as at\\s*:?\\s*('+dateToken+')$','i');
     const dates=new Set(content.flatMap(text=>{
       const match=asAt.exec(text);
       return match?[printedDate(match[1])]:[];
     }));
+    if(!dates.size) throw new Error('missingStatementPeriod');
     if(dates.size!==1) throw new Error('ambiguousStatementPeriod');
     const [to]=dates;
     const next=new Date(Date.parse(to)+86400000);
@@ -207,7 +224,8 @@ function statementRange(lines:TextLine[],payroll=false):Range {
   return {from:to.slice(0,7)+'-01',to};
 }
 
-export function geometryBankStatement(lines:TextLine[],confirmDbs=false):ExtractedDocument {
+export function geometryBankStatement(lines:TextLine[],confirmDbs=false,
+  fixes?:ReadonlyMap<string,{field:DateIssue['field'];date:string}>):ExtractedDocument {
   const whole=lines.map(lineText);
   const imprint=lines.filter(line=>line.page===1).slice(0,26).flatMap(line=>line.cells.map(item=>item.text));
   const ocbc=imprint.some(text=>/^(?:OCBC(?: Bank)?\b|Oversea.Chinese Banking)/i.test(text));
@@ -231,8 +249,21 @@ export function geometryBankStatement(lines:TextLine[],confirmDbs=false):Extract
     if(dbs||ocbc||lead.some(text=>/\b(?:OCBC|UOB|HSBC|CITIBANK|STANDARD CHARTERED|MAYBANK|CARD STATEMENT)\b/i.test(text))||
       !headerIndices.every(index=>joinedDeposit.test(whole[index].replace(/\s+/g,' ').trim()))) throw new UnsupportedLayout();
   } else if(ocbc===dbs) throw new UnsupportedLayout();
-  const range=statementRange(payroll?lines.slice(0,firstHeader):lines,payroll);
+  const valueOnly=headers.get(firstHeader)![0].text.toLowerCase()==='value date';
+  const wealthDeposits=ocbc&&valueOnly&&lead.some(text=>/^transaction activity\b.*\bdeposits\b/i.test(text));
+  if(valueOnly&&!wealthDeposits) throw new UnsupportedLayout();
+  const depositId=/\b(?:savings|current) account\s*:\s*([\d-]{6,30})$/i;
+  const periodLines=wealthDeposits?lines.filter(line=>/^for the period of\b/i.test(lineText(line))):
+    payroll?lines.slice(0,firstHeader):lines;
+  const range=statementRange(periodLines,payroll);
   const activityRange=adjacentRange(range);
+  // A single DATE on a monthly payroll statement can describe activity at
+  // the previous cut-off. Keep the printed date. The ledger allocation is
+  // distinct from a bank-confirmed booking date and requires user review.
+  const cutoff=payroll&&!lead.some(text=>/^(?:statement period|for the period of)\b/i.test(text))?
+    new Date(Date.parse(range.from)-86400000).toISOString().slice(0,10):undefined;
+  const issues:DateIssue[]=[];
+  let lastDate='',pageLine=0,skipContinuation=false;
   const accountBrand=lines.slice(Math.max(0,firstHeader-8),firstHeader)
     .filter(line=>line.page===lines[firstHeader].page&&accountPattern.test(lineText(line)))
     .map(line=>/^(DBS|POSB)\s/i.exec(lineText(line))?.[1].toUpperCase()).filter(Boolean).at(-1);
@@ -244,7 +275,7 @@ export function geometryBankStatement(lines:TextLine[],confirmDbs=false):Extract
   let previous:bigint|undefined,opening:bigint|undefined,closing:bigint|undefined,reportLocator:string|undefined;
   let account='',currency:Currency|undefined,edges:Heading[]|null=null,entered=false,closed=false;
   let page=0,rowNumber=0,withdrawals=0n,deposits=0n,pageDebits=0n,pageCredits=0n,carryPage=0;
-  let lastTablePage=0,totalPage=0;
+  let lastTablePage=0,totalPage=0,depositUnitRow=-1,depositAccountRow=-1;
   const cardRefs=new Set<string>();
   const explicitCurrencies=new Set<string>(whole.flatMap(text=>{
     const match=/\b(?:account )?currency(?: code)?(?:\s*:\s*|\s+)([A-Z]{3})(?=\s*$|[ \t]+(?:account|a\/c)\b)/i.exec(text);
@@ -252,8 +283,13 @@ export function geometryBankStatement(lines:TextLine[],confirmDbs=false):Extract
     return /^(?:currency\s*:?\s*)?singapore dollars?$/i.test(text)?['SGD' as const]:[];
   }));
   for(const [index,line] of lines.entries()) {
-    if(line.page!==page) {page=line.page;rowNumber=0;edges=null;entered=false;pageDebits=0n;pageCredits=0n;}
+    if(line.page!==page) {page=line.page;rowNumber=0;pageLine=0;edges=null;entered=false;pageDebits=0n;pageCredits=0n;}
     const text=lineText(line);
+    pageLine++;
+    if(wealthDeposits) {
+      if(index===depositUnitRow||index===depositAccountRow) continue;
+      if(depositId.test(text)&&lastTablePage) throw new Error('multipleBankSections');
+    }
     const headingAccount=accountPattern.exec(text);
     if(headingAccount) {
       const next=headingAccount[1].toUpperCase();
@@ -262,8 +298,27 @@ export function geometryBankStatement(lines:TextLine[],confirmDbs=false):Extract
     }
     const heading=headers.get(index);
     if(heading) {
-      if(!account) throw new Error('missingStatementAccount');
       const printed=new Set<string>(explicitCurrencies);
+      if(wealthDeposits) {
+        // Wealth reports print Value/date and the three units on separate
+        // baselines. Only a full deposit table can create cash movements.
+        const units=lines[index+1],title=lines[index+2];
+        if(heading.map(cell=>cell.role).join('/')!=='date/description/debit/credit/balance'||
+          !/^value date$/i.test(heading[0].text)||units?.page!==page||title?.page!==page||
+          !/^date\s+[A-Z]{3}\s+[A-Z]{3}\s+[A-Z]{3}$/i.test(lineText(units))) throw new Error('incompleteStatementTable');
+        for(const code of lineText(units).split(/\s+/).slice(1)) printed.add(code.toUpperCase());
+        // Amounts are right aligned. Large values can start left of their headings.
+        const margin=Math.min(32,(heading[4].x-heading[3].x)/3);
+        for(const col of heading.slice(2)) col.x-=margin;
+        const id=depositId.exec(lineText(title))?.[1];
+        if(!id||!/[0-9]/.test(id)) throw new Error('missingStatementAccount');
+        if(lastTablePage&&(id!==account||closed||page!==lastTablePage+1)) throw new Error('multipleBankSections');
+        lastTablePage=page;
+        account=id;
+        depositUnitRow=index+1;
+        depositAccountRow=index+2;
+      }
+      if(!account) throw new Error('missingStatementAccount');
       if(payroll) {
         // The bare dollar sign is scoped to this particular SGD product.
         // Never infer a currency from "$" on arbitrary bank statements.
@@ -289,19 +344,20 @@ export function geometryBankStatement(lines:TextLine[],confirmDbs=false):Extract
       continue;
     }
     if(!edges||!currency) continue;
-    if(footer.test(text)) {edges=null;continue;}
+    if(footer.test(text)&&!(wealthDeposits&&/^total withdrawals?\b/i.test(text))) {edges=null;continue;}
     if(!openingLabel.test(text)&&whole[index-1]&&headers.has(index-1)&&/^date(?:\s+date)?(?:\s+(?:SGD|USD|CNY))?$/i.test(text)) continue;
     const cells=tableCells(line,edges);
     const money=(value:string)=>printedMoney(value,currency!).units;
     const hasMovement=cells.debit||cells.credit||cells.amount;
-    if(payroll&&/^total\s*:?$/i.test(cells.description??'')) {
+    if(wealthDeposits&&/^total\s+interest\b/i.test(cells.description??'')&&totalPage&&!cells.date&&!cells.debit&&!cells.balance) continue;
+    if((wealthDeposits&&/^total withdrawals?\s*\/\s*deposits?$/i.test(cells.description??''))||(payroll&&/^total\s*:?$/i.test(cells.description??''))) {
       if(!entered||totalPage||cells.date||cells.balance||!cells.debit||!cells.credit)
         throw new Error('invalidStatementTotals');
       if(money(cells.debit)!==withdrawals||money(cells.credit)!==deposits) mismatch.push('printed-totals-P'+page);
       totalPage=page;
       continue;
     }
-    if(payroll&&totalPage&&!closingLabel.test(text)) throw new Error('invalidStatementClosing');
+    if((payroll||wealthDeposits)&&totalPage&&!closingLabel.test(text)) throw new Error('invalidStatementClosing');
     if(openingLabel.test(text)&&cells.balance&&(!cells.date||!/\d/.test(cells.date)&&openingLabel.test(cells.date))) {
       if(hasMovement) throw new Error('invalidStatementOpening');
       const reported=money(cells.balance);
@@ -318,6 +374,7 @@ export function geometryBankStatement(lines:TextLine[],confirmDbs=false):Extract
       continue;
     }
     if(closingLabel.test(text)&&cells.balance&&(!cells.date||!/\d/.test(cells.date)&&closingLabel.test(cells.date))) {
+      if(wealthDeposits&&(!totalPage||!/^ending balance$/i.test(cells.description??''))) throw new Error('invalidStatementClosing');
       if(cells.amount) throw new Error('invalidStatementClosing');
       const reported=money(cells.balance);
       const debit=cells.debit?money(cells.debit):undefined,credit=cells.credit?money(cells.credit):undefined;
@@ -327,8 +384,9 @@ export function geometryBankStatement(lines:TextLine[],confirmDbs=false):Extract
       if(previous!==reported) mismatch.push(payroll&&!totalPage?'page-closing-P'+page:'closing');
       closing=reported;closed=true;carryPage=/carried (?:fo(?:r)?ward|fwd)|balance c\/?f/i.test(text)?page:0;edges=null;continue;
     }
-    if(!cells.date) {
+    if(!cells.date&&!hasMovement) {
       if(cells.activity||cells.value) throw new Error('missingStatementRowDate');
+      if(skipContinuation&&!cells.balance) continue;
       if(cells.description&&!hasMovement&&!cells.balance&&rows.at(-1)?.location?.page===page) {
         if(!descriptionBoundary.test(cells.description)) {
           const previousRow=rows.at(-1)!;
@@ -350,8 +408,6 @@ export function geometryBankStatement(lines:TextLine[],confirmDbs=false):Extract
       } else if(hasMovement||cells.balance) throw new Error('missingStatementRowDate');
       continue;
     }
-    const posted=printedDate(cells.date,range);
-    if(posted<range.from||posted>range.to||rows.at(-1)&&rows.at(-1)!.posted>posted) throw new Error('invalidStatementBookingDate');
     const observed=cells.balance?money(cells.balance):undefined;
     let signed:bigint;
     if(cells.amount) signed=singleAmount(cells.amount,previous!,observed,currency);
@@ -369,7 +425,34 @@ export function geometryBankStatement(lines:TextLine[],confirmDbs=false):Extract
     previous=running;
     const description=statementDescription(cells.description??'');
     if(!description) throw new Error('malformedStatementRow');
-    const signature=posted+'/'+String(signed)+'/'+String(running);
+    const fix=fixes?.get(page+':'+pageLine);
+    if(fix) {
+      if(!isDate(fix.date)||fix.date<range.from||fix.date>range.to) throw new Error('invalidDocumentDate');
+      cells[fix.field]=fix.date;
+    }
+    let field:DateIssue['field']='date';
+    let posted:string,activity:string|undefined,value:string|undefined,allocated=false;
+    try {
+      if(!cells.date) throw new Error('missingStatementRowDate');
+      const date=printedDate(cells.date,cutoff?{from:cutoff,to:range.to}:range);
+      allocated=date===cutoff&&!cells.activity&&!cells.value&&page===lines[firstHeader].page;
+      if(date<lastDate||date>range.to||date<range.from&&!allocated) throw new Error('invalidStatementBookingDate');
+      posted=allocated?range.from:date;
+      lastDate=date;
+      field='activity';
+      activity=allocated?date:cells.activity?printedDate(cells.activity,activityRange):
+        edges.find(edge=>edge.role==='date')?.text.toLowerCase().includes('transaction')?posted:undefined;
+      field='value';
+      value=wealthDeposits?date:cells.value?printedDate(cells.value,activityRange):undefined;
+    } catch(error) {
+      const code=error instanceof Error?error.message:'';
+      if(code!=='invalidDocumentDate'&&code!=='invalidStatementBookingDate'&&code!=='missingStatementRowDate') throw error;
+      issues.push({code,field,page,line:pageLine});
+      skipContinuation=true;
+      continue;
+    }
+    skipContinuation=false;
+    const signature=(allocated?activity:posted)+'/'+String(signed)+'/'+String(running);
     const n=(occurrence.get(signature)??0)+1;
     occurrence.set(signature,n);
     const type=classify(description,signed);
@@ -377,14 +460,15 @@ export function geometryBankStatement(lines:TextLine[],confirmDbs=false):Extract
     const referenceLabel=edges.find(item=>item.role==='reference')?.text??'';
     const bankReference=/ref/i.test(referenceLabel)&&/^[A-Z0-9][A-Z0-9_.:/-]{2,49}$/i.test(cells.reference??'')?cells.reference:undefined;
     rows.push({institution,account,reference:bankReference??'observed/'+signature+'/'+n,referenceKind:bankReference?undefined:'observed',
-      posted,activity:cells.activity?{date:printedDate(cells.activity,activityRange)}:
-        edges.find(edge=>edge.role==='date')?.text.toLowerCase().includes('transaction')?{date:posted}:undefined,
-      value:cells.value?printedDate(cells.value,activityRange):undefined,currency,amount:String(signed),balance:String(running),
+      posted,dateFix:fix?.field,activity:activity?{date:activity}:undefined,allocation:allocated?'period-start':undefined,
+      value,currency,amount:String(signed),balance:String(running),
       observedBalance:observed===undefined?undefined:String(observed),type,description,location,
       transferRef:type==='transfer'?evidenceRef:undefined});
   }
+  if(issues.length) throw new BankDateError(issues,rows,range,institution);
+  if(rows.some(row=>row.allocation)&&rows.every(row=>row.allocation)) throw new Error('invalidStatementBookingDate');
   if(!closed||opening===undefined||closing===undefined||!currency||!reportLocator||accountCodes.size!==1||rows.length>1000||
-    payroll&&(!totalPage||totalPage!==lastTablePage||!rows.length)) {
+    (payroll||wealthDeposits)&&(!totalPage||totalPage!==lastTablePage||!rows.length)) {
     throw new Error('incompleteStatementTable');
   }
   const id=[...accountCodes][0];
