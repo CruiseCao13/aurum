@@ -21,3 +21,7 @@ Bank evidence can retain reported running balance, page/row/Y and explicit execu
 ## Round 5 private schema
 
 Migration `migrations/0001_private_ledger.sql` defines the singleton revision, guarded receipts, chart, events, exact decimal unit postings, source IDs, evidence links and stored-object index. State schema 1 remains the portable archive representation. The journal remains schema 2. Existing evidence and snapshot metadata stay in the authenticated revision. See [database](DATABASE_SPEC.md) and [backup](BACKUP_RECOVERY_SPEC.md).
+
+## Itemised payslips and first statements
+
+The existing evidence envelope carries `smrt-payroll-items-v2`. The slip ID is `pdf/<original SHA-256>`. An absent bank reference is represented by `unmatched/<original SHA-256>`, which cannot by itself identify a bank event. The receiving account is bound on stage. A matching payslip gets an evidence link, never an additional income posting. First-statement openings reuse the existing source-linked opening event. The optional confirmation flag and PDF password are transient inputs. No schema migration is required.

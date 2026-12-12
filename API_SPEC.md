@@ -49,6 +49,10 @@ The current V2 private build binds receipt, match results, file index, journal a
 | GET /api/v2/reports?from=&to= | Native-currency balance sheet, salary, income, expense categories, net savings, savings rate and investment cash movement. Report dates use the posting calendar. |
 | GET /api/v2/snapshots?currency= | Up to 100 verified legacy snapshots with preserved-date rates and an explicit unavailable value when required FX is missing. |
 
+For itemised SMRT PDFs (`smrt-payroll-items-v2`), stage requires an active same-currency bank, savings or cash account in `account`. It checks the slip ID against the document digest and verifies totals. An unsupported original can be reprocessed with the same digest. No PDF password is sent to either endpoint.
+
+`confirm` and `confirm-bank` accept the optional boolean `includeOpening` (off by default) for a pending, single supported bank statement. After row reconciliation, an eligible first nonzero opening can be committed with the transactions in the same revision. An inconsistent known opening returns `422 statement_reconciliation_failed` and leaves the staged document pending.
+
 Normalized CSV retains optional supplied activity, booking and settlement timestamps with offsets and zones. A missing time remains a date or absent. Unsupported or conflicting source layouts stay in review. The upload and evidence-metadata caps remain. The former V0.5 event ceilings have been replaced as described below.
 
 ## V0.6-alpha.1 导入与报表

@@ -48,3 +48,5 @@ After `npm ci`, run `npm run build` and `python scripts/package-static.py /path/
 ### On-device private build
 
 `npm run build:local` builds the encrypted private workspace for an HTTPS static host. The build contains its SQLite WASM and document engines. First run creates an empty encrypted ledger and uses the same five workspace pages as the online edition. No cloud setup is required. Backups are portable .aurum files and use a password chosen during download. Existing Worker deployments use the unchanged incremental build command. [Architecture and format](ARCHITECTURE.md)
+
+For the [PDF import walkthrough and synthetic statement checks](docs/PDF-AUTOFILL.md), use the on-device build or open `/?ledger=local` in the default build. The demonstration ledger has a separate capture flow.

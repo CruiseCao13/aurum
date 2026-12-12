@@ -42,3 +42,7 @@ V0.2.4 adds text-PDF adapters for the independently tested DBS/POSB, OCBC and SM
 ## V0.7-alpha.1 验收门槛
 
 使用 [iPhone 部署步骤](docs/ROUND9-STAGING.md) 完成受控部署，再用合成资料验证 Access、D1、R2、Free 限额与真机体验。对真实 Tiger 版式的核查应在隔离环境通过后开始，逐个验证有凭证的财务缺口。独立恢复需使用保留的密钥及可复验原件。对超出元数据或备份上限的真实规模，优先按证据优化存储。
+
+## PDF 录入验收
+
+[本机验证记录](docs/PDF-AUTOFILL.md)覆盖银行与工资单同批核对、券商现金、重复导入及加密恢复。下一步在真机 Safari 核对文件选择、解锁、离线重启和恢复，再按经许可的各机构版式分别记录可核对的笔数、余额和异常。保留手工映射及原件待核对路径。
