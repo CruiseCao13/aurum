@@ -1,3 +1,4 @@
+import {payrollReport} from '../finance/payroll-report.ts';
 import {watchlistSchema} from '../finance/security-search.ts';
 import {mergeMarketHistory,parseMarketHistory} from '../finance/market-history.ts';
 import {currencies,singaporeDate,type Currency} from '../core.ts';
@@ -189,7 +190,8 @@ export async function ledgerApi(request:Request,path:string,storage:LedgerStorag
     const returns=brokerStatementReturns(evidence,result.from,result.to);
     const attribution=base?await reads.investmentAttribution(result.from,result.to,base,evidence.marketHistory??[]):[];
     if((await ledger.assertReadable()).revision!==result.revision) throw new HttpError(409,'revision_conflict');
-    return json({...result,brokerage,...(annual?{year:2026}:{}),...(attribution.length?{attribution}:{}),
+    const payroll=payrollReport(evidence,result.from,result.to);
+    return json({...result,brokerage,...(payroll.length?{payroll}:{}),...(annual?{year:2026}:{}),...(attribution.length?{attribution}:{}),
       ...(allocation.length?{allocation}:{}),...(returns.length?{investmentReturns:returns}:{}),
       ...(snapshots.length?{brokerageSnapshots:snapshots}:undefined)});
   }

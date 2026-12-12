@@ -16,17 +16,17 @@ const columnTypes:Record<Column,RegExp>={
 
 const items:Array<[RegExp,Item['type']]>=[
   [/^(?:basic (?:pay|salary|wage)|base salary)$/i,'base'],
-  [/^(?:salary arrears|arrears|back pay)$/i,'arrears'],
+  [/^(?:salary arrears|arrears|back pay|backdated salary|retroactive pay|retro pay|basic salary arrears)$/i,'arrears'],
   [/^split shift(?: (?:allowance|allw|all))?$/i,'splitShift'],
   [/^(?:(?:night|early|late) )?shift(?: allowance)?$/i,'shift'],
   [/^off[ -]?day (?:ot|overtime)(?: \d+(?:\.\d+)?x?)?$/i,'offDayOvertime'],
   [/^rest[ -]?day(?: pay| ot| overtime)?$/i,'restDay'],
   [/^(?:ot|overtime)(?: hours| pay)?(?: (?:x\s*)?\d+(?:\.\d+)?x?)?$/i,'overtime'],
   [/^(?:aws|13th month|thirteenth month|annual wage supplement)$/i,'thirteenth'],
-  [/^(?:(?:performance|annual|variable) )?bonus$/i,'bonus'],
+  [/^(?:vb|variable bonus(?: \(vb\))?|(?:performance |annual )?bonus)$/i,'bonus'],
   [/^fixed allowance$/i,'fixedAllowance'],
-  [/^(?:(?:housing|transport|meal|travel|attendance) )?allowance$/i,'allowance'],
-  [/^(?:deduction|(?:employee )?cpf(?: deduction| contribution)?|union (?:dues|fees?)|cdac|sinda|mbmf)$/i,'deduction']
+  [/^(?:(?:housing|transport|meal|travel|attendance|food|mobile|uniform|roster|special|monthly|laundry|productivity|night duty) )?allowance$/i,'allowance'],
+  [/^(?:deduction|(?:employee )?cpf(?: deduction| contribution)?|union (?:dues|fees?|subscription)|ntwu|cdac|sinda|mbmf|insurance premium|staff loan deduction|unpaid leave|income tax)$/i,'deduction']
 ];
 
 function monthOf(value:string) {

@@ -37,7 +37,8 @@ export function ocbcWealth(lines:TextLine[]):ExtractedDocument {
 }
 
 const payTypes = {
-  'basic pay':'base','fixed allowance':'fixedAllowance','overtime':'overtime','off day overtime':'offDayOvertime',
+  'basic salary':'base','aws':'thirteenth','vb':'bonus','variable bonus':'bonus','arrears':'arrears',
+  'split shift allowance':'splitShift','basic pay':'base','fixed allowance':'fixedAllowance','overtime':'overtime','off day overtime':'offDayOvertime',
   'rest day':'restDay','shift':'shift','split shift':'splitShift','allowance':'allowance','bonus':'bonus',
   'thirteenth month':'thirteenth','salary arrears':'arrears','deduction':'deduction'
 } as const;

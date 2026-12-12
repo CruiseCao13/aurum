@@ -729,6 +729,9 @@ test('the first bank statement and its opening commit together, an archived pays
     const report=await (await send(vault,'/reports?from=2026-10-01&to=2026-10-31')).json();
     const sgd=report.currencies.find((item:{currency:string})=>item.currency==='SGD');
     assert.deepEqual([sgd.salary,sgd.income,sgd.expenses],['37421','37640','2486']);
+    assert.equal(report.payroll.length,1);
+    const salary=report.payroll[0];
+    assert.deepEqual([salary.payments,salary.totals.overtime,salary.totals.hours,salary.totals.net],[1,'4875','3.25',sgd.salary]);
     const backup=await vault.exportBackup(phrase);
     await (await vault.prepareBackup(backup,phrase)).apply(phrase);
     const restored=await vault.exportPacket();
