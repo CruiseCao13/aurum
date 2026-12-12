@@ -9,13 +9,14 @@ import type {MappingInput} from './finance/manual-mapping.ts';
 import {BankFieldReview,canCorrectBank} from './BankFieldReview.tsx';
 import {correctBankRows,type BankEdits} from './finance/bank-corrections.ts';
 import {BrokerActivity,BrokerStatementReview,brokerSelection,brokerTargets,emptyBrokerChoice,type BrokerChoice} from './BrokerStatementReview.tsx';
-import {LedgerOriginal} from './LedgerOriginal.tsx';
+import {redactImport,type ImportTrace} from './finance/import-diagnostics.ts';
+import {LedgerOriginal,saveDownload} from './LedgerOriginal.tsx';
 import {CheckCircle2,FileText,Upload} from 'lucide-react';
 import {useEffect,useRef,useState,type ChangeEvent} from 'react';
 import {BankPdfCheck} from './BankPdfCheck.tsx';
 import {momentInstant,type JournalAccount} from './finance/journal.ts';
 import {parseAmount,singaporeDate,type Currency} from './core.ts';
-import {bankSource,EvidenceReadError,prepareEvidenceFile,rowLocator,type BankRow,type Evidence,type EvidenceDocument,type ScanPreview,type PdfReviewReason} from './finance/evidence.ts';
+import {bankSource,EvidenceReadError,fileDigest,prepareEvidenceFile,rowLocator,type BankRow,type Evidence,type EvidenceDocument,type ScanPreview,type PdfReviewReason} from './finance/evidence.ts';
 import {scanInBrowser} from './evidence-scans.ts';
 import type {reviewableTransfers} from './finance/transfer-review.ts';
 import type {Exception} from './finance/reconciliation.ts';
@@ -24,9 +25,10 @@ import {ExchangePreview,confirmExchange,exchangeIssue,explainExchange,previewExc
 import {exchangeLimit} from './finance/exchange-schema.ts';
 import {minor} from './finance/exchange.ts';
 import {WorkspaceSheet} from './WorkspaceForms.tsx';
-import {describeLedgerError,isLocalLedger,LedgerHttpError,requestV2,unifiedWrite} from './incremental-client.ts';
+import {describeLedgerError,isLocalLedger,LedgerHttpError,requestV2,unifiedWrite,workspaceFetch} from './incremental-client.ts';
 
-type Draft={currencySource?:BankExport;reason?:PdfReviewReason;source?:string[][];bytes:ArrayBuffer;doc:EvidenceDocument;mime:string;id:string;scan?:ScanPreview};
+type Draft={diagnostics?:Awaited<ReturnType<typeof redactImport>>;bankCandidate?:EvidenceDocument;
+  currencySource?:BankExport;reason?:PdfReviewReason;source?:string[][];bytes:ArrayBuffer;doc:EvidenceDocument;mime:string;id:string;scan?:ScanPreview};
 type ReviewView={evidence:Evidence;originals:string[];exceptions:Exception[];pendingOverlaps?:Exception[];transfers?:ReturnType<typeof reviewableTransfers>;reports:Array<{id:string;canAnchor:boolean;result:{difference:string;status:string}|null}>};
 const encode=(buffer:ArrayBuffer)=>{
   const bytes=new Uint8Array(buffer);
@@ -73,6 +75,8 @@ export function UnifiedImportPanel({revision,masked=false,refresh,zh,format,char
     currency:tr('The currency is missing, inconsistent or unsupported.','币种缺失、相互冲突或暂不支持。'),
     amount:tr('Check the amounts, signs and printed balances.','请核对金额、收支方向和原件余额。'),
     payroll:tr('Check the pay items, dates, gross pay and deductions.','请核对工资项目、发薪日、应发金额和扣款。'),
+    summary:tr('Only a summary was found. Choose the file that includes transaction details.','只找到汇总信息，请选择包含交易明细的月结单。'),
+    columns:tr('The deposit table is incomplete or its columns could not be separated. Check that all pages are included.','存款明细表不完整或无法分列，请检查是否包含全部页面。'),
     table:tr('The table could not be verified. Check the fields below.','无法核验表格，请在下方核对字段。')
   };
   const locale=zh?'zh-SG':'en-SG';
@@ -223,6 +227,74 @@ export function UnifiedImportPanel({revision,masked=false,refresh,zh,format,char
     setMessage(tr('Waiting for file selection…','等待文件选择…'));
     chooser.current=setTimeout(()=>setMessage(tr('If Files did not open, tap the file picker again.','如未打开「文件」，请再次轻点文件选择器。')),15000);
   }
+  function byPeriod(a:Draft,b:Draft) {
+    const order=(draft:Draft)=>draft.doc.report?.from??draft.doc.brokerage?.from??(draft.doc.payroll?'payroll':'other');
+    return order(a).localeCompare(order(b));
+  }
+  async function readDraft(file:File,mime:string,known:Set<string>,position:string,retryScan=false):Promise<Draft|undefined> {
+    const stages={read:tr('Reading file','读取文件'),pdf:tr('Starting PDF reader','启动 PDF 阅读器'),
+        parse:tr('Extracting statement data','提取账单数据'),ocr:tr('Reading the image on this device','正在此设备识别图片文字')};
+    let source:string[][]|undefined;
+    const trace:ImportTrace={},steps:Parameters<typeof redactImport>[1]=[];
+    const result=await prepareEvidenceFile(file,new Date().toISOString(),step=>{
+      steps.push(step);
+      setMessage(stages[step]+position+': '+file.name);
+    },known,scanInBrowser,mime==='application/pdf'?trace:undefined,
+      ['application/pdf','text/csv','image/png','image/jpeg'].includes(mime)?rows=>{source=rows;}:undefined,requestPassword,retryScan);
+    if(!result.document) return;
+    const csv=result.currencySource;
+    if(csv) {
+      const prior=new Set(previousRows.filter(row=>row.institution===csv.institution&&(row.sourceAccount??row.account)===csv.account)
+        .map(row=>'account/'+row.account));
+      const wallet=prior.size===1&&bankWallets.find(item=>prior.has(item.id));
+      if(wallet) result.document=bindBankExport(result.document,csv,wallet.currency);
+    }
+    const needsHelp=result.document.status==='unsupported';
+    const diagnostics=needsHelp&&trace.fileType==='pdf'?await redactImport(trace,steps,undefined,
+      result.scan?.status==='failed'?result.scan.code:undefined):undefined;
+    return {currencySource:csv,reason:result.reason,source:!csv&&needsHelp?source:undefined,bytes:result.bytes,
+      doc:result.document,mime,id:crypto.randomUUID(),scan:result.scan,diagnostics,bankCandidate:result.bankCandidate};
+  }
+  function reread(doc:EvidenceDocument,scan?:Draft) {
+    void perform(async()=>{
+      setMessage(tr('Reading the original on this device…','正在本机重新识别原件…'));
+      let bytes=scan?.bytes;
+      if(!bytes) {
+        const response=await workspaceFetch('/api/v2/evidence/originals/'+encodeURIComponent(doc.id),{cache:'no-store',redirect:'error'});
+        if(!response.ok) throw new LedgerHttpError(response.status,'original_missing');
+        bytes=await response.arrayBuffer();
+      }
+      if(await fileDigest(bytes)!==doc.id) throw new LedgerHttpError(422,'invalid_original');
+      const file=new File([bytes],doc.name,{type:'application/pdf'});
+      let result:Draft|undefined;
+      try {result=await readDraft(file,file.type,new Set(),'',!!scan);}
+      catch(error) {
+        if(error instanceof EvidenceReadError) {
+          setMessage(error.message==='pdf_skipped'?tr('Skipped locked PDF.','已跳过加密 PDF。'):
+            tr('Could not read the PDF. The saved original is unchanged.','无法重新识别 PDF，原件未变动。'));
+          return;
+        }
+        throw error;
+      }
+      if(!result) return;
+      const draft=result;
+      if(scan&&draft.scan?.status==='failed') draft.source=scan.source;
+      setDrafts(previous=>[...previous.filter(item=>item.doc.id!==doc.id),draft].sort(byPeriod));
+      setMessage(tr('Check the preview before confirming. No transactions have been posted.','请核对识别结果，确认前不会入账。'));
+      requestAnimationFrame(()=>document.getElementById(draft.id)?.scrollIntoView({block:'center'}));
+    });
+  }
+  function acceptBank(draft:Draft) {
+    const doc=draft.bankCandidate;
+    if(!doc) return;
+    setDrafts(previous=>previous.map(item=>item===draft?{...item,doc,source:undefined,bankCandidate:undefined,
+      diagnostics:undefined,reason:undefined}:item).sort(byPeriod));
+    setMessage(tr('Check the destination account and balances.','请核对入账账户与余额。'));
+  }
+  function downloadLayout(draft:Draft) {
+    const report={version:2,localOnly:true,files:[{...draft.diagnostics,file:1,reason:draft.reason??'layout'}]};
+    saveDownload(new Blob([JSON.stringify(report,null,2)],{type:'application/json'}),'Aurum-redacted-diagnostics.json');
+  }
   function upload(event:ChangeEvent<HTMLInputElement>) {
     clearTimeout(chooser.current);
     const selector=event.currentTarget,files=Array.from(selector.files??[]);
@@ -252,8 +324,6 @@ export function UnifiedImportPanel({revision,masked=false,refresh,zh,format,char
       if(files.length>10) {setFailed(tr('Choose up to 10 files at a time.','每次最多选择 10 份文件。'));return;}
       const parsed:Draft[]=[],unread:string[]=[];
       const known=new Set<string>();
-      const stages={read:tr('Reading file','读取文件'),pdf:tr('Starting PDF reader','启动 PDF 阅读器'),
-        parse:tr('Extracting statement data','提取账单数据'),ocr:tr('Reading the image on this device','正在此设备识别图片文字')};
       const errors:Record<string,string>={
         file_size:tr('Empty file or above the 4 MiB limit','文件为空或超过 4 MiB'),
         file_read_timeout:tr('File read timed out','读取文件超时'),
@@ -272,27 +342,17 @@ export function UnifiedImportPanel({revision,masked=false,refresh,zh,format,char
         const position=' · '+(index+1)+'/'+files.length;
         if(!mime) {unread.push(file.name+' · '+tr('Unsupported file type','不支持该文件类型'));continue;}
         try {
-          let source:string[][]|undefined;
-          const result=await prepareEvidenceFile(file,new Date().toISOString(),step=>setMessage(stages[step]+position+': '+file.name),known,scanInBrowser,undefined,
-            ['application/pdf','text/csv','image/png','image/jpeg'].includes(mime)?rows=>{source=rows;}:undefined,requestPassword);
-          if(!result.document) {unread.push(file.name+' · '+tr('Duplicate file in this selection','本次所选文件中有重复'));continue;}
-          known.add(result.digest);
-          const csv=result.currencySource;
-          if(csv) {
-            const prior=new Set(previousRows.filter(row=>row.institution===csv.institution&&(row.sourceAccount??row.account)===csv.account)
-              .map(row=>'account/'+row.account));
-            const wallet=prior.size===1&&bankWallets.find(item=>prior.has(item.id));
-            if(wallet) result.document=bindBankExport(result.document,csv,wallet.currency);
-          }
-          parsed.push({currencySource:csv,reason:result.reason,source:!csv&&result.document.status==='unsupported'?source:undefined,bytes:result.bytes,doc:result.document,mime,id:crypto.randomUUID(),scan:result.scan});
+          const result=await readDraft(file,mime,known,position);
+          if(!result) {unread.push(file.name+' · '+tr('Duplicate file in this selection','本次所选文件中有重复'));continue;}
+          known.add(result.doc.id);
+          parsed.push(result);
         } catch(error) {
           const detail=error instanceof EvidenceReadError?errors[error.message]:undefined;
           unread.push(file.name+' · '+(detail??errors.file_read_failed));
         }
       }
       // Process older periods first, then link payslips against confirmed bank rows.
-      const order=(draft:Draft)=>draft.doc.report?.from??draft.doc.brokerage?.from??(draft.doc.payroll?'payroll':'other');
-      parsed.sort((a,b)=>order(a).localeCompare(order(b)));
+      parsed.sort(byPeriod);
       setDrafts(parsed);
       const recognized=parsed.filter(draft=>draft.doc.status==='parsed').length;
       setMessage(parsed.length?tr('Files read: '+parsed.length+' · Parsed: '+recognized+' · Needs mapping: '+(parsed.length-recognized),
@@ -416,6 +476,7 @@ export function UnifiedImportPanel({revision,masked=false,refresh,zh,format,char
       {action:'confirm',id:target,overlaps,includeOpening,suggested};
   };
   function readyToSubmit(item:Draft) {
+    if(item.doc.status==='unsupported'&&context?.originals.includes(item.doc.id)&&!hasMapping(item.id)) return false;
     if(item.currencySource&&!item.doc.rows||item.doc.extraction&&!checkedScan(item)) return false;
     if(brokerTargets(item.doc).length) return brokerReady(item.id,item.doc);
     return !single(item.doc)||!!knownSource(item)||!!selection(item)||!!context?.evidence.batches.some(batch=>batch.id===item.id);
@@ -542,14 +603,14 @@ export function UnifiedImportPanel({revision,masked=false,refresh,zh,format,char
     {exchange&&<ExchangePreview selection={exchange} busy={busy} tr={tr} format={format} accept={acceptExchange} close={()=>setExchange(undefined)}/>}
     {drafts.length>0&&<div className="form statement-preview">
       <h3>{tr('Review files','核对文件')}</h3>
-      {drafts.map(draft=><div className="draft-file" key={draft.id}>
+      {drafts.map(draft=><div className="draft-file" id={draft.id} key={draft.id}>
         <div className="draft-heading"><p><FileText size={17}/><strong>{draft.doc.name}</strong></p>
           <button className="text-action" disabled={busy} type="button" onClick={()=>{
             setDrafts(previous=>previous.filter(item=>draft.id!==item.id));setMessage('');
           }}>{tr('Remove','移除')}</button>
         </div>
         <small>{draft.currencySource?.institution??draft.doc.report?.institution??draft.doc.payroll?.institution??draft.doc.brokerage?.broker??draft.doc.rows?.[0]?.institution??
-          (draft.doc.wealth?'OCBC':draft.doc.format==='image'?tr('Image original','图片原件'):tr('Layout not recognized','未识别版式'))}
+          (draft.bankCandidate?tr('Bank table found','已找到银行流水表'):draft.doc.wealth?'OCBC':draft.doc.format==='image'?tr('Image original','图片原件'):tr('Layout not recognized','未识别版式'))}
           {draft.doc.rows?.length?' · '+draft.doc.rows.length+tr(' transactions',' 笔交易'):''}</small>
         <StatementSummary doc={preview(draft)} format={format} tr={tr}/>
         {draft.doc.brokerage&&<BrokerActivity doc={draft.doc} format={format} tr={tr} masked={masked}/>}
@@ -579,7 +640,22 @@ export function UnifiedImportPanel({revision,masked=false,refresh,zh,format,char
           {tr('Use the printed opening balance if this is the first statement','若账本没有更早记录，采用原件期初余额')}
         </label>}
         {draft.reason&&<p className="message error">{reviewMessages[draft.reason]}</p>}
-        {!draft.currencySource&&draft.doc.status==='unsupported'&&draft.doc.format!=='image'&&<p className="muted">{tr('The file can be kept as an original. Its contents cannot be posted automatically.','可保留文件原件，内容暂不能自动入账。')}</p>}
+        {draft.bankCandidate&&!hasMapping(draft.id)&&<>
+          <p>{tr('All printed balances match. Confirm the bank for these transactions.','原件余额全部相符，请确认这些流水的来源。')}
+            {' · '+draft.bankCandidate.rows!.length+tr(' transactions',' 笔交易')}</p>
+          <button type="button" className="secondary compact" disabled={busy} onClick={()=>acceptBank(draft)}>
+            {tr('Use DBS / POSB table','使用 DBS / POSB 流水表')}</button>
+        </>}
+        {draft.diagnostics&&!draft.bankCandidate&&!hasMapping(draft.id)&&<>
+          <small>{tr('Pages','页数')} {draft.diagnostics.pages??'—'} · {tr('Text lines','文字行数')} {draft.diagnostics.extractionRows??0}</small>
+          {!draft.scan&&draft.diagnostics.textLayer&&(draft.diagnostics.pages??5)<=4&&(!draft.reason||draft.reason==='columns')&&
+            <button type="button" className="secondary compact" disabled={busy} onClick={()=>reread(draft.doc,draft)}>
+              {tr('Scan bank table on this device','在本机扫描银行流水表')}</button>}
+          <button type="button" className="text-action" onClick={()=>downloadLayout(draft)}>
+            {tr('Download redacted layout','下载脱敏版式')}</button>
+        </>}
+        {!draft.currencySource&&!draft.bankCandidate&&draft.doc.status==='unsupported'&&draft.doc.format!=='image'&&!hasMapping(draft.id)&&
+          <p className="muted">{tr('Saving an original alone does not post transactions.','仅保存原件不会入账。')}</p>}
         {!!preview(draft).statementCheck?.mismatch.length&&<p className="message error">{tr('The statement has a balance discrepancy. Review it before confirming.','账单余额无法对平，请核对后确认。')}</p>}
         {draft.scan?.status==='read'&&<details className="unified-evidence-row" open>
           <summary>{tr('Text read on this device','此设备识别的文字')}</summary>
@@ -644,6 +720,9 @@ export function UnifiedImportPanel({revision,masked=false,refresh,zh,format,char
             return <div key={doc.id}>
               {context.originals.includes(doc.id)?<LedgerOriginal className="secondary compact" id={doc.id} name={doc.name}>{tr('Download original','下载原件')}</LedgerOriginal>:
                 <p className="muted">{tr('Original unavailable','原件缺失')}</p>}
+              {canMap&&doc.format==='pdf'&&context.originals.includes(doc.id)&&
+                <button type="button" className="secondary compact" disabled={busy||drafts.length>=10||drafts.some(item=>item.doc.id===doc.id)}
+                  onClick={()=>reread(doc)}>{tr('Read saved PDF again','重新识别已存 PDF')}</button>}
               <p>{doc.status==='parsed'?
                 doc.brokerage?tr(doc.brokerage.broker+' · '+doc.brokerage.fills.length+' executions',doc.brokerage.broker+' · '+doc.brokerage.fills.length+' 笔成交'):
                 doc.payroll?tr('Payroll evidence','工资凭证'):

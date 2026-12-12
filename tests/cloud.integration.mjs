@@ -222,6 +222,48 @@ test('D1 Worker authentication, migration, guarded batches, replay, recovery and
       await expect(fresh.locator('main')).toContainText('451.54');
       assert.deepEqual((await report()).currencies,initial.currencies);
       assert.equal((await evidence()).originals.length,6);
+      // The owner has already archived an unrecognised PDF. A fresh session
+      // should be able to use the encrypted bytes without reselecting the file.
+      await button(fresh,'Add account').click();
+      const accountSheet=fresh.getByRole('dialog');
+      await accountSheet.getByLabel('Account name').fill('Recovered bank');
+      await button(accountSheet,'Save account').click();
+      await accountSheet.waitFor({state:'hidden'});
+      await nav(fresh,'Capture');
+      const fixturePath='tests/fixtures/dbs-recovery/logo-only.pdf';
+      const again=button(fresh,'Read saved PDF again');
+      await fresh.getByLabel('Choose files',{exact:true}).setInputFiles(fixturePath);
+      await expect(button(fresh,'Use DBS / POSB table')).toBeVisible();
+      await button(fresh,'Save originals').click();
+      const history=fresh.locator('summary').filter({hasText:'logo-only.pdf'});
+      await expect(history).toContainText('Original saved · not posted');
+      const originalBefore=await evidence();
+      const original=originalBefore.evidence.documents.find(doc=>doc.name==='logo-only.pdf');
+      assert.equal(original.status,'unsupported');
+      assert.equal(originalBefore.originals.length,7);
+      // November has to close before its opening can be adopted.
+      await fresh.clock.setFixedTime(new Date('2026-12-01T08:00:00Z'));
+      await fresh.reload();
+      await nav(fresh,'Capture');
+      await history.click();
+      const writes=[];
+      fresh.on('request',req=>{if(req.method()==='POST') writes.push(new URL(req.url()).pathname);});
+      await again.click();
+      await button(fresh,'Use DBS / POSB table').click();
+      await fresh.getByLabel('Statement account').selectOption({label:'Recovered bank · SGD'});
+      await fresh.getByLabel(/Use the printed opening/).check();
+      assert.deepEqual(writes,[]);
+      await button(fresh,'Confirm import').click();
+      await expect(history).toContainText('Entries posted');
+      const after=await evidence();
+      assert.equal(after.originals.length,7);
+      const matches=after.evidence.documents.filter(doc=>doc.id===original.id);
+      assert.equal(matches.length,1);
+      assert.deepEqual(matches[0].rows.map(row=>row.amount),['-1200','-1200','14700']);
+      assert.deepEqual(Buffer.from(await (await get7(live,'evidence/originals/'+original.id)).arrayBuffer()),readFileSync(fixturePath));
+      await nav(fresh,'Assets');
+      await expect(fresh.locator('main')).toContainText('223.00');
+      console.log('Encrypted PDF reread after reload, explicit bank confirmation and a single preserved original verified.');
       await fresh.context().close();
       console.log('Five-file monthly import, separate browser profiles, encrypted originals, stable totals and server restart verified.');
     } finally {
