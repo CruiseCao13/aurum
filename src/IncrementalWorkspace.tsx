@@ -3,7 +3,7 @@ import type {ExchangeSnapshot} from './finance/exchange-portfolio.ts';
 import {minor} from './finance/exchange.ts';
 import {useEffect,useRef,useState,type FormEvent,type ReactNode} from 'react';
 import {ArrowDownLeft,ArrowRight,ArrowUpRight,Building2,ChartNoAxesCombined,ChevronRight,CirclePlus,Eye,EyeOff,FileText,
-  Landmark,Layers3,NotebookPen,Plus,Settings2,Upload,Wallet} from 'lucide-react';
+  Landmark,Layers3,NotebookPen,Plus,RefreshCw,Settings2,Upload,Wallet} from 'lucide-react';
 import {BrandIcon} from './Brand.tsx';
 import {ReportPanel,TransactionPanel} from './FinancialReadPanels.tsx';
 import {UnifiedImportPanel} from './UnifiedImportPanel.tsx';
@@ -109,6 +109,31 @@ export function IncrementalWorkspace({demo,local}:{demo:(exit:()=>void)=>ReactNo
   useEffect(()=>{try {localStorage.setItem(local?prefsKey+'.local':prefsKey,JSON.stringify(local?{...prefs,watchlist:[]}:prefs));}catch { /* Use preferences in memory. */ }},[prefs,local]);
   useEffect(()=>{void load();},[]);
   const revision=view?.revision;
+  // Recheck the server when returning from another device. Never replace an
+  // open form, a file preview or a more recent write with a delayed response.
+  useEffect(()=>{
+    if(local||demoOpen||sheet||revision===undefined||!['overview','assets'].includes(tab)||pending) return;
+    let live=true,checking=false;
+    const sync=async()=>{
+      if(!live||checking||busy.current||document.visibilityState!=='visible') return;
+      checking=true;
+      try {
+        const latest=await ledger.overview(monthNow());
+        if(live&&!busy.current) setView(current=>current&&latest.revision>=current.revision?latest:current);
+      } catch(error) {if(live&&!busy.current) fail(error);}
+      finally {checking=false;}
+    };
+    const resume=()=>{void sync();};
+    window.addEventListener('focus',resume);
+    document.addEventListener('visibilitychange',resume);
+    window.addEventListener('online',resume);
+    return ()=>{
+      live=false;
+      window.removeEventListener('focus',resume);
+      document.removeEventListener('visibilitychange',resume);
+      window.removeEventListener('online',resume);
+    };
+  },[local,demoOpen,tab,sheet,revision,pending]);
   useEffect(()=>{
     if(revision===undefined||tab!=='overview'||demoOpen) return;
     let current=true;
@@ -307,6 +332,8 @@ export function IncrementalWorkspace({demo,local}:{demo:(exit:()=>void)=>ReactNo
       </header>
       <div className="content finance-content">
         <div className="page-header finance-heading"><div><h1>{labels[tab]}</h1>{tab==='overview'&&<time dateTime={date}>{shortDate(date)}</time>}</div>
+          {!local&&tab==='overview'&&<button className="icon-btn" type="button" disabled={pending}
+            aria-label={tr('Refresh cloud ledger','刷新云端账本')} onClick={()=>void load()}><RefreshCw size={18}/></button>}
           {tab==='assets'&&<button className="primary compact" onClick={()=>open('account')}><Plus size={17}/>{tr('Add account','添加账户')}</button>}
         </div>
         {!sheet&&errorBox}{noticeBox}
@@ -375,12 +402,12 @@ export function IncrementalWorkspace({demo,local}:{demo:(exit:()=>void)=>ReactNo
         </>}
         {tab==='capture'&&<>
           <button className="panel capture-choice" aria-label={tr('Manual entry','手动记账')} onClick={()=>open('entry')}><span className="visual-icon"><NotebookPen size={21}/></span><span><strong>{tr('Manual entry','手动记账')}</strong><small>{tr('Income, spending and transfers','收入、支出及转账')}</small></span><ChevronRight size={18}/></button>
-          <UnifiedImportPanel revision={view.revision} refresh={refresh} zh={zh} format={format} chart={chart}
+          <UnifiedImportPanel masked={prefs.masked} revision={view.revision} refresh={refresh} zh={zh} format={format} chart={chart}
             newAccount={()=>open('account')} openStatus={()=>{setOpenReadiness(true);navigate('settings');}}/>
         </>}
         {tab==='markets'&&<WorkspaceMarkets tr={tr} masked={prefs.masked} format={format} legacyWatchlist={prefs.watchlist} clearLegacyWatchlist={()=>changePrefs({watchlist:[]})} refresh={refresh}
           importFiles={statementImport} newAccount={()=>navigate('assets')} revision={view.revision} ledgerBalance={groups(eligible.filter(row=>kindOf(row)==='investment'&&view.balances.some(amount=>amount.account===row.id)))}/>}
-        {tab==='settings'&&<WorkspaceSettings prefs={prefs} setPrefs={changePrefs} tr={tr} openDemo={enterDemo}
+        {tab==='settings'&&<WorkspaceSettings revision={view.revision} prefs={prefs} setPrefs={changePrefs} tr={tr} openDemo={enterDemo}
           connections={()=>navigate('markets')} showReadiness={openReadiness} localData={local?.data} signOut={local?local.lock:()=>open('logout')} onReset={next=>{setView(next);setRecent(null);setReturns([]);setBrokerSnapshots([]);setStatement(null);setConflict(false);}}/>}
       </div>
     </main>

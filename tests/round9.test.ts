@@ -46,7 +46,7 @@ test('explicit partial refund reverses the expense category and excessive refund
   assert.equal(report.unclassified,1);
 });
 
-test('staging deploy guard pins the private build and targets; migration failure prevents upload',()=>{
+test('staging code-only guard verifies migration history with a read-only query before upload',()=>{
   const path=mkdtempSync(join(tmpdir(),'aurum-staging-guard-'));
   const log=join(path,'calls');
   const template='wrangler.staging.template.jsonc';
@@ -57,11 +57,15 @@ test('staging deploy guard pins the private build and targets; migration failure
   }
   try {
     for(const dir of ['scripts','dist','node_modules/.bin']) mkdirSync(join(path,dir),{recursive:true});
+    cpSync('migrations',join(path,'migrations'),{recursive:true});
     for(const file of [script,template,'package.json']) cpSync(file,join(path,file));
     writeFileSync(join(path,'dist/index.html'),'<meta name="aurum-build" content="incremental-0.8.0-alpha.1">');
     writeFileSync(join(path,'node_modules/.bin/wrangler'),
       '#!'+process.execPath+'\nconst fs=require("fs");fs.appendFileSync("calls",process.argv.slice(2).join(" ")+"\\n");'+
-      'if(process.env.FAIL_MIGRATION&&process.argv[2]==="d1")process.exit(5);',{mode:0o700});
+      'if(process.argv[2]==="d1"){if(process.env.FAIL_MIGRATION)process.exit(5);'+
+      'const results=fs.readdirSync("migrations").filter(s=>s.endsWith(".sql")).sort().map(name=>({name}));'+
+      'if(process.env.MISSING_SCHEMA)results.pop();if(process.env.INVALID_OUTPUT)console.log("invalid");'+
+      'console.log(JSON.stringify([{results,success:true}]));}',{mode:0o700});
     assert.notEqual(launch([],{WORKERS_CI_BRANCH:'main'}).status,0);
     assert.notEqual(launch([],{WORKERS_CI:''}).status,0);
     assert.notEqual(launch([],{AURUM_STAGING_D1_ID:'00000000-0000-4000-8000-000000000001'}).status,0);
@@ -80,7 +84,12 @@ test('staging deploy guard pins the private build and targets; migration failure
     rmSync(join(path,'fail-quality'));
     assert.notEqual(launch([],{FAIL_MIGRATION:'1',CLOUDFLARE_API_TOKEN:'synthetic-hidden-from-tests'}).status,0);
     assert.deepEqual(readFileSync(log,'utf8').trim().split('\n').map(row=>row.split(' ')[0]),['deploy','quality','quality','deploy','d1']);
+    assert.notEqual(launch([],{MISSING_SCHEMA:'1'}).status,0);
+    assert.notEqual(launch([],{INVALID_OUTPUT:'1'}).status,0);
     assert.equal(launch([]).status,0);
-    assert.match(readFileSync(log,'utf8'),/d1 migrations apply LEDGER --remote[^\n]+\ndeploy --config [^\n]+\n$/);
+    const calls=readFileSync(log,'utf8');
+    assert.doesNotMatch(calls,/migrations apply|INSERT|UPDATE|DELETE|DROP/);
+    assert.equal(calls.split('\n').filter(line=>line.startsWith('deploy ')&&!line.includes('--dry-run')).length,1);
+    assert.match(calls,/d1 execute LEDGER --remote[^\n]+SELECT name FROM d1_migrations ORDER BY name --json\ndeploy --config [^\n]+\n$/);
   } finally {rmSync(path,{recursive:true,force:true});}
 });

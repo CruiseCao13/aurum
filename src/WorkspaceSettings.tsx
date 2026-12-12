@@ -17,7 +17,7 @@ export function SettingsAction({icon,title,detail,onClick}:{icon:ReactNode;title
   return <button className="row" onClick={onClick}><span className="row-icon">{icon}</span><span className="row-label">{title}{detail&&<small>{detail}</small>}</span><ChevronRight className="chevron" size={17}/></button>;
 }
 
-export function WorkspaceSettings({prefs,setPrefs,tr,openDemo,connections,signOut,showReadiness,onReset,localData}:{prefs:Preferences;setPrefs:(patch:Partial<Preferences>)=>void;tr:Translate;
+export function WorkspaceSettings({revision,prefs,setPrefs,tr,openDemo,connections,signOut,showReadiness,onReset,localData}:{revision:number;prefs:Preferences;setPrefs:(patch:Partial<Preferences>)=>void;tr:Translate;
   localData?:ReactNode;openDemo:()=>void;connections:()=>void;signOut:()=>void;showReadiness:boolean;onReset:(view:LedgerView)=>void}) {
   const [readiness,setReadiness]=useState<Readiness|null>(null);
   const [status,setStatus]=useState('');
@@ -55,6 +55,7 @@ export function WorkspaceSettings({prefs,setPrefs,tr,openDemo,connections,signOu
       {!localData&&<details ref={details} className="settings-detail" open={showReadiness||undefined}
         onToggle={event=>{if(event.currentTarget.open&&!checked.current) void check();}}><summary><Cloud size={17}/>{tr('Workspace status','工作区状态')}</summary>
         <div className="form">
+          <small data-ledger-revision={revision}>{tr('Monthly import · Cloud revision','月度导入 · 云端账本版本')} {revision}</small>
           {working&&<p role="status">{tr('Checking your workspace…','正在检查工作区…')}</p>}
           {status&&<p role="alert">{status}</p>}
           {readiness&&<>

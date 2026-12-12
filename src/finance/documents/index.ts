@@ -5,15 +5,16 @@ import {ocbcWealth,smrtPayslip} from './wealth-payroll.ts';
 import {pdfLines,pdfWorker,UnsupportedLayout} from './pdf-text.ts';
 
 export async function extractPdf(bytes:ArrayBuffer,workerUrl?:string,ready?:()=>void,
-  textLayer?:(present:boolean)=>void,layout?:(lines:import('./pdf-text.ts').TextLine[])=>void,pages?:(count:number)=>void):Promise<ExtractedDocument | null> {
+  textLayer?:(present:boolean)=>void,layout?:(lines:import('./pdf-text.ts').TextLine[])=>void,pages?:(count:number)=>void,
+  options?:{password?:string;digest?:string}):Promise<ExtractedDocument | null> {
   if (workerUrl) pdfWorker(workerUrl);
-  const lines = await pdfLines(bytes,ready,pages);
+  const lines = await pdfLines(bytes,ready,pages,options?.password);
   textLayer?.(lines.length>0);
   layout?.(lines);
-  return extractDocumentLines(lines);
+  return extractDocumentLines(lines,options?.digest);
 }
 
-export async function extractDocumentLines(lines:import('./pdf-text.ts').TextLine[]):Promise<ExtractedDocument | null> {
+export async function extractDocumentLines(lines:import('./pdf-text.ts').TextLine[],digest?:string):Promise<ExtractedDocument | null> {
   if(!lines.length) return null;
   try {return await protectBankAccount(bankStatement(lines));}
   catch(error) {
@@ -31,7 +32,7 @@ export async function extractDocumentLines(lines:import('./pdf-text.ts').TextLin
       throw error;
     }
   }
-  for(const parser of [geometryBankStatement,ocbcWealth,smrtPayslip,brokerStatement]) {
+  for(const parser of [geometryBankStatement,ocbcWealth,(rows:typeof lines)=>smrtPayslip(rows,digest),brokerStatement]) {
     try {return await protectBankAccount(parser(lines));}
     catch(error) {if(!(error instanceof UnsupportedLayout)) throw error;}
   }

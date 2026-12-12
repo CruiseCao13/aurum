@@ -1,6 +1,6 @@
+import {bankExport,bindBankExport,type BankExport} from './documents/bank-csv.ts';
 import {assertMapping,manualParser,mappingProof} from './manual-mapping.ts';
 import {csvStructure,pdfStructure,type ImportTrace} from './import-diagnostics.ts';
-import {bankAudit} from './bank-corrections.ts';
 import {watchlistSchema} from './security-search.ts';
 import {marketHistorySchema} from './market-history.ts';
 import Papa from 'papaparse';
@@ -17,6 +17,14 @@ const date = z.string().refine(isDate);
 const timestamp = z.iso.datetime({offset:true});
 const hash = z.string().regex(/^[a-f0-9]{64}$/);
 const minor = z.string().regex(/^-?(0|[1-9]\d{0,23})$/);
+export const bankEdits=z.array(z.strictObject({
+  row:z.string().regex(/^P\d+:R\d+$/),date,amount:minor.refine(text=>BigInt(text)!==0n),balance:minor
+})).min(1).max(64);
+export const bankAudit=z.array(bankEdits.element.extend({
+  previous:z.strictObject({date,amount:minor,balance:minor.optional()})
+})).max(64);
+export type BankEdits=z.infer<typeof bankEdits>;
+
 const accountCurrency = z.enum(currencies);
 const row = z.strictObject({
   institution:identifier, account:identifier, sourceAccount:identifier.optional(), reference:identifier, activity:moment.optional(),
@@ -140,7 +148,17 @@ export const rowLocator = (row:BankRow,index:number) => row.location
 export class EvidenceReadError extends Error {}
 export type EvidenceReadStep='read'|'pdf'|'parse'|'ocr';
 export type ScanPreview={status:'read';summary:ScanSummary}|{status:'failed';code:'ocr_limit'|'ocr_timeout'|'ocr_unavailable'};
-export type EvidenceScan=(format:'pdf'|'image',bytes:ArrayBuffer)=>Promise<ScanSummary>;
+export type EvidenceScan=(format:'pdf'|'image',bytes:ArrayBuffer,password?:string)=>Promise<ScanSummary>;
+export type PdfReviewReason='account'|'period'|'currency'|'amount'|'payroll'|'table';
+function reviewReason(code:string):PdfReviewReason {
+  if(/StatementAccount|BankSections/.test(code)) return 'account';
+  if(/StatementPeriod|DocumentDate|BookingDate/.test(code)) return 'period';
+  if(/Currency/.test(code)) return 'currency';
+  if(/Amount|Direction|StatementBalance|StatementOpening|StatementClosing/.test(code)) return 'amount';
+  if(/Payslip|Payroll/.test(code)) return 'payroll';
+  return 'table';
+}
+export type RequestPdfPassword=(fileName:string,retry:boolean)=>Promise<string|undefined>;
 
 async function beforeDeadline<T>(work:Promise<T>,ms:number,code:string) {
   let timer:ReturnType<typeof setTimeout>|undefined;
@@ -150,7 +168,8 @@ async function beforeDeadline<T>(work:Promise<T>,ms:number,code:string) {
 }
 
 export async function prepareEvidenceFile(file:EvidenceFile,at:string,step:(step:EvidenceReadStep)=>void=()=>{},
-  known:ReadonlySet<string>=new Set(),ocr?:EvidenceScan,trace?:ImportTrace,capture?:(rows:string[][])=>void):Promise<{bytes:ArrayBuffer;digest:string;document:EvidenceDocument|null;scan?:ScanPreview}> {
+  known:ReadonlySet<string>=new Set(),ocr?:EvidenceScan,trace?:ImportTrace,capture?:(rows:string[][])=>void,
+  requestPassword?:RequestPdfPassword):Promise<{bytes:ArrayBuffer;digest:string;document:EvidenceDocument|null;scan?:ScanPreview;reason?:PdfReviewReason;currencySource?:BankExport}> {
   if (!file.size || file.size > maxEvidenceFile) throw new EvidenceReadError('file_size');
   step('read');
   let bytes:ArrayBuffer;
@@ -158,13 +177,14 @@ export async function prepareEvidenceFile(file:EvidenceFile,at:string,step:(step
   catch(error) {throw error instanceof EvidenceReadError?error:new EvidenceReadError('file_read_failed');}
   if (bytes.byteLength !== file.size) throw new EvidenceReadError('file_read_failed');
   if(trace) trace.bytesRead=true;
+  let currencySource:BankExport|undefined;
   const digest=await fileDigest(bytes);
   if (known.has(digest)) return {bytes,digest,document:null};
   try {
     const prefix = new TextDecoder().decode(bytes.slice(0,12));
     const base = {id:digest,name:file.name.slice(0,200),importedAt:at};
     let document:EvidenceDocument;
-    let scan:ScanPreview|undefined;
+    let scan:ScanPreview|undefined,reason:PdfReviewReason|undefined;
     const tryScan=async (run:()=>Promise<ScanSummary>)=>{
       step('ocr');
       try {
@@ -187,18 +207,31 @@ export async function prepareEvidenceFile(file:EvidenceFile,at:string,step:(step
           .catch(()=>{throw new EvidenceReadError('pdf_start_failed');});
         let textLayer=true;
         let readable=false;
-        const extracted = await extractPdf(bytes.slice(0),workerUrl,()=>step('parse'),present=>{textLayer=present;readable=true;if(trace) trace.textLayer=present;},trace||capture?lines=>{
+        // Retry from the original encrypted bytes. The reader and its timeout are
+        // disposed before prompting. No password is part of a draft or trace.
+        let password:string|undefined;
+        const readPdf=()=>extractPdf(bytes.slice(0),workerUrl,()=>step('parse'),present=>{textLayer=present;readable=true;if(trace) trace.textLayer=present;},trace||capture?lines=>{
           if(trace) {trace.layout=pdfStructure(lines);trace.extractionRows=lines.length;}
           capture?.(lines.map(line=>line.cells.map(cell=>cell.text)));
-        }:undefined,trace?count=>{trace.pages=count;}:undefined).catch(error=>{
+        }:undefined,trace?count=>{trace.pages=count;}:undefined,{password,digest}).catch(error=>{
           const code=error instanceof Error?error.message:'';
-          if(capture&&(readable||error?.name==='PasswordException')) return null;
+          if(capture&&readable) {reason=reviewReason(code);return null;}
           throw new EvidenceReadError(code==='pdfWorkerFailed'?'pdf_start_failed':code==='documentTimeout'?'pdf_timeout':
             code==='documentTooLong'?'pdf_limit':error?.name==='PasswordException'?'pdf_password':
             /(?:Statement|DocumentDate|DocumentAmount|DocumentHeader|DocumentTime|BankSections|TableCell)/.test(code)?'pdf_bank_layout':'pdf_invalid');
         });
-        if (extracted) document = {...base,...extracted,format,status:'parsed'};
-        else if(ocr&&!textLayer) await tryScan(()=>ocr('pdf',bytes.slice(0)));
+        for(let attempt=0;;attempt++) {
+          try {
+            const extracted=await readPdf();
+            if(extracted) document={...base,...extracted,format,status:'parsed'};
+            else if(ocr&&!textLayer) await tryScan(()=>ocr('pdf',bytes.slice(0),password));
+            break;
+          } catch(error) {
+            if(!(error instanceof EvidenceReadError&&error.message==='pdf_password')||!requestPassword||attempt>=3) throw error;
+            password=await requestPassword(base.name,attempt>0);
+            if(!password) throw new EvidenceReadError('pdf_skipped');
+          }
+        }
       } else if(ocr) await tryScan(()=>ocr('image',bytes));
     } else {
       step('parse');
@@ -223,8 +256,11 @@ export async function prepareEvidenceFile(file:EvidenceFile,at:string,step:(step
       } else if (text.startsWith(bankHeader)) {
         document = {...base,format:'csv',parser:'aurum-bank-v1',status:'parsed',rows:bankRows(text)};
       } else if (/\.csv$/i.test(file.name)) {
-        if(!capture) throw new Error('invalidEvidence');
         document={...base,format:'csv',parser:'none',status:'unsupported'};
+        const native=await bankExport(text,digest).catch(()=>undefined);
+        if(native?.currency) document=bindBankExport(document,native,native.currency);
+        else if(native) currencySource=native;
+        else if(!capture) throw new Error('invalidEvidence');
       } else document = {...base,format:'unsupported',parser:'none',status:'unsupported'};
     }
     if(scan?.status==='read'&&document.status==='unsupported') {
@@ -232,7 +268,7 @@ export async function prepareEvidenceFile(file:EvidenceFile,at:string,step:(step
       const parsed=await extractScan(scan.summary.lines);
       if(parsed) document={...document,...parsed,extraction:'ocr',status:'parsed'};
     }
-    return {bytes,digest,document:documentSchema.parse(document),scan};
+    return {bytes,digest,document:documentSchema.parse(document),scan,reason,currencySource};
   } catch(error) {
     throw error instanceof EvidenceReadError?error:new EvidenceReadError('file_layout_invalid');
   }

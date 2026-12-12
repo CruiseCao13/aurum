@@ -1,6 +1,10 @@
 # Aurum
 
-A single-user wealth management PWA prototype. The current V0.2 alpha uses synthetic data and a mock entry screen.
+A single-user wealth management PWA. The private staging edition uses Cloudflare Access, Workers, D1 and encrypted R2 originals. The default local demo uses synthetic records and a mock entry screen.
+
+[在 iPhone 上验收月度导入](docs/MONTHLY-WORKFLOW.md) · [私人测试站](https://aurum-staging.cruisecao33.workers.dev/) · [发布检查](RELEASE_SPEC.md)
+
+Use the root URL for the cloud ledger. The separate on-device vault and demonstration mode do not sync with it.
 
 ## Run locally
 
@@ -27,7 +31,7 @@ npm run test:e2e
 
 To use installed Chromium, set `CHROMIUM_PATH=/usr/bin/chromium` instead of downloading Playwright Chromium. The E2E suite starts the built app on port 3000 when the port is free. With the preview running, generate evidence with `node tests/screenshots.ts`. Set `EVIDENCE_DIR` to choose where the PNG files are written.
 
-## Product state
+## Local demo
 
 The demo covers navigation, net worth and chart detail, account CRUD with soft archival, reviewed manual entry and reversal, disconnected market fixtures, persistent settings and versioned JSON export. The browser stores records locally. Use synthetic data only. See [architecture and data policy](ARCHITECTURE.md), [notices](THIRD_PARTY_NOTICES.md) and [release history](CHANGELOG.md).
 
@@ -48,3 +52,5 @@ After `npm ci`, run `npm run build` and `python scripts/package-static.py /path/
 ### On-device private build
 
 `npm run build:local` builds the encrypted private workspace for an HTTPS static host. The build contains its SQLite WASM and document engines. First run creates an empty encrypted ledger and uses the same five workspace pages as the online edition. No cloud setup is required. Backups are portable .aurum files and use a password chosen during download. Existing Worker deployments use the unchanged incremental build command. [Architecture and format](ARCHITECTURE.md)
+
+For the [PDF import walkthrough and synthetic statement checks](docs/PDF-AUTOFILL.md), use the on-device build or open `/?ledger=local` in the default build. The demonstration ledger has a separate capture flow.

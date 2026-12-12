@@ -49,3 +49,41 @@ test('correcting a cross-year FX match rewinds its original dates and validates 
   assert.deepEqual(reviewableTransfers(book,evidence).matched[0].rows.map(row=>row.account),['cash','right']);
   assert.deepEqual(append(emptyBook(),book.accounts,book.events).events,book.events);
 });
+
+test('only a unique named broker transfer can settle automatically without a reference',async()=>{
+  const {transferPairs}=await import('../src/finance/transfer-plan.ts');
+  const at='2026-11-01T01:00:00Z';
+  const wallet=(id:string,kind:'bank'|'investment'):JournalAccount=>({id:accountKey(id),role:'asset',currency:'SGD',profile:{kind},
+    ownership:{registration:[],beneficial:'personal',ppm:1000000,scope:'included',purpose:kind}});
+  const cash=wallet('cash','bank'),broker=wallet('invest','investment');
+  const base=append(emptyBook(),[cash,broker],[]);
+  const bank:BankRow={account:'cash',posted:'2026-10-12',currency:'SGD',reference:'OUT',institution:'DBS',amount:'-30000',
+    type:'transfer',description:'FAST TRANSFER TO TIGER BROKERS'};
+  const receipt:BankRow={account:'invest',posted:'2026-10-13',currency:'SGD',reference:'IN',institution:'Tiger',amount:'30000',
+    type:'transfer',description:'Cash Deposit'};
+  const candidates=(...rows:BankRow[])=>transferPairs(rows.map(row=>({row})),base);
+  assert.equal(candidates(bank,receipt)[0].namedBroker,true);
+  assert.equal(candidates(bank,receipt,{...receipt,reference:'ALSO'}).length,0);
+  assert.equal(candidates(bank,{...receipt,currency:'USD'}).length,0);
+  assert.equal(candidates(bank,{...receipt,posted:'2026-10-16'}).length,0);
+  assert.equal(candidates({...bank,transferRef:'x'},{...receipt,transferRef:'y'}).length,0);
+  for(const named of [true,false]) {
+    let book=base,evidence=emptyEvidence();
+    for(const [index,row] of [{...bank,description:named?bank.description:'FAST TRANSFER'},receipt].entries()) {
+      const id=String(index+1).repeat(64),batch='fund-'+index;
+      evidence.documents.push({id,name:batch+'.csv',format:'csv',parser:'aurum-bank-v1',status:'parsed',importedAt:at,rows:[row]});
+      evidence.batches.push({id:batch,at,documents:[id],status:'pending',events:[]});
+      ({book,evidence}=confirmBatch(book,evidence,batch,at));
+    }
+    const review=reviewableTransfers(book,evidence);
+    assert.equal(review.matched.length,named?1:0);
+    assert.equal(review.suggestions.length,named?0:1);
+    if(!named) {
+      ({book,evidence}=changeTransfer(book,evidence,{action:'rematch-transfer',keys:review.suggestions[0].map(row=>row.key)},'selected',at));
+      assert.equal(reviewableTransfers(book,evidence).matched.length,1);
+    }
+    assert.equal(balancesOn(book).get(cash.id),-30000n);
+    assert.equal(balancesOn(book).get(broker.id),30000n);
+    assert.ok(!book.events.some(item=>item.kind==='income'||item.kind==='expense'));
+  }
+});

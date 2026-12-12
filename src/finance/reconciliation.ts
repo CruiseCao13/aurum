@@ -1,8 +1,9 @@
+import {merchantCategory} from './documents/bank-common.ts';
 import {transferSources} from './transfer-review.ts';
 import {bankSource,rowLocator,type BankRow,type Evidence,type EvidenceDocument,validateEvidence} from './evidence.ts';
 import {accountKey,append,balancesOn,reversal,systemAccount,type Book,type JournalAccount,type JournalEvent,type Moment} from './journal.ts';
 import {exchange,movement,pair,type Batch,type Header} from './operations.ts';
-import {planTransfers} from './transfer-plan.ts';
+import {planTransfers,transferPairs} from './transfer-plan.ts';
 import {bankOverlap} from './bank-overlap.ts';
 import {cleanStatement,dayBefore} from './history.ts';
 import {singaporeDate} from '../core.ts';
@@ -66,7 +67,7 @@ function bankEvent(header:Header,account:JournalAccount,row:BankRow):Batch {
   const unknown = ['unknown','transfer','refund'].includes(row.type);
   const role = unknown ? 'suspense' : amount > 0n ? 'income' : 'expense';
   const kind = unknown ? 'unknown' : role as 'income'|'expense';
-  const offset = systemAccount(role,row.currency,unknown ? 'pending/'+header.id : role+'/'+(row.category??row.type));
+  const offset = systemAccount(role,row.currency,unknown ? 'pending/'+header.id : role+'/'+(merchantCategory(row)??row.type));
   return {accounts:[offset],events:[pair(header,kind,amount > 0n ? account : offset,amount > 0n ? offset : account,amount > 0n ? amount : -amount)]};
 }
 
@@ -106,10 +107,15 @@ function bankAliases(book:Book,evidence:Evidence,items:Located[]) {
 function payrollMatch(doc:EvidenceDocument,candidates:Located[]) {
   const detail=doc.payroll;
   if(!detail) return undefined;
-  const matches=candidates.filter(({row})=>(row.account===detail.account||row.sourceAccount===detail.account)&&row.currency===detail.slip.currency&&
-    (row.reference===detail.slip.bankReference||row.referenceKind==='observed'||
-      doc.exchange?.payrollDetail&&detail.slip.bankReference.startsWith('unmatched/'))&&row.type==='salary'&&
-    row.amount===detail.slip.net&&Math.abs(difference(detail.slip.paidOn.date,row.posted))<=7);
+  const noReference=doc.parser==='smrt-payroll-items-v2'&&detail.slip.bankReference==='unmatched/'+doc.id;
+  const matches=candidates.filter(({row})=>{
+    if((row.account!==detail.account&&row.sourceAccount!==detail.account)||row.currency!==detail.slip.currency||
+       row.type!=='salary'||row.amount!==detail.slip.net) return false;
+    if(noReference) return row.posted===detail.slip.paidOn.date;
+    return (row.reference===detail.slip.bankReference||row.referenceKind==='observed'||
+      doc.exchange?.payrollDetail&&detail.slip.bankReference.startsWith('unmatched/'))&&
+      Math.abs(difference(detail.slip.paidOn.date,row.posted))<=7;
+  });
   return matches.length===1?matches[0]:undefined;
 }
 
@@ -180,7 +186,15 @@ export function confirmBatch(book:Book,evidence:Evidence,id:string,at:string, ch
   };
   const header = (item:Located)=>bankHeaderFor(item,at);
 
-  for (const plan of planTransfers(candidates.filter(item=>!corrected.has(bankSource(item.row))),book)) {
+  const transfers=candidates.filter(item=>item.row.type==='transfer'&&!corrected.has(bankSource(item.row)));
+  const plans=planTransfers(transfers,book);
+  const reserved=new Set(plans.flatMap(plan=>[...plan.sent,...plan.received]));
+  for(const {sent,received,namedBroker} of transferPairs(transfers,book)) {
+    if(!namedBroker||reserved.has(sent)||reserved.has(received)||sent.row.transferRef||received.row.transferRef) continue;
+    plans.push({sent:[sent],received:[received],from:sent.row.currency,to:received.row.currency,lastSend:sent.row.posted,
+      sentAmount:-BigInt(sent.row.amount),receivedAmount:BigInt(received.row.amount)});
+  }
+  for (const plan of plans) {
     const sides=[...plan.sent,...plan.received];
     if (!sides.some(item => pendingDocs.has(item.document))) continue;
     const prior = sides.map(item => sources.get(bankSource(item.row)));

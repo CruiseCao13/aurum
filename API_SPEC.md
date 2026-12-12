@@ -46,8 +46,12 @@ The current V2 private build binds receipt, match results, file index, journal a
 | GET /api/v2/evidence/links?event= | Authenticated exhibit links and source transaction references. |
 | GET /api/v2/evidence/originals/{sha256} | Authenticated download with no cache and no inline rendering. |
 | GET /api/v2/transactions | 50-record activity chronology, pinned cursor, account/currency/type filters and memo/reference search. |
-| GET /api/v2/reports?from=&to= | Native-currency balance sheet, salary, income, expense categories, net savings, savings rate and investment cash movement. Report dates use the posting calendar. |
+| GET /api/v2/reports?from=&to= | Native-currency balance sheet, salary, income, expense categories, net savings, savings rate, investment cash movement and matched payroll breakdown. Report dates use the posting calendar. |
 | GET /api/v2/snapshots?currency= | Up to 100 verified legacy snapshots with preserved-date rates and an explicit unavailable value when required FX is missing. |
+
+For itemised SMRT PDFs (`smrt-payroll-items-v2`), stage requires an active same-currency bank, savings or cash account in `account`. It checks the slip ID against the document digest and verifies totals. An unsupported original can be reprocessed with the same digest. No PDF password is sent to either endpoint.
+
+`confirm` and `confirm-bank` accept the optional boolean `includeOpening` (off by default) for a pending, single supported bank statement. After row reconciliation, an eligible first nonzero opening can be committed with the transactions in the same revision. An inconsistent known opening returns `422 statement_reconciliation_failed` and leaves the staged document pending.
 
 Normalized CSV retains optional supplied activity, booking and settlement timestamps with offsets and zones. A missing time remains a date or absent. Unsupported or conflicting source layouts stay in review. The upload and evidence-metadata caps remain. The former V0.5 event ceilings have been replaced as described below.
 
@@ -56,6 +60,8 @@ Normalized CSV retains optional supplied activity, booking and settlement timest
 `/api/v2/evidence` 与写入动作通过已索引的来源键及相关撤销/修正记录构造匹配上下文。月结单对账通过每日投影重建区间余额，提交时仍检查全局资金在途余额。5,000 笔事件的全局拒绝已移除。证据文档继续受每批 30 个文件、每份 2 MiB 和 250 行，以及工作区 1,500,000 字节元数据上限约束。
 
 `/api/v2/reports` 从按日、原币、流量类型和分类增量累加的投影读取新事件。迁移 0005 固定旧账本序列边界，报表按序分页重放范围内的旧前缀。前后比较读到不同账本修订号时返回冲突或隐藏比较。结果新增原币工资、已入账交易实现收益、财富期初/变化/余项，以及独立的券商凭证分析。缺证据的结果使用空值。同步重放大型旧前缀仍需远端额度验收，未来可用可暂停的增量回填代替。
+
+The additive `payroll` array groups credited pay by currency and work month. Each group exposes `payments`, `unmatched`, `conflicts`, `totals` and `months`. Only distinct linked bank credits with matching currency, net amount and consistent payslip contents contribute to the breakdown. Amounts are minor-unit strings. This detail explains existing salary receipts and never adds another cash flow. Native bank CSV staging re-parses original bytes, verifies the assigned currency and checks rows before accepting evidence. No schema or authorization changes are required.
 
 ## V0.7-alpha.1 私有资源和归档
 

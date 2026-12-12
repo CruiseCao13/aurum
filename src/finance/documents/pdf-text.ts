@@ -13,13 +13,13 @@ async function bounded<T>(work:Promise<T>,code:string,ms:number) {
   })]);} finally {clearTimeout(timer);}
 }
 
-async function withPdf<T>(bytes:ArrayBuffer,read:(task:ReturnType<typeof getDocument>)=>Promise<T>,ready?:()=>void):Promise<T> {
+async function withPdf<T>(bytes:ArrayBuffer,read:(task:ReturnType<typeof getDocument>)=>Promise<T>,ready?:()=>void,password?:string):Promise<T> {
   const worker=new PDFWorker({verbosity:0});
   let task:ReturnType<typeof getDocument>|undefined;
   try {
     await bounded(worker.promise,'pdfWorkerFailed',8000).catch(()=>{throw new Error('pdfWorkerFailed');});
     ready?.();
-    task = getDocument({worker,
+    task = getDocument({worker,password,
       data:new Uint8Array(bytes),isEvalSupported:false,useSystemFonts:false,disableFontFace:true,
       useWasm:false,useWorkerFetch:false,disableRange:true,disableStream:true,disableAutoFetch:true,
       isOffscreenCanvasSupported:false,isImageDecoderSupported:false,stopAtErrors:true,verbosity:0
@@ -32,11 +32,11 @@ async function withPdf<T>(bytes:ArrayBuffer,read:(task:ReturnType<typeof getDocu
   }
 }
 
-export function pdfLines(bytes:ArrayBuffer,ready?:()=>void,pages?:(count:number)=>void):Promise<TextLine[]> {
-  return withPdf(bytes,task=>bounded(readLines(task,pages),'documentTimeout',12000),ready);
+export function pdfLines(bytes:ArrayBuffer,ready?:()=>void,pages?:(count:number)=>void,password?:string):Promise<TextLine[]> {
+  return withPdf(bytes,task=>bounded(readLines(task,pages),'documentTimeout',12000),ready,password);
 }
 
-export function scanPdf<T>(bytes:ArrayBuffer,recognizePages:(pages:AsyncIterable<HTMLCanvasElement>)=>Promise<T>) {
+export function scanPdf<T>(bytes:ArrayBuffer,recognizePages:(pages:AsyncIterable<HTMLCanvasElement>)=>Promise<T>,password?:string) {
   return withPdf(bytes,async task=>{
     const pdf=await bounded(task.promise,'ocr_timeout',8000);
     if(pdf.numPages>4) throw new Error('ocr_limit');
@@ -54,7 +54,7 @@ export function scanPdf<T>(bytes:ArrayBuffer,recognizePages:(pages:AsyncIterable
         } finally {render.cancel();canvas.width=canvas.height=0;page.cleanup();}
       }
     })());
-  });
+  },undefined,password);
 }
 
 async function readLines(task:ReturnType<typeof getDocument>,pages?:(count:number)=>void):Promise<TextLine[]> {

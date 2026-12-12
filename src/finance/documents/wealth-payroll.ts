@@ -1,3 +1,4 @@
+import {itemisedPay} from './pay-items.ts';
 import {currencies,type Currency} from '../../core.ts';
 import {payroll,payrollTotals} from '../payroll.ts';
 import type {ExtractedDocument} from './bank.ts';
@@ -36,11 +37,12 @@ export function ocbcWealth(lines:TextLine[]):ExtractedDocument {
 }
 
 const payTypes = {
-  'basic pay':'base','fixed allowance':'fixedAllowance','overtime':'overtime','off day overtime':'offDayOvertime',
+  'basic salary':'base','aws':'thirteenth','vb':'bonus','variable bonus':'bonus','arrears':'arrears',
+  'split shift allowance':'splitShift','basic pay':'base','fixed allowance':'fixedAllowance','overtime':'overtime','off day overtime':'offDayOvertime',
   'rest day':'restDay','shift':'shift','split shift':'splitShift','allowance':'allowance','bonus':'bonus',
   'thirteenth month':'thirteenth','salary arrears':'arrears','deduction':'deduction'
 } as const;
-export function smrtPayslip(lines:TextLine[]):ExtractedDocument {
+export function smrtPayslip(lines:TextLine[],digest?:string):ExtractedDocument {
   const imprint=lines.filter(line=>line.page===1).slice(0,30).map(lineText);
   if(!imprint.some(line=>/^SMRT\b/i.test(line))||!imprint.some(line=>/\b(?:pay ?slip|salary statement|payroll statement)\b/i.test(line))) throw new UnsupportedLayout();
   if (lines.some(line => line.page !== 1)) throw new Error('unsupportedPayslipPages');
@@ -58,6 +60,7 @@ export function smrtPayslip(lines:TextLine[]):ExtractedDocument {
     if (!type || paid < 0n) throw new Error('invalidPayslipLine');
     payLines.push({type,workMonth,hours:hours || undefined,multiplier:multiplier || undefined,rate:rate || undefined,paid:String(paid)});
   }
+  if(!payLines.length&&digest) return itemisedPay(lines,digest);
   const slip = payroll.parse({
     id:field(lines,'Payroll ID:'),currency:field(lines,'Currency:'),paidOn:{date:calendar(matchingField(lines,['Paid On:','Payment Date:','Pay Date:']))},
     bankReference:field(lines,'Bank Reference:'),gross:String(amount(matchingField(lines,['Gross Pay:','Gross Earnings:']))),

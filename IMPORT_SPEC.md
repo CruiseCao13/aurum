@@ -1,5 +1,21 @@
 # Evidence and import
 
+## 银行导出与同批确认
+
+参见 [月度文件核对](docs/MONTHLY-WORKFLOW.md)。识别 DBS/POSB 的 Reference、Debit Amount、Credit Amount 和三列 Transaction Ref，以及 OCBC 的日期、Description、Withdrawal、Deposit 和可选余额。必须有可辨认的机构与账户头。重复的交易代码不作为去重主键。币种缺失时用指定账本账户补齐。原始 CSV 由服务端再次解析，不能通过客户端修改预览金额入账。没有完整期初与期末的交易明细不证明整期平衡。
+
+已就绪的文件可单独确认。保留未选好账户、冲突或校验失败的草稿。自动关联先查共同交易引用；无此依据时，只在两边互为唯一候选、同币种等额、收款晚于或等于付款且相差不超过三天、个人全额持有且银行描述指向该券商时自动关联。缺少明确收款方的候选留给用户确认。手工确认的分类规则可停用或撤销应用。
+
+## 私人账本的 PDF 录入
+
+当前流程及验收见 [PDF 录入核对](docs/PDF-AUTOFILL.md)。选择原件后在设备上解锁并提取。银行账单按账期排序，工资单最后处理。先预览，确认后每份原件单独暂存、核对及入账。某份失败时保留已成功的批次。文件密码只传给本次本机解码，凭证和备份保留原始字节。
+
+首次采用原件期初余额需用户明确勾选。相同机构、来源账户及币种可复用唯一已确认的账户选择。已知期初、逐笔余额、跨页结转或印刷合计冲突需处理。单列无符号金额须与独立的逐笔余额变化绝对值相同。明确的正负号和借贷标识不得为消除差额而翻转。
+
+紧凑工资单需要一页、明确的币种、发薪日、工作月份、已知项目和可核对的应发、扣款及实发。缺少银行参考号时，关联需要所选账户下唯一的同日、同币种、同净额工资流水。工资单不能单独增加现金收入。
+
+## Historical Level 1 demo
+
 Level 1 captures bytes locally, hashes with SHA-256 before decoding, validates normalized formats and stages a pending batch. One batch accepts up to 10 files and each file is limited to 256 KiB. Bank CSV accepts up to 250 records per file. No network upload occurs. Demo backups retain structured evidence, hash, file name, parser version, import time, observation range and file/row locators. Original binaries are not retained. Retained format, bytes ownership, encryption and access are separate production decisions.
 
 | Parser / recognized format | Status |
