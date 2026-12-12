@@ -41,7 +41,7 @@ The current V2 private build binds receipt, match results, file index, journal a
 | --- | --- |
 | POST /api/v2/migrate | Accept a supported encrypted V1 archive, including historical metadata, evidence and originals, with revision 0. |
 | GET /api/v2/evidence | Evidence batches, exceptions, statement checks and available originals. |
-| POST /api/v2/evidence/stage | Stage one source document with base64 bytes and hash verification. The private UI accepts up to 10 files per selection and saves one at a time. |
+| POST /api/v2/evidence/stage | Stage one source document with base64 bytes and hash verification. The private UI accepts up to 24 files per selection and saves one at a time. Prior-cutoff activity requires explicit acceptAllocation and full reconciliation. Purchase overrides use validated row indexes and category codes on confirmation. |
 | POST /api/v2/evidence/action | Confirm, resolve, anchor or reverse using deterministic reconciliation and the shared posting validator. |
 | GET /api/v2/evidence/links?event= | Authenticated exhibit links and source transaction references. |
 | GET /api/v2/evidence/originals/{sha256} | Authenticated download with no cache and no inline rendering. |

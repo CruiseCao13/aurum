@@ -249,7 +249,8 @@ export function geometryBankStatement(lines:TextLine[],confirmDbs=false,
     if(dbs||ocbc||lead.some(text=>/\b(?:OCBC|UOB|HSBC|CITIBANK|STANDARD CHARTERED|MAYBANK|CARD STATEMENT)\b/i.test(text))||
       !headerIndices.every(index=>joinedDeposit.test(whole[index].replace(/\s+/g,' ').trim()))) throw new UnsupportedLayout();
   } else if(ocbc===dbs) throw new UnsupportedLayout();
-  const valueOnly=headers.get(firstHeader)![0].text.toLowerCase()==='value date';
+  const firstDate=headers.get(firstHeader)!.find(column=>column.role==='date');
+  const valueOnly=firstDate?.text.toLowerCase()==='value date';
   const wealthDeposits=ocbc&&valueOnly&&lead.some(text=>/^transaction activity\b.*\bdeposits\b/i.test(text));
   if(valueOnly&&!wealthDeposits) throw new UnsupportedLayout();
   const depositId=/\b(?:savings|current) account\s*:\s*([\d-]{6,30})$/i;

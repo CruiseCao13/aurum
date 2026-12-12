@@ -123,3 +123,11 @@ test('card date cleanup retains branch digits and never categorizes ambiguous tr
   assert.equal(merchantCategory({...row,description}),'dining');
   assert.equal(merchantCategory({...row,type:'transfer',description}),undefined);
 });
+
+test('device-only verification reports the same safe date locator without a manual mapper',async()=>{
+  const trace:ImportTrace={};
+  const result=await prepareEvidenceFile(sample('bad-date'),at,undefined,undefined,undefined,trace);
+  assert.equal(result.document?.status,'unsupported');
+  assert.equal(trace.dateIssues?.[0].line,5);
+  assert.equal(trace.dateRule,'invalidDocumentDate');
+});

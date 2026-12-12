@@ -221,7 +221,7 @@ export async function prepareEvidenceFile(file:EvidenceFile,at:string,step:(step
           capture?.(lines.map(line=>line.cells.map(cell=>cell.text)));
         }:undefined,trace?count=>{trace.pages=count;}:undefined,{password,digest}).catch(error=>{
           const code=error instanceof Error?error.message:'';
-          if(capture&&readable) {
+          if(readable&&(capture||trace&&reviewReason(code)==='period')) {
             reason=reviewReason(code);
             if(error instanceof BankDateError) {
               dateReview=error;

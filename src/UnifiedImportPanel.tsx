@@ -72,6 +72,15 @@ export function UnifiedImportPanel({revision,masked=false,refresh,zh,format,char
   const active=useRef(false);
   const tr=(en:string,han:string)=>zh?han:en;
   const {requestPassword,dialog}=usePdfPassword(tr);
+  const dateMessages:Record<string,string>={
+    missingStatementPeriod:tr('Check that the statement header and period are present.','未找到完整账期，请核对账单首页。'),
+    ambiguousStatementPeriod:tr('The statement periods conflict. Check the account and header.','多个账期存在冲突，请核对账户和表头。'),
+    invalidStatementPeriod:tr('Check the period boundaries. A lone as-at date must be month-end.',
+      '账期起止日异常。只有截止日时，需核实是否为自然月末。'),
+    invalidDocumentDate:tr('A date could not be resolved. Check the day, month and year.','日期无法唯一确定，请对照原件核对年月日。'),
+    invalidStatementBookingDate:tr('Check the posting order and period boundaries.','入账日期超出账期或顺序异常，请核对入账列。'),
+    missingStatementRowDate:tr('A movement has no readable date.','流水缺少可识别日期，请对照原件补充。')
+  };
   const reviewMessages:Record<PdfReviewReason,string>={
     account:tr('Select a statement with one identifiable account.','请核对账单是否只包含一个可辨认的账户。'),
     period:tr('Check the statement period and transaction dates.','请核对账单期间和交易日期。'),
@@ -719,7 +728,7 @@ export function UnifiedImportPanel({revision,masked=false,refresh,zh,format,char
             {' '+draft.doc.rows.filter(row=>row.allocation).length+tr(' transactions',' 笔交易')+' · '+
               draft.doc.rows[0].activity?.date+' → '+draft.doc.report?.from}</span>
         </label>}
-        {draft.reason&&<p className="message error">{reviewMessages[draft.reason]} {draft.diagnostics?.dateRule}</p>}
+        {draft.reason&&<p className="message error">{dateMessages[draft.diagnostics?.dateRule??'']??reviewMessages[draft.reason]} {draft.diagnostics?.dateRule}</p>}
         {draft.dateReview&&<details className="unified-evidence-row" open>
           <summary>{draft.dateReview.period.from} – {draft.dateReview.period.to} · {draft.dateReview.preview.length}
             {tr(' readable rows · Date issues ',' 笔可预览 · 日期异常 ')}{draft.dateReview.issues.length}</summary>

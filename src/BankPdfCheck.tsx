@@ -86,7 +86,13 @@ export function BankPdfCheck({zh,format,prior=[]}:{zh:boolean;prior?:EvidenceDoc
           {diagnostics[index]&&<p className="muted">{tr('Pages','页数')} {diagnostics[index].pages??'—'} ·
             {' '+tr('Text layer','文字层')} {diagnostics[index].textLayer===null?'—':diagnostics[index].textLayer?tr('Present','有'):tr('Absent','无')} ·
             {' '+tr('Extracted lines','提取行数')} {diagnostics[index].extractionRows??'—'}</p>}
-          {problem&&<p className="message error">{problem}</p>}
+          {problem&&<p className="message error">{problem} {diagnostics[index]?.dateRule}</p>}
+          {diagnostics[index]?.dateIssues?.map(item=><small key={item.page+'-'+item.line}>
+            {tr('Page ','第 ')}{item.page}{tr(' · Line ',' 页 · 行 ')}{item.line} · {item.field} · {item.code}
+          </small>)}
+          {!!document?.rows?.some(row=>row.allocation)&&<small>
+            {tr('Prior cut-off activity requires review before import.','含上期末交易，请在导入时确认归账日期。')}
+          </small>}
           {document?.payroll&&<div className="form">
             <p>{document.payroll.institution} · {document.payroll.slip.paidOn.date}</p>
             <p>{tr('Gross pay','税前金额')} · {format(BigInt(document.payroll.slip.gross),document.payroll.slip.currency)}</p>
