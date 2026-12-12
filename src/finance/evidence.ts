@@ -149,7 +149,7 @@ export class EvidenceReadError extends Error {}
 export type EvidenceReadStep='read'|'pdf'|'parse'|'ocr';
 export type ScanPreview={status:'read';summary:ScanSummary}|{status:'failed';code:'ocr_limit'|'ocr_timeout'|'ocr_unavailable'};
 export type EvidenceScan=(format:'pdf'|'image',bytes:ArrayBuffer,password?:string)=>Promise<ScanSummary>;
-export type PdfReviewReason='account'|'period'|'currency'|'amount'|'payroll'|'table';
+export type PdfReviewReason='account'|'period'|'currency'|'amount'|'payroll'|'table'|'summary'|'columns';
 function reviewReason(code:string):PdfReviewReason {
   if(/StatementAccount|BankSections/.test(code)) return 'account';
   if(/StatementPeriod|DocumentDate|BookingDate/.test(code)) return 'period';
@@ -169,7 +169,7 @@ async function beforeDeadline<T>(work:Promise<T>,ms:number,code:string) {
 
 export async function prepareEvidenceFile(file:EvidenceFile,at:string,step:(step:EvidenceReadStep)=>void=()=>{},
   known:ReadonlySet<string>=new Set(),ocr?:EvidenceScan,trace?:ImportTrace,capture?:(rows:string[][])=>void,
-  requestPassword?:RequestPdfPassword):Promise<{bytes:ArrayBuffer;digest:string;document:EvidenceDocument|null;scan?:ScanPreview;reason?:PdfReviewReason;currencySource?:BankExport}> {
+  requestPassword?:RequestPdfPassword):Promise<{bytes:ArrayBuffer;digest:string;document:EvidenceDocument|null;scan?:ScanPreview;reason?:PdfReviewReason;currencySource?:BankExport;bankCandidate?:EvidenceDocument}> {
   if (!file.size || file.size > maxEvidenceFile) throw new EvidenceReadError('file_size');
   step('read');
   let bytes:ArrayBuffer;
@@ -184,7 +184,7 @@ export async function prepareEvidenceFile(file:EvidenceFile,at:string,step:(step
     const prefix = new TextDecoder().decode(bytes.slice(0,12));
     const base = {id:digest,name:file.name.slice(0,200),importedAt:at};
     let document:EvidenceDocument;
-    let scan:ScanPreview|undefined,reason:PdfReviewReason|undefined;
+    let scan:ScanPreview|undefined,reason:PdfReviewReason|undefined,bankCandidate:EvidenceDocument|undefined;
     const tryScan=async (run:()=>Promise<ScanSummary>)=>{
       step('ocr');
       try {
@@ -203,14 +203,16 @@ export async function prepareEvidenceFile(file:EvidenceFile,at:string,step:(step
       document = {...base,format,parser:'none',status:'unsupported'};
       if (format === 'pdf') {
         step('pdf');
-        const {extractPdf} = await beforeDeadline(import('./documents/index.ts'),8000,'pdf_start_failed')
+        const {extractPdf,suggestDbsTable} = await beforeDeadline(import('./documents/index.ts'),8000,'pdf_start_failed')
           .catch(()=>{throw new EvidenceReadError('pdf_start_failed');});
         let textLayer=true;
         let readable=false;
+        let source:import('./documents/pdf-text.ts').TextLine[]=[];
         // Retry from the original encrypted bytes. The reader and its timeout are
         // disposed before prompting. No password is part of a draft or trace.
         let password:string|undefined;
         const readPdf=()=>extractPdf(bytes.slice(0),workerUrl,()=>step('parse'),present=>{textLayer=present;readable=true;if(trace) trace.textLayer=present;},trace||capture?lines=>{
+          source=lines;
           if(trace) {trace.layout=pdfStructure(lines);trace.extractionRows=lines.length;}
           capture?.(lines.map(line=>line.cells.map(cell=>cell.text)));
         }:undefined,trace?count=>{trace.pages=count;}:undefined,{password,digest}).catch(error=>{
@@ -225,6 +227,16 @@ export async function prepareEvidenceFile(file:EvidenceFile,at:string,step:(step
             const extracted=await readPdf();
             if(extracted) document={...base,...extracted,format,status:'parsed'};
             else if(ocr&&!textLayer) await tryScan(()=>ocr('pdf',bytes.slice(0),password));
+            else if(!reason&&source.length&&capture) {
+              const proposed=await suggestDbsTable(source);
+              if(proposed) bankCandidate=documentSchema.parse({...base,...proposed,format,status:'parsed'});
+              else {
+                const text=source.map(line=>line.cells.map(c=>c.text).join(' ')).join('\n');
+                if(/\b(?:account summary|consolidated statement)\b/i.test(text)&&
+                  !/\b(?:withdrawals?|debits?|transaction details|balance brought forward)\b/i.test(text)) reason='summary';
+                else if(/\b(?:withdrawals?|deposits?|balance brought forward)\b/i.test(text)) reason='columns';
+              }
+            }
             break;
           } catch(error) {
             if(!(error instanceof EvidenceReadError&&error.message==='pdf_password')||!requestPassword||attempt>=3) throw error;
@@ -268,7 +280,7 @@ export async function prepareEvidenceFile(file:EvidenceFile,at:string,step:(step
       const parsed=await extractScan(scan.summary.lines);
       if(parsed) document={...document,...parsed,extraction:'ocr',status:'parsed'};
     }
-    return {bytes,digest,document:documentSchema.parse(document),scan,reason,currencySource};
+    return {bytes,digest,document:documentSchema.parse(document),scan,reason,currencySource,bankCandidate};
   } catch(error) {
     throw error instanceof EvidenceReadError?error:new EvidenceReadError('file_layout_invalid');
   }

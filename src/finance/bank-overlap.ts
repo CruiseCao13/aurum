@@ -1,4 +1,4 @@
-import {bankSource,type BankRow,type EvidenceDocument} from './evidence.ts';
+import {bankSource,geometryBankParser,type BankRow,type EvidenceDocument} from './evidence.ts';
 
 const movementId=(row:BankRow)=>JSON.stringify([row.account,row.posted,row.currency,row.amount]);
 const details=(row:BankRow)=>row.description.trim().normalize('NFKC').replace(/\s+/g,' ').toLowerCase();
@@ -28,8 +28,10 @@ function adopt(row:BankRow,prior:BankRow) {
 export function bankOverlap(previous:EvidenceDocument[]) {
   const movements=new Map<string,Candidate[]>();
   const businessKeys=new Map<string,Candidate>();
+  const statements:EvidenceDocument[]=[];
   function index(document:EvidenceDocument) {
     if(document.statementCheck?.mismatch.length||document.statementCheck&&document.statementCheck.discrepancy!=='0') return;
+    if(document.parser===geometryBankParser&&document.report&&document.statementCheck&&!document.rows?.some(row=>row.review)) statements.push(document);
     for(const row of document.rows??[]) {
       if(row.review) continue;
       const key=movementId(row);
@@ -43,6 +45,18 @@ export function bankOverlap(previous:EvidenceDocument[]) {
   for(const document of previous) index(document);
   return (document:EvidenceDocument,indexForFollowing=true)=>{
     if(!document.rows?.length||document.statementCheck?.mismatch.length) return 0;
+    // A re-downloaded PDF may have different encryption bytes. A complete,
+    // ordered match can also identify rows with no individual printed balance.
+    // Partial overlaps still require independent evidence below.
+    const report=document.report;
+    if(document.parser===geometryBankParser&&report&&document.statementCheck?.discrepancy==='0'&&
+      statements.some(prior=>prior.report!.from===report.from&&prior.report!.to===report.to&&
+        prior.report!.opening===report.opening&&prior.report!.closing===report.closing&&
+        prior.rows?.length===document.rows!.length&&prior.rows.every((row,i)=>{
+          const other=document.rows![i];
+          return !other.review&&bankSource(row)===bankSource(other)&&signature(row)===signature(other)&&
+            row.balance===other.balance&&row.observedBalance===other.observedBalance&&row.referenceKind===other.referenceKind;
+        }))) return document.rows.length;
     const occurrences=new Map<string,number>();
     const consumed=new Set<string>();
     for(const row of document.rows) {
