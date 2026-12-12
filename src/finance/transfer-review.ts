@@ -2,7 +2,7 @@ import {bankSource,rowLocator,validateEvidence,type BankRow,type Evidence} from 
 import {cleanStatement} from './history.ts';
 import {accountKey,append,reversal,systemAccount,type Book,type JournalAccount,type JournalEvent} from './journal.ts';
 import {exchange,pair} from './operations.ts';
-import {planTransfers,transferPairs} from './transfer-plan.ts';
+import {planTransfers,transferCandidates} from './transfer-plan.ts';
 
 type Row={document:string;locator:string;key:string;row:BankRow};
 type Flow={id:string;rows:Row[]};
@@ -62,8 +62,12 @@ export function reviewableTransfers(book:Book,evidence:Evidence) {
   const {flows,pending}=movements(evidence,book);
   const summary=(item:Row)=>({key:item.key,description:item.row.description,posted:item.row.posted,
     amount:item.row.amount,currency:item.row.currency,account:item.row.account});
-  const suggestions=transferPairs(pending,book).map(pair=>[summary(pair.sent),summary(pair.received)]);
-  return {suggestions,matched:[...flows.values()].filter(flow=>flow.rows.length>=2).map(flow=>({id:flow.id,rows:flow.rows.map(summary)})),pending:pending.map(summary)};
+  const candidates=transferCandidates(pending,book);
+  const suggestions=candidates.filter(group=>group.unique).map(group=>[summary(group.sent),summary(group.receipts[0])]);
+  const alternatives=candidates.filter(group=>!group.unique).map(group=>({
+    sent:group.sent.key,receipts:group.receipts.map(item=>item.key),truncated:group.truncated
+  }));
+  return {suggestions,alternatives,matched:[...flows.values()].filter(flow=>flow.rows.length>=2).map(flow=>({id:flow.id,rows:flow.rows.map(summary)})),pending:pending.map(summary)};
 }
 
 export function changeTransfer(book:Book,evidence:Evidence,change:Change,id:string,at:string) {

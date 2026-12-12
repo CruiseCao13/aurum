@@ -57,9 +57,9 @@ export function planTransfers<T extends {row:BankRow}>(rows:T[],book:Book):Trans
   return plans;
 }
 
-// A window and amount alone are enough to preselect a pair for review.
-// Do not break ties by file order or proximity. A reference match has priority.
-export function transferPairs<T extends {row:BankRow}>(items:T[],book:Book) {
+// Candidate sets are for human review. Keep the original two-way uniqueness
+// test on the full window, even when conflicting references hide an option.
+export function transferCandidates<T extends {row:BankRow}>(items:T[],book:Pick<Book,'accounts'>) {
   const chart=new Map(book.accounts.map(account=>[account.id,account]));
   const groups=new Map<string,T[]>();
   const key=(row:BankRow,day:number,amount:bigint)=>[row.currency,day,amount].join('/');
@@ -74,24 +74,47 @@ export function transferPairs<T extends {row:BankRow}>(items:T[],book:Book) {
     entries.push(item);
     groups.set(id,entries);
   }
-  function only(item:T) {
+  function windowFor(item:T) {
     const value=BigInt(item.row.amount);
-    let pair:T|undefined;
+    const buckets:T[][]=[];
     for(let lag=0;lag<=3;lag++) {
       const matches=groups.get(key(item.row,day(item.row)+(value<0n?lag:-lag),-value));
-      if(!matches?.length) continue;
-      if(matches.length>1||pair) return;
-      pair=matches[0];
+      if(matches?.length) buckets.push(matches);
     }
-    return pair;
+    return buckets;
   }
-  const pairs:{sent:T;received:T;namedBroker:boolean}[]=[];
+  const options:{sent:T;receipts:T[];unique:boolean;truncated:boolean}[]=[];
   for(const group of groups.values()) {
-    if(group.length!==1||BigInt(group[0].row.amount)>=0n) continue;
-    const sent=group[0],received=only(sent);
-    if(!received||only(received)!==sent) continue;
-    const a=sent.row,b=received.row;
-    if(a.account===b.account||a.transferRef&&b.transferRef&&a.transferRef!==b.transferRef) continue;
+    if(BigInt(group[0].row.amount)>=0n) continue;
+    const window=windowFor(group[0]);
+    if(!window.length) continue;
+    const outgoingUnique=window.length===1&&window[0].length===1;
+    for(const sent of group) {
+      const a=sent.row,receipts:T[]=[];
+      // Bound work in a dense equal-amount bucket. Manual review still lists
+      // every movement. A truncated set can never authorise a pair.
+      let scanned=0,truncated=false;
+      outer:for(const bucket of window) for(const received of bucket) {
+        if(++scanned>48||receipts.length>=12) {truncated=true;break outer;}
+        const b=received.row;
+        if(a.account===b.account||a.transferRef&&b.transferRef&&a.transferRef!==b.transferRef) continue;
+        receipts.push(received);
+      }
+      if(!receipts.length) continue;
+      const reverse=outgoingUnique?windowFor(receipts[0]):[];
+      const unique=!truncated&&reverse.length===1&&reverse[0].length===1&&reverse[0][0]===sent;
+      options.push({sent,receipts,unique,truncated});
+    }
+  }
+  return options;
+}
+
+export function transferPairs<T extends {row:BankRow}>(items:T[],book:Book) {
+  const chart=new Map(book.accounts.map(account=>[account.id,account]));
+  const pairs:{sent:T;received:T;namedBroker:boolean}[]=[];
+  for(const {sent,receipts,unique} of transferCandidates(items,book)) {
+    if(!unique) continue;
+    const received=receipts[0],a=sent.row,b=received.row;
     const named=(bank:BankRow,broker:BankRow)=>{
       if(!/^(?:DBS|POSB|DBS\/POSB|OCBC)$/i.test(bank.institution)) return false;
       const target=chart.get(accountKey(broker.account))!;

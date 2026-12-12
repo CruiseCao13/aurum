@@ -87,3 +87,41 @@ test('only a unique named broker transfer can settle automatically without a ref
     assert.ok(!book.events.some(item=>item.kind==='income'||item.kind==='expense'));
   }
 });
+
+test('ambiguous cross-year receipts remain reviewable and one confirmation consumes both legs',async()=>{
+  const {transferCandidates,transferPairs}=await import('../src/finance/transfer-plan.ts');
+  const wallet=(id:string):JournalAccount=>({id:accountKey(id),role:'asset',currency:'SGD',profile:{kind:'bank'},
+    ownership:{registration:[],beneficial:'personal',ppm:1000000,scope:'included',purpose:'bank'}});
+  let book=append(emptyBook(),[wallet('from'),wallet('first'),wallet('second')],[]),evidence=emptyEvidence();
+  const out:BankRow={institution:'POSB',reference:'A',posted:'2025-12-31',currency:'SGD',amount:'-2050',
+    account:'from',description:'FAST TRANSFER',type:'transfer'};
+  const incoming:BankRow={...out,institution:'OCBC',account:'first',posted:'2026-01-02',reference:'B',amount:'2050'};
+  const other:BankRow={...incoming,account:'second',reference:'C',posted:'2026-01-03'};
+  const wrap=(...rows:BankRow[])=>rows.map(row=>({row}));
+  const options=(...rows:BankRow[])=>transferCandidates(wrap(...rows),book);
+  assert.equal(options(out,incoming)[0].unique,true);
+  assert.equal(options(out,other,incoming)[0].receipts.length,2);
+  assert.equal(options(out,{...out,reference:'other'},incoming).every(g=>!g.unique),true);
+  assert.equal(transferPairs(wrap(out,incoming,other),book).length,0);
+  assert.equal(options(out,{...incoming,account:'from'},{...incoming,posted:'2026-01-04'},
+    {...incoming,review:'overlap'},{...incoming,type:'income'}).length,0);
+  assert.equal(options({...out,transferRef:'TEST123'},{...incoming,transferRef:'TEST456'}).length,0);
+  const dense=options(out,...Array.from({length:50},(_,i)=>({...incoming,reference:String(i)})))[0];
+  assert.ok(dense.truncated&&!dense.unique&&dense.receipts.length===12);
+  const at='2026-03-01T01:00:00Z';
+  const id='e'.repeat(64);
+  evidence.documents.push({id,name:'demo.csv',format:'csv',parser:'aurum-bank-v1',status:'parsed',importedAt:at,rows:[out,incoming,other]});
+  evidence.batches.push({id:'demo',at,documents:[id],status:'pending',events:[]});
+  ({book,evidence}=confirmBatch(book,evidence,'demo',at));
+  const review=reviewableTransfers(book,evidence);
+  assert.equal(review.suggestions.length,0);
+  assert.equal(review.alternatives.length,1);
+  const choice=review.alternatives[0];
+  assert.equal(choice.receipts.length,2);
+  const keys=[choice.sent,choice.receipts[0]];
+  ({book,evidence}=changeTransfer(book,evidence,{action:'rematch-transfer',keys},'confirmed',at));
+  assert.equal(reviewableTransfers(book,evidence).pending.length,1);
+  assert.equal(reviewableTransfers(book,evidence).alternatives.length,0);
+  assert.throws(()=>changeTransfer(book,evidence,{action:'rematch-transfer',keys:[choice.sent,choice.receipts[1]]},'reuse',at));
+  assert.ok(!book.events.some(event=>event.kind==='income'||event.kind==='expense'));
+});

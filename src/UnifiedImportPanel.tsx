@@ -1,5 +1,6 @@
+import {TransferCandidates} from './TransferCandidates.tsx';
 import {PurchaseReview} from './PurchaseReview.tsx';
-import {merchantKey,purchaseRules,type PurchaseCategory} from './finance/purchase-rules.ts';
+import {purchaseSelections,purchaseRules,type PurchaseCategory} from './finance/purchase-rules.ts';
 import {bindBankExport,nativeBankParser,type BankExport} from './finance/documents/bank-csv.ts';
 import {StatementSummary,PayrollDetails} from './StatementSummary.tsx';
 import {cleanStatement,statementBoundary} from './finance/history.ts';
@@ -66,6 +67,9 @@ export function UnifiedImportPanel({revision,masked=false,refresh,zh,format,char
   const [deleting,setDeleting]=useState<string>();
   const [signIn,setSignIn]=useState(false);
   const [visible,setVisible]=useState(20);
+  const [issueFilter,setIssueFilter]=useState('all');
+  const [issueQuery,setIssueQuery]=useState('');
+  const [issueLimit,setIssueLimit]=useState(15);
   const [storageFault,setStorageFault]=useState(false);
   const field=useRef<HTMLInputElement>(null);
   const chooser=useRef<ReturnType<typeof setTimeout>|undefined>(undefined);
@@ -174,7 +178,7 @@ export function UnifiedImportPanel({revision,masked=false,refresh,zh,format,char
   const confirmed=new Set(context?.evidence.batches.filter(batch=>batch.status==='confirmed').flatMap(batch=>batch.documents));
   const previousRows=context?.evidence.documents.flatMap(doc=>confirmed.has(doc.id)?doc.rows??[]:[])??[];
   const rules=purchaseRules(previousRows);
-  for(const [key,category] of categories) rules.set(key,category);
+
   const decisions=context?.evidence.decisions??[];
   const undoneDecisions=new Set(decisions.flatMap(item=>item.reverses?[item.reverses]:[]));
   const savedRules=context?.evidence.rules?.filter(rule=>!rule.disabledAt&&!undoneDecisions.has(rule.decision))??[];
@@ -235,6 +239,15 @@ export function UnifiedImportPanel({revision,masked=false,refresh,zh,format,char
     if(!edits?.length) return draft.doc;
     try {return correctBankRows(draft.doc,edits);}
     catch {return draft.doc;}
+  }
+  function purchaseReview() {
+    const docs=drafts.filter(draft=>!confirmed.has(draft.doc.id)).map(preview);
+    return <PurchaseReview docs={docs} tr={tr} busy={busy} rules={rules} changes={categories} format={format}
+      change={(key,category)=>setCategories(previous=>{
+        const next=new Map(previous);
+        if(category) next.set(key,category);else next.delete(key);
+        return next;
+      })}/>;
   }
   function offerOpening(draft:Draft) {
     const {report}=draft.doc;
@@ -505,14 +518,7 @@ export function UnifiedImportPanel({revision,masked=false,refresh,zh,format,char
     const draft=drafts.find(item=>item.id===id);
     const proposals=draft&&!skipSuggestions[id]?suggestions(draft).map(({rule,locator})=>({rule,locator})):[];
     const suggested=proposals.length?proposals:undefined;
-    const selected=new Set<string>();
-    const choices=draft?.doc.rows?.flatMap((row,index)=>{
-      const key=merchantKey(row),category=key&&categories.get(key);
-      if(!key||!category||selected.has(key)) return [];
-      selected.add(key);
-      return [{index,category}];
-    });
-    const purchases=choices?.length?choices:undefined;
+    const purchases=draft?purchaseSelections(preview(draft),categories):undefined;
     const includeOpening=draft&&offerOpening(draft)&&openings[id]===selection(draft)?true:undefined;
     return bankEdits[id]?.length?{action:'confirm-bank',id:target,edits:bankEdits[id],overlaps,includeOpening,suggested,purchases}:
       {action:'confirm',id:target,overlaps,includeOpening,suggested,purchases};
@@ -656,6 +662,11 @@ export function UnifiedImportPanel({revision,masked=false,refresh,zh,format,char
         tr('Evidence saved · no new entries','凭证已保存 · 无新增分录'):tr('Ledger updated.','账本已更新。'));
     });
   }
+  const query=issueQuery.trim().toUpperCase();
+  const issues=context?.exceptions.filter(({reason,row})=>
+    (issueFilter==='all'||issueFilter===reason||issueFilter==='other'&&!['transfer','unknown'].includes(reason))&&
+    (!query||[row?.posted,row?.institution,row?.description,row?.currency,
+      chart.find(a=>a.id==='account/'+row?.account)?.label].some(value=>value?.toUpperCase().includes(query))))??[];
   return <section className="panel statement-workflow">
     <div className="form statement-intro">
       <div className="statement-header"><span className="visual-icon"><Upload size={20}/></span><div><h2>{tr('Upload statements','上传账单')}</h2>
@@ -680,6 +691,10 @@ export function UnifiedImportPanel({revision,masked=false,refresh,zh,format,char
     {exchange&&<ExchangePreview selection={exchange} busy={busy} tr={tr} format={format} accept={acceptExchange} close={()=>setExchange(undefined)}/>}
     {drafts.length>0&&<div className="form statement-preview">
       <h3>{tr('Review files','核对文件')}</h3>
+      {drafts.length>1&&purchaseReview()}
+      <TransferCandidates chart={chart} format={format} tr={tr} pending={context?.transfers?.pending??[]} prior={previousRows}
+        drafts={drafts.filter(d=>!confirmed.has(d.doc.id)&&d.doc.rows?.some(row=>row.type==='transfer'))
+          .map(d=>({doc:preview(d),account:selection(d)}))}/>
       {drafts.map(draft=><div className="draft-file" id={draft.id} key={draft.id}>
         <div className="draft-heading"><p><FileText size={17}/><strong>{draft.doc.name}</strong></p>
           <button className="text-action" disabled={busy} type="button" onClick={()=>{
@@ -789,12 +804,7 @@ export function UnifiedImportPanel({revision,masked=false,refresh,zh,format,char
         </>}
         {!draft.currencySource&&showMapper(draft.id,draft.doc,draft.source)}
         {bankReview(draft.id,draft.doc)}
-        {!confirmed.has(draft.doc.id)&&<PurchaseReview doc={preview(draft)} tr={tr} busy={busy} rules={rules}
-          change={(key,category)=>setCategories(previous=>{
-            const next=new Map(previous);
-            if(category) next.set(key,category);else next.delete(key);
-            return next;
-          })}/>}
+        {drafts.length===1&&purchaseReview()}
         {suggestReview(draft)}
         {overlapReview(draft.doc.id)}
         {rows(preview(draft),3)}
@@ -810,6 +820,8 @@ export function UnifiedImportPanel({revision,masked=false,refresh,zh,format,char
         tr('Confirm ready files','确认已就绪的文件'):drafts.every(draft=>!draft.currencySource&&draft.doc.status==='unsupported'&&!hasMapping(draft.id))?
           tr('Save originals','保存原件'):tr('Confirm import','确认导入')}</button>
     </div>}
+    {context?.transfers&&<TransferCandidates chart={chart} format={format} tr={tr} busy={busy}
+      transfers={context.transfers} confirm={keys=>action({action:'rematch-transfer',keys})}/>}
     {!!context?.evidence.batches.length&&<h3 className="section-title">{tr('Statement history','账单记录')}</h3>}
     {context?.evidence.batches.some(batch=>batch.status==='reversed')&&<div className="form">
       <label className="reset-agreement"><input type="checkbox" checked={removed} onChange={event=>setRemoved(event.target.checked)}/>
@@ -891,11 +903,24 @@ export function UnifiedImportPanel({revision,masked=false,refresh,zh,format,char
       <button className="secondary compact" onClick={()=>setVisible(value=>value+20)}>{tr('Show earlier statements','查看更早账单')}</button>
     </div>}
     {context?.exceptions.length? <div className="form">
-      <h3>{tr('Needs your review','待确认异常')}</h3>
-      {context.exceptions.map(item=>{
+      <h3>{tr('Needs your review','待确认异常')} · {context.exceptions.length}</h3>
+      {(context.exceptions.length>10||issueQuery||issueFilter!=='all')&&<>
+        <label>{tr('Search date, account or description','搜索日期、账户或摘要')}
+          <input type="search" autoComplete="off" value={issueQuery} onChange={e=>{setIssueQuery(e.target.value);setIssueLimit(15);}}/></label>
+        <label>{tr('Review type','待核对类型')}<select value={issueFilter} onChange={e=>{setIssueFilter(e.target.value);setIssueLimit(15);}}>
+          <option value="all">{tr('All items','全部')}</option>
+          <option value="transfer">{tr('Unpaired transfers','未配对转账')}</option>
+          <option value="unknown">{tr('Unknown purpose','用途未知')}</option>
+          <option value="other">{tr('Other issues','其他异常')}</option>
+        </select></label>
+        <small role="status">{tr('Matching entries','符合条件的流水')} · {issues.length}</small>
+      </>}
+      {issues.slice(0,issueLimit).map(item=>{
         const suggestion=item.row&&suggestRule(context.evidence,item.row);
         return <div key={item.id}>
         <p>{item.row?.description??tr('Unmatched source document','尚未匹配的凭证')} · {item.row?.reference??item.locator}</p>
+        {item.row&&item.reason!=='duplicate'&&<small>{item.row.posted} · {chart.find(a=>a.id==='account/'+item.row?.account)?.label??item.row.institution}
+          {' · '}{format(BigInt(item.row.amount),item.row.currency)}</small>}
         {item.reason==='duplicate'&&item.row&&<p className="muted">
           {tr('Possible duplicate · ','可能重复 · ')}{item.row.posted} · {format(BigInt(item.row.amount),item.row.currency)}
         </p>}
@@ -939,6 +964,8 @@ export function UnifiedImportPanel({revision,masked=false,refresh,zh,format,char
           </form>
         </details>}
       </div>;})}
+      {issues.length>issueLimit&&<button type="button" className="secondary compact" onClick={()=>setIssueLimit(issueLimit+15)}>
+        {tr('Show more entries','查看更多流水')} · {issueLimit} / {issues.length}</button>}
     </div>:null}
     {!!(context?.transfers?.matched.length||context?.transfers?.pending.length)&&<details className="unified-evidence-row">
       <summary>{tr('Transfer matches','转账匹配')}</summary>
@@ -947,12 +974,6 @@ export function UnifiedImportPanel({revision,masked=false,refresh,zh,format,char
           <ul>{match.rows.map(row=><li key={row.key}>{row.posted} · {chart.find(account=>account.id==='account/'+row.account)?.label??row.account} · {row.description} · {format(BigInt(row.amount),row.currency)}</li>)}</ul>
           <button className="secondary compact" disabled={busy} onClick={()=>action({action:'unmatch-transfer',flow:match.id})}>
             {tr('Undo this match','撤销这组匹配')}</button>
-        </div>)}
-        {context?.transfers?.suggestions?.map(pair=><div className="form" key={pair[0].key}>
-          <strong>{tr('Possible internal transfer','可能是账户间转账')}</strong>
-          {pair.map(row=><span key={row.key}>{row.posted} · {chart.find(item=>item.id==='account/'+row.account)?.label??row.account} · {row.description} · {format(BigInt(row.amount),row.currency)}</span>)}
-          <button className="secondary compact" disabled={busy} onClick={()=>action({action:'rematch-transfer',keys:pair.map(row=>row.key)})}>
-            {tr('Confirm this pair','确认这两笔属于同一转账')}</button>
         </div>)}
         {!!context?.transfers?.pending.length&&<fieldset>
           <legend>{tr('Choose entries for one transfer','选择属于同一笔转账的流水')}</legend>
