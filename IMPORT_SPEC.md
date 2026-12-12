@@ -6,6 +6,13 @@
 
 已就绪的文件可单独确认。保留未选好账户、冲突或校验失败的草稿。自动关联先查共同交易引用；无此依据时，只在两边互为唯一候选、同币种等额、收款晚于或等于付款且相差不超过三天、个人全额持有且银行描述指向该券商时自动关联。缺少明确收款方的候选留给用户确认。手工确认的分类规则可停用或撤销应用。
 
+## 当期银行账单
+
+- 优先读取有明确起止日的账期。仅有月末截止日的 POSB Payroll 明细，首页开头连续的上期最后一天交易保留在 activity，归账日为当期首日，allocation 标记为 period-start，不填造银行入账时间。只有存在当期流水、全表金额和结转可核对且用户确认后才能暂存为可入账凭证。
+- OCBC Wealth Report 的存款明细须同时具备机构、账期、起息日、账户、三列一致的币种、期初、交易、独立合计和期末。利息汇总与平均余额不产生分录。多账户冲突阻止入账。
+- 无效日期的部分预览仅在设备内存中使用。修正按页码及页内文字行应用，整表重新解析，保留 dateFix 字段和原件。诊断文件按 PDF 提取上限记录所有行的坐标、类型和安全错误码，排除原值及私人预览。
+- 已确认的消费分类可按原始账户指纹、机构、币种与商户复用。未匹配转账继续待核对。详见 [iPhone 操作](docs/MONTHLY-WORKFLOW.md)。
+
 ## 私人账本的 PDF 录入
 
 POSB Payroll Account 月结单使用 PDF.js 在设备上读取文本坐标。只有产品名、账户和完整的 `DATE / DETAILS OF TRANSACTIONS / WITHDRAWAL($) / DEPOSIT($) / BALANCE($)` 表头均符合且币种无冲突时，才将仅标有 `$` 的金额列按 SGD 处理。单独的 `As at` 必须指向唯一的月末日期。按列区分借贷，合并续行描述，逐笔累加并与原件所列余额、跨页结转、独立 `Total` 和期末余额核对。公告页不产生流水。
@@ -20,7 +27,7 @@ POSB Payroll Account 月结单使用 PDF.js 在设备上读取文本坐标。只
 
 ## Historical Level 1 demo
 
-Level 1 captures bytes locally, hashes with SHA-256 before decoding, validates normalized formats and stages a pending batch. One batch accepts up to 10 files and each file is limited to 256 KiB. Bank CSV accepts up to 250 records per file. No network upload occurs. Demo backups retain structured evidence, hash, file name, parser version, import time, observation range and file/row locators. Original binaries are not retained. Retained format, bytes ownership, encryption and access are separate production decisions.
+Level 1 captures bytes locally, hashes with SHA-256 before decoding, validates normalized formats and stages a pending batch. One batch accepts up to 24 files and each file is limited to 4 MiB. Bank CSV accepts up to 250 records per file. No network upload occurs. Demo backups retain structured evidence, hash, file name, parser version, import time, observation range and file/row locators. Original binaries are not retained. Retained format, bytes ownership, encryption and access are separate production decisions.
 
 | Parser / recognized format | Status |
 | --- | --- |
@@ -28,7 +35,7 @@ Level 1 captures bytes locally, hashes with SHA-256 before decoding, validates n
 | `aurum-payroll-v1` | Normalized JSON. P1 locates the filed payslip. Gross and net must reconcile exactly with line items. Historical work months and precision retained. |
 | `aurum-balance-v1` | Normalized JSON with institution-reported period, opening and closing. Values are independent evidence, never auto-adjustment inputs. |
 | PDF, image | Hash and retain metadata; report extraction unavailable. Renamed sample PDF is covered by regression. No OCR or cross-format matching claim. |
-| DBS/POSB, OCBC Wealth, SMRT, Tiger, Moomoo source-native documents | Institution-specific extraction unavailable. A new adapter must output the normalized envelope with source locators and pass its own fixtures. |
+| DBS/POSB, OCBC Wealth, SMRT, Tiger, Moomoo source-native documents | Coverage depends on the verified layout. See the bank workflow above and individual adapters below. |
 | Excel and OCR/AI | Design boundary only. No provider or OCR service in use. |
 
 Synthetic fixtures live under `tests/fixtures/round3/`. Downloadable examples in `public/samples/` use synthetic institution codes. `finance/evidence.ts` is the adapter boundary. Separate staged and confirmed status allows the user to preview without affecting balances. Mixed outcomes preserve valid staged documents and show failed files for selection and retry. Same bytes under a different name create no new document. Overlapping statements reuse the same provider-key event or show a conflict if the records differ. Earlier CSV remains an explicit compatibility workflow with the original heuristics.
@@ -42,7 +49,7 @@ PDF.js reads born-digital PDF text with page and XY coordinates. The parsers che
 | Layout | Retained fields and behavior |
 | --- | --- |
 | DBS/POSB Statement of Account | Distinct transaction, posting and optional value dates, original reference, signed debit/credit, reported running balance, and page/row/Y. Explicit statement range, opening and closing. Check every equation and report closing discrepancy without rounding it away. If any equation fails, hold the file's bank rows while preserving the report. |
-| OCBC Wealth Report | Dated per-account/product balance, original currency and page/row. Evidence only, without generated cash flow or net-worth addition. |
+| OCBC Wealth Report | Summary positions alone remain evidence. A verified deposit activity table produces cash movements and a monthly statement check. |
 | SMRT Payslip | Work periods, overtime fields, arrears, deduction, gross, net and bank reference. Gross and net must reconcile. Only a matching bank event posts wages, once. |
 | Image observation | Optional local Tesseract CLI for the labelled synthetic receipt shape. Import the PNG and generated JSON together or separately. JSON identifies the exact raw image SHA-256. An observation attaches to a uniquely sourced bank event only when account, institution, original reference, date, currency and signed amount agree. OCR alone cannot post. |
 | Tiger, Moomoo, Excel, scanned statements, alternate native layouts | Unavailable in this release. No provider-native sample or coverage claim. |

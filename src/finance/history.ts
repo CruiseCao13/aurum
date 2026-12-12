@@ -117,3 +117,18 @@ export function missingMonths(reports:{from:string;to:string}[],first:string,las
   }
   return missing;
 }
+
+type Interval=Pick<NonNullable<EvidenceDocument['report']>,'from'|'to'|'opening'|'closing'>;
+
+// Call with one source account and currency. A gap remains visible even if
+// the balances happen to agree. The actual ledger is checked on confirmation.
+export function statementBoundary(report:Interval,history:Interval[]) {
+  if(history.some(item=>item.from<=report.to&&item.to>=report.from))
+    return {kind:'overlap' as const};
+  const prior=history.filter(item=>item.to<report.from).sort((a,b)=>b.to.localeCompare(a.to))[0];
+  if(!prior) return;
+  const difference=BigInt(report.opening)-BigInt(prior.closing);
+  if(prior.to!==dayBefore(report.from)) return {kind:'gap' as const,
+    from:new Date(Date.parse(prior.to)+86400000).toISOString().slice(0,10),to:dayBefore(report.from),difference};
+  if(difference) return {kind:'balance' as const,difference};
+}

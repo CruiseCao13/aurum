@@ -19,11 +19,12 @@ const coordinate=(value:number)=>Math.max(-2048,Math.min(2048,Math.round(value/4
 const safeLocator=(value:string)=>/^(?:P[1-9]\d{0,2}:R[1-9]\d{0,4}|R[1-9]\d{0,4}|opening|closing)$/.test(value);
 
 export type ImportTrace={
+  dateIssues?:import('./documents/bank-dates.ts').DateIssue[];dateRule?:string;
   bytesRead?:true;fileType?:'pdf'|'csv'|'image'|'other';pages?:number;textLayer?:boolean;
   extractionRows?:number;layout?:ReturnType<typeof pdfStructure>|ReturnType<typeof csvStructure>;
 };
 export function pdfStructure(lines:TextLine[]) {
-  return lines.slice(0,400).map(line=>[line.page,coordinate(line.y),line.cells.slice(0,24).map(cell=>[
+  return lines.map(line=>[line.page,coordinate(line.y),line.cells.map(cell=>[
     coordinate(cell.x),marker(cell.text.trim())
   ])]);
 }
@@ -50,6 +51,7 @@ export async function redactImport(trace:ImportTrace,stages:EvidenceReadStep[],d
     balancedSections.length?balancedSections:document?.payroll?[{grade:'totals',result:'passed',failures:[]}]:
     document?.rows?.length||broker.length?[{grade:'format',result:'passed',failures:[]}]:[];
   return {
+    dateRule:trace.dateRule,dateIssues:trace.dateIssues,
     bytesRead:trace.bytesRead===true,fileType:trace.fileType??'other',pages:trace.pages??null,textLayer:trace.textLayer??null,
     extractionRows:trace.extractionRows??null,stages:diagnosticSteps(stages),layout,fingerprint,
     entries:{bank:document?.rows?.length??0,payroll:document?.payroll?.slip.lines.length??0,

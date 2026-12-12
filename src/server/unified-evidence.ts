@@ -1,3 +1,4 @@
+import {classifyPurchases,purchaseChoices} from '../finance/purchase-rules.ts';
 import {bankExport,bindBankExport,nativeBankParser} from '../finance/documents/bank-csv.ts';
 import {payroll,payrollTotals} from '../finance/payroll.ts';
 import {manualDocument,manualParser,mappingInput} from '../finance/manual-mapping.ts';
@@ -31,7 +32,7 @@ export const originalRecord=z.strictObject({
   id:fileId,mime,size:z.number().int().min(1).max(maxUnifiedFileBytes),stored_at:z.iso.datetime()
 });
 export const legacySchema=stateSchema.omit({journal:true,evidence:true});
-export const stageSchema=z.strictObject({document:documentSchema,batch:z.string().min(1).max(100),
+export const stageSchema=z.strictObject({acceptAllocation:z.literal(true).optional(),document:documentSchema,batch:z.string().min(1).max(100),
   mime,account:z.string().min(1).max(100).optional(),scanReview:scanReviewSchema.optional(),bytes:z.string().max(Math.ceil(maxUnifiedFileBytes/3)*4)});
 const overlaps=z.array(z.strictObject({id,choice:z.enum(['match','keep']),target:id.optional()})).max(100).optional();
 const suggested=z.array(z.strictObject({rule:id,locator:id})).min(1).max(ruleBatchLimit).optional();
@@ -39,13 +40,13 @@ const actionSchema=z.discriminatedUnion('action',[
   z.strictObject({action:z.literal('confirm-payroll'),id,account:z.string().startsWith('account/').max(100),slip:payroll}),
   z.strictObject({action:z.literal('confirm-mapped'),id,mapping:mappingInput}),
   z.strictObject({action:z.literal('disable-broker-rule'),document:fileId,locator:id}),
-  z.strictObject({action:z.literal('confirm-bank'),id,edits:bankEdits,overlaps,suggested,includeOpening:z.boolean().optional()}),
+  z.strictObject({action:z.literal('confirm-bank'),id,edits:bankEdits,overlaps,suggested,purchases:purchaseChoices.optional(),includeOpening:z.boolean().optional()}),
   z.strictObject({action:z.literal('confirm-broker'),id,mappings:brokerMappings,edits:brokerCorrections.optional()}),
   z.strictObject({action:z.literal('apply-rule'),id,items:z.array(id).min(1).max(ruleBatchLimit)}),
   z.strictObject({action:z.literal('undo-rule-run'),id}),
   z.strictObject({action:z.literal('unmatch-transfer'),flow:id}),
   z.strictObject({action:z.literal('rematch-transfer'),keys:z.array(id).min(2).max(12)}),
-  z.strictObject({action:z.literal('confirm'),id,overlaps,suggested,includeOpening:z.boolean().optional()}),
+  z.strictObject({action:z.literal('confirm'),id,overlaps,suggested,purchases:purchaseChoices.optional(),includeOpening:z.boolean().optional()}),
   z.strictObject({action:z.enum(['reverse','anchor','undo','delete','disable-rule']),id}),
   z.strictObject({action:z.enum(['match-overlap','keep-overlap']),id,target:id.optional()}),
   z.strictObject({action:z.literal('resolve'),id,choice:z.enum(['expense','income','transfer','loan','defer']),counter:id.optional(),
@@ -133,8 +134,10 @@ export class UnifiedEvidence {
     if(!input.success) throw new HttpError(422,'invalid_evidence');
     const {batch,mime,account,scanReview}=input.data;
     const draft=input.data.document;
+    if(draft.rows?.some(row=>row.allocation)&&(!input.data.acceptAllocation||!cleanStatement(draft)))
+      throw new HttpError(422,'invalid_evidence');
     if(draft.parser===nativeBankParser&&(mime!=='text/csv'||!account)) throw new HttpError(422,'invalid_evidence');
-    if(draft.exchange||draft.mappingProof||draft.parser===manualParser||draft.bankCorrections||draft.brokerMappings||draft.brokerCorrections||draft.parser==='broker-booked-v1'||draft.scanReview||draft.rows?.some(row=>row.review||row.category||
+    if(draft.exchange||draft.mappingProof||draft.parser===manualParser||draft.bankCorrections||draft.brokerMappings||draft.brokerCorrections||draft.parser==='broker-booked-v1'||draft.scanReview||draft.rows?.some(row=>row.review||row.category||row.savedCategory||
       ![geometryBankParser,brokerCashParser,nativeBankParser].includes(draft.parser)&&(row.observedBalance!==undefined||row.referenceKind))) throw new HttpError(422,'invalid_evidence');
     if(draft.extraction==='ocr'&&(!scanReview||!['application/pdf','image/png','image/jpeg'].includes(mime)||
       scanReview.count!==draft.rows?.length||scanReview.opening!==draft.report?.opening||scanReview.closing!==draft.report?.closing||
@@ -234,8 +237,19 @@ export class UnifiedEvidence {
     if(replay) return replay;
     const input=actionSchema.safeParse(raw);
     if(!input.success) throw new HttpError(422,'invalid_evidence_action');
-    const evidence=await this.evidence();
+    let evidence=await this.evidence();
     const at=new Date().toISOString(),item=input.data;
+    if(item.action==='confirm'||item.action==='confirm-bank') {
+      const pending=evidence.batches.find(b=>b.id===item.id&&b.status==='pending');
+      if(pending?.documents.length===1) {
+        const active=new Set(evidence.batches.filter(b=>b.status==='confirmed').flatMap(b=>b.documents));
+        const prior=evidence.documents.flatMap(d=>active.has(d.id)?d.rows??[]:[]);
+        try {
+          evidence={...evidence,documents:evidence.documents.map(d=>d.id===pending.documents[0]?
+            classifyPurchases(d,prior,item.purchases):d)};
+        } catch {throw new HttpError(422,'invalid_rule_preview');}
+      } else if(item.purchases) throw new HttpError(422,'invalid_rule_preview');
+    }
     const includeOpening=(item.action==='confirm'||item.action==='confirm-bank')&&item.includeOpening;
     const openingBatch=includeOpening?evidence.batches.find(entry=>entry.id===item.id&&entry.status==='pending'):undefined;
     const openingId=item.action==='anchor'?item.id:openingBatch?.documents.length===1?openingBatch.documents[0]:undefined;
