@@ -1,5 +1,7 @@
 # Aurum roadmap
 
+Current focus — [monthly private workflow and acceptance](docs/MONTHLY-WORKFLOW.md). The isolated suite covers mixed file batches, protected PDFs, original recovery and a second browser profile. Remaining acceptance requires the owner's Access session, actual source layouts and Safari on an iPhone. The table below records earlier milestones.
+
 | Stage | Scope | Status |
 | --- | --- | --- |
 | A · V0.1 preview | Reproduce original build, provide private deployment paths and a portable artifact | Cloud service verified internally. External HTTPS is pending portal URL or owner-approved hosting and identity |
