@@ -6,7 +6,7 @@
 
 1. 在 Cloudflare 打开 **Workers & Pages → aurum-staging → Settings → Builds → Connect Git repository**。如已连接，只编辑该 Worker 的 Builds 设置。选择私有仓库 **CruiseCao13/aurum**。授权界面可选择仓库时，仅勾选此仓库。把此 Worker 的部署分支设为 **`codex/aurum-v0-7-staging`**，关闭非部署分支的预览构建。
 2. 根目录留空或填 `/`，构建命令填 **`npm run build:incremental`**，部署命令填 **`npm run deploy:staging`**。Build 环境使用 Node.js **24**（需要时将 **`NODE_VERSION=24`** 加到 Builds 变量），批准首次发布时设置 **`AURUM_ENABLE_STAGING_DEPLOY=1`**。只在 Builds 配置中添加这两个非密钥变量。D1 UUID、`LEDGER` 和 `PRIVATE_FILES` 已固定在模板，别名和两个现有资源保持不变。Cloudflare 自动提供的 Workers CI 环境和分支标识是第二道发布门槛。
-3. 在同一页面触发或重试构建。日志顺序为私人构建、Wrangler dry run、D1 迁移、Worker 上传。预期目标为 `aurum-staging` 和 D1 `b214e574-00b5-4d9c-8be8-2c6eb17f75e7`。如果迁移已成功而上传中断，用同一提交重试，迁移记录会跳过已应用的文件。若部署分支指错、构建产物错误、环境变量被误设为其他数据库，脚本提前退出。
+3. 在同一页面查看构建结果。私人构建和自动验收通过后，脚本运行 Wrangler dry run，并只读查询已应用迁移的文件名，核对无误后才上传 `aurum-staging`。本次发布不会执行远端迁移。若数据库版本不同，先核实部署目标与已有备份，另行审批所需迁移。
 4. Safari 私密窗口打开 [测试站点](https://aurum-staging.cruisecao33.workers.dev)，先看到 Access，再以所有者登录。登出后刷新主页与 `/manifest.webmanifest`，两者均不能给出资源正文。继续使用账户级 All traffic 的现有 Access 配置。Wrangler 模板保持该 workers.dev 主入口，关闭独立预览网址。R2 保持私有。
 
 ## Token 与免费计划

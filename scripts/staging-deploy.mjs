@@ -1,4 +1,4 @@
-import {readFileSync,rmSync,writeFileSync} from 'node:fs';
+import {readdirSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
 import {spawnSync} from 'node:child_process';
 import {isDeepStrictEqual} from 'node:util';
 
@@ -46,7 +46,18 @@ writeFileSync(path,JSON.stringify(config,null,2));
 try {
   run('deploy','--config',path,'--dry-run');
   if(!local) {
-    run('d1','migrations','apply','LEDGER','--remote','--config',path);
+    // Code-only staging releases must not migrate or initialize an existing ledger.
+    // Check the deployed migration inventory without reading financial records.
+    const expected=readdirSync('migrations').filter(name=>/^\d+_.*\.sql$/.test(name)).sort();
+    const check=spawnSync('./node_modules/.bin/wrangler',['d1','execute','LEDGER','--remote','--config',path,
+      '--command','SELECT name FROM d1_migrations ORDER BY name','--json'],{encoding:'utf8'});
+    if(check.error||check.status!==0) throw new Error('Unable to verify staging D1 schema. Deployment stopped.');
+    let inventory;
+    try {inventory=JSON.parse(check.stdout);}
+    catch {throw new Error('Invalid D1 inventory response. Deployment stopped.');}
+    if(!expected.length||!Array.isArray(inventory)||inventory.length!==1||inventory[0]?.success!==true||
+      !Array.isArray(inventory[0]?.results)||!isDeepStrictEqual(inventory[0].results.map(item=>item.name),expected))
+      throw new Error('Staging D1 migrations differ. No migration or deployment was performed.');
     run('deploy','--config',path);
   }
 } finally {rmSync(path,{force:true});}
