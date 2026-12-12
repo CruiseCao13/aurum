@@ -4,7 +4,7 @@ import {brokerStatements,reconcileBrokerCash} from './broker.ts';
 import {cleanStatement} from './history.ts';
 
 const errors=new Set(['file_size','file_read_timeout','file_read_failed','pdf_start_failed','pdf_timeout','pdf_limit',
-  'pdf_password','pdf_invalid','pdf_bank_layout','file_layout_invalid','unsupported_layout','ocr_limit','ocr_timeout','ocr_unavailable']);
+  'pdf_password','pdf_skipped','pdf_invalid','pdf_bank_layout','file_layout_invalid','unsupported_layout','ocr_limit','ocr_timeout','ocr_unavailable']);
 const marker=(text:string)=>{
   if(/^\d{4}[-/]\d{1,2}[-/]\d{1,2}(?:[ T].*)?$/.test(text)) return 'date-year-first';
   if(/^\d{1,2}[-/ ]\d{1,2}([-/ ]\d{2,4})?$/.test(text)) return 'date-day-month';

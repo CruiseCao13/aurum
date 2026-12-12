@@ -679,3 +679,107 @@ test('a manually mapped SMRT PDF checks gross and net and links the existing sal
     assert.ok(state.evidence.links.some(link=>link.document===id&&link.event===state.book.events[0].id));
   } finally {await db.delete();}
 });
+
+test('the first bank statement and its opening commit together, an archived payslip can be re-read, and both survive restore',async()=>{
+  const db=new LocalDatabase('pdf-end-to-end-'+crypto.randomUUID());
+  try {
+    const vault=await LocalVault.open(db,sql,migrations,phrase,true);
+    const asset={...account,profile:{kind:'bank'}};
+    const usd={...asset,id:accountKey('other'),currency:'USD'};
+    assert.equal((await send(vault,'/commands',{accounts:[asset,usd],events:[]},0)).status,200);
+    const load=async(name:string)=>{
+      const data=readFileSync('tests/fixtures/autofill/'+name+'.pdf');
+      const {document,bytes}=await prepareEvidenceFile(new File([data],name+'.pdf'),at,undefined,undefined,undefined,
+        undefined,undefined,async()=>'test-only-123');
+      assert.ok(document);
+      return {account:account.id,batch:name,document,bytes:base64(new Uint8Array(bytes)),mime:'application/pdf'};
+    };
+    const bank=await load('locked-bank'),pay=await load('payroll');
+    const archived={...pay,batch:'old',account:undefined,document:{...pay.document,parser:'none',status:'unsupported',payroll:undefined}};
+    const post=async(path:string,body:unknown,revision:number)=>{
+      const result=await send(vault,'/evidence/'+path,body,revision);
+      assert.equal(result.status,200,await result.text());
+    };
+    await post('stage',archived,1);
+    await post('action',{action:'confirm',id:'old'},2);
+    assert.equal((await send(vault,'/evidence/stage',{...pay,account:usd.id},3)).status,422);
+    const forged=structuredClone(pay);
+    forged.document.payroll!.slip.net='37422';
+    assert.equal((await send(vault,'/evidence/stage',forged,3)).status,422);
+    await post('stage',pay,3);
+    await post('action',{action:'confirm',id:pay.batch},4);
+    assert.equal((await vault.exportPacket()).book.events.length,0);
+    await post('stage',bank,5);
+    const body={action:'confirm',id:bank.batch,includeOpening:true};
+    await post('action',body,6);
+    assert.equal((await send(vault,'/evidence/stage',{...bank,batch:'repeat'},7)).status,409);
+    const alternate=await load('bank');
+    await post('stage',alternate,7);
+    await post('action',{...body,id:alternate.batch},8);
+    const result=await vault.exportPacket();
+    assert.equal(result.book.events.length,5);
+    assert.equal(result.book.events.filter(entry=>entry.kind==='opening').length,1);
+    const [credit]=result.book.events.filter(entry=>entry.memo==='GIRO - SALARY SMRT');
+    assert.ok(credit);
+    assert.equal(result.evidence.links.filter(link=>link.document===pay.document.id&&link.event===credit.id).length,1);
+    assert.equal(result.evidence.batches.find(batch=>batch.id==='bank')!.events.length,0);
+    assert.equal(result.files.length,3);
+    const {balancesOn}=await import('../src/finance/journal.ts');
+    assert.equal(balancesOn(result.book).get(account.id),45154n);
+    const report=await (await send(vault,'/reports?from=2026-10-01&to=2026-10-31')).json();
+    const sgd=report.currencies.find((item:{currency:string})=>item.currency==='SGD');
+    assert.deepEqual([sgd.salary,sgd.income,sgd.expenses],['37421','37640','2486']);
+    const backup=await vault.exportBackup(phrase);
+    await (await vault.prepareBackup(backup,phrase)).apply(phrase);
+    const restored=await vault.exportPacket();
+    assert.equal(balancesOn(restored.book).get(account.id),45154n);
+    assert.deepEqual(restored.evidence.links,result.evidence.links);
+    const original=await send(vault,'/evidence/originals/'+bank.document.id);
+    assert.deepEqual(Buffer.from(await original.arrayBuffer()),readFileSync('tests/fixtures/autofill/locked-bank.pdf'));
+  } finally {await db.delete();}
+});
+
+test('choosing a printed opening cannot overwrite a known ledger balance',async()=>{
+  const db=new LocalDatabase('pdf-guard-'+crypto.randomUUID());
+  try {
+    const vault=await LocalVault.open(db,sql,migrations,phrase,true);
+    const equity=systemAccount('equity','SGD','opening');
+    const earlier=pair({id:'existing',posted:'2026-09-30',recordedAt:at,sourceKeys:[]},'opening',account,equity,9999n);
+    assert.equal((await send(vault,'/commands',{accounts:[account,equity],events:[earlier]},0)).status,200);
+    const data=readFileSync('tests/fixtures/autofill/bank.pdf');
+    const {document,bytes}=await prepareEvidenceFile(new File([data],'test.pdf'),at);
+    const stage=await send(vault,'/evidence/stage',{batch:'contradiction',account:account.id,mime:'application/pdf',
+      bytes:base64(new Uint8Array(bytes)),document},1);
+    assert.equal(stage.status,200,await stage.text());
+    const refused=await send(vault,'/evidence/action',{action:'confirm',id:'contradiction',includeOpening:true},2);
+    assert.equal(refused.status,422);
+    assert.equal((await refused.json()).error,'statement_reconciliation_failed');
+    const result=await vault.exportPacket();
+    assert.deepEqual(result.book.events.map(item=>item.id),['existing']);
+    assert.equal(result.evidence.batches[0].status,'pending');
+  } finally {await db.delete();}
+});
+
+test('broker PDFs post dividend, withholding tax and fee to the selected investment wallet',async()=>{
+  const {balancesOn}=await import('../src/finance/journal.ts');
+  for(const name of ['tiger','moomoo']) {
+    const db=new LocalDatabase('pdf-'+name+'-'+crypto.randomUUID());
+    try {
+      const vault=await LocalVault.open(db,sql,migrations,phrase,true);
+      const wallet={...account,id:accountKey('test-'+name),currency:'USD' as const,
+        profile:{kind:'investment' as const},ownership:{...account.ownership,purpose:'investment'}};
+      assert.equal((await send(vault,'/commands',{accounts:[wallet],events:[]},0)).status,200);
+      const data=readFileSync('tests/fixtures/autofill/'+name+'.pdf');
+      const {document,bytes}=await prepareEvidenceFile(new File([data],name+'.pdf'),at);
+      assert.ok(document?.brokerage);
+      const staged=await send(vault,'/evidence/stage',{batch:name,document,bytes:base64(new Uint8Array(bytes)),mime:'application/pdf'},1);
+      assert.equal(staged.status,200,await staged.text());
+      const result=await send(vault,'/evidence/action',{action:'confirm-broker',id:name,
+        mappings:[{statement:document.brokerage.account,currency:'USD',wallet:wallet.id}],edits:[]},2);
+      assert.equal(result.status,200,await result.text());
+      const packet=await vault.exportPacket();
+      assert.equal(balancesOn(packet.book).get(wallet.id),685n);
+      assert.equal(packet.book.events.length,3);
+    } finally {await db.delete();}
+  }
+});

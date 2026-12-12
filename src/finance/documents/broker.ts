@@ -1,4 +1,4 @@
-import {amount,cellsFor,namedColumns,documentMoment,field,lineText,period,timeZone} from './layout.ts';
+import {amount,cellsFor,namedColumns,documentMoment,lineText,period,timeZone} from './layout.ts';
 import {UnsupportedLayout,type TextLine} from './pdf-text.ts';
 import {brokerBankType,brokerCashParser,brokerageSchema,reconcileBrokerCash,type BrokerageStatement} from '../broker.ts';
 import type {BankRow} from '../evidence.ts';
@@ -16,9 +16,26 @@ const holdings=[
 ] as const;
 
 const cashHeader=[
-  ['posting date','book date','date'],['activity','transaction type','description'],['amount','net amount'],
-  ['cash balance','running balance','balance'],['reference','transaction id','reference id'],['related reference','transfer reference']
+  ['posting date','book date','date','transaction date'],['activity','transaction type','description'],['amount','net amount'],
+  ['cash balance','running balance','balance'],['reference','transaction id','reference id','reference no.','reference no'],['related reference','transfer reference']
 ] as const;
+function cashColumns(line:TextLine) {
+  const debit=['debit','withdrawal','money out'],credit=['credit','deposit','money in'];
+  for(const layout of ['signed','debit-first','credit-first'] as const) {
+    const values=layout==='signed'?[cashHeader[2]]:layout==='debit-first'?[debit,credit]:[credit,debit];
+    const header=[...cashHeader.slice(0,2),...values,...cashHeader.slice(3)];
+    const edges=namedColumns(line,header)??namedColumns(line,header.slice(0,-1));
+    if(edges) return {kind:'cash' as const,layout,edges};
+  }
+}
+
+function cashChange(values:string[],layout:NonNullable<ReturnType<typeof cashColumns>>['layout']) {
+  if(layout==='signed') return amount(values[0]);
+  const [first,second]=values.map(value=>!value||value==='-'?0n:amount(value));
+  if(first<0n||second<0n||!!first===!!second) throw new Error('invalidBrokerCashDirection');
+  return layout==='debit-first'?second-first:first-second;
+}
+
 const labels=new Map<string,NonNullable<BrokerageStatement['cash']>[number]['rows'][number]['kind']>([
   ['cash deposit','deposit'],['deposit','deposit'],['cash withdrawal','withdrawal'],['withdrawal','withdrawal'],
   ['cash dividend','dividend'],['dividend','dividend'],['credit interest','interest'],['interest','interest'],
@@ -32,9 +49,9 @@ function measured<T>(read:()=>T):T|null {
   try {return read();} catch {return null;}
 }
 
-function brokingAccount(lines:LocatedText[],broker:BrokerageStatement['broker'],range:{from:string;to:string},zone?:string) {
+function brokingAccount(lines:LocatedText[],broker:BrokerageStatement['broker'],account:string,range:{from:string;to:string},zone?:string) {
   const fills:BrokerageStatement['fills']=[],positions:BrokerageStatement['positions']=[],cash:Cash[]=[];
-  let table:null|{kind:'fills'|'positions'|'cash';edges:number[]}=null;
+  let table:null|{kind:'fills'|'positions';edges:number[]}|NonNullable<ReturnType<typeof cashColumns>>=null;
   let section:Partial<Cash>|undefined;
   let currentPage=0;
   const closeCash=()=>{
@@ -46,23 +63,24 @@ function brokingAccount(lines:LocatedText[],broker:BrokerageStatement['broker'],
   for(const line of lines) {
     if(currentPage!==line.page) {currentPage=line.page;table=null;}
     const text=lineText(line);
-    if(/^Cash Currency:/i.test(text)) {
+    const currency=/^Cash Currency:\s*([A-Z]{3})$/i.exec(text)??/^Cash (?:Activity|Movements|Transactions)\s*\(([A-Z]{3})\)$/i.exec(text);
+    if(currency) {
       closeCash();table=null;
-      section={currency:text.split(':').at(-1)!.trim() as Currency,rows:[]};continue;
+      section={currency:currency[1].toUpperCase() as Currency,rows:[]};continue;
     }
-    const balance=/^(Opening|Closing) Cash Balance:\s*(.+)$/i.exec(text);
+    const balance=/^(Opening|Closing|Beginning|Ending) (?:Cash )?Balance(?:\s*:\s*|\s+)(.+)$/i.exec(text);
     if(section&&balance) {
-      const key=balance[1].toLowerCase()==='opening'?'opening':'closing';
+      const key=/^(?:opening|beginning)$/i.test(balance[1])?'opening':'closing';
       if(section[key]!==undefined) throw new Error('invalidBrokerCashSection');
       section[key]=String(amount(balance[2]));table=null;continue;
     }
     const order=namedColumns(line,fillsHeader),marks=namedColumns(line,holdings);
-    const movement=namedColumns(line,cashHeader)??namedColumns(line,cashHeader.slice(0,-1));
+    const movement=cashColumns(line);
     if(order) {closeCash();table={kind:'fills',edges:order};continue;}
     if(marks) {closeCash();table={kind:'positions',edges:marks};continue;}
     if(movement) {
       if(!section||section.opening===undefined) throw new Error('invalidBrokerCashSection');
-      table={kind:'cash',edges:movement};continue;
+      table=movement;continue;
     }
     if(/^(?:Page \d|End of|Totals|Holdings|Transactions|Cash Activity)\b/i.test(text)) {table=null;continue;}
     if(!table) continue;
@@ -75,16 +93,19 @@ function brokingAccount(lines:LocatedText[],broker:BrokerageStatement['broker'],
     } else if(table.kind==='positions') {
       const [symbol,currency,opening,closing,value]=fields;
       positions.push({symbol,currency:currency as Currency,opening,closing,marketValue:String(amount(value)),locator});
-    } else {
-      const [date,label,value,cashBalance,reference,related]=fields;
+    } else if(table.kind==='cash') {
+      const {layout}=table;
+      const [date,label]=fields;
+      const end=layout==='signed'?3:4;
+      const [cashBalance,reference,related]=fields.slice(end);
       section!.rows!.push({date:measured(()=>documentMoment(date,zone)),kind:labels.get(label.toLowerCase())??'unknown',
-        label:label||'—',amount:measured(()=>String(amount(value))),balance:measured(()=>String(amount(cashBalance))),
+        label:label||'—',amount:measured(()=>String(cashChange(fields.slice(2,end),layout))),balance:measured(()=>String(amount(cashBalance))),
         reference:/^[A-Za-z0-9_.:-]{1,80}$/.test(reference)?reference:null,related:related||undefined,locator});
     }
   }
   closeCash();
   if(!positions.length&&!cash.length&&!fills.length) throw new UnsupportedLayout();
-  return brokerageSchema.parse({broker,account:field(lines,'Account ID:'),...range,fills,positions,cash:cash.length?cash:undefined});
+  return brokerageSchema.parse({broker,account,...range,fills,positions,cash:cash.length?cash:undefined});
 }
 
 function postableCash(statement:BrokerageStatement):Pick<ExtractedDocument,'rows'|'report'|'statementCheck'> {
@@ -113,21 +134,29 @@ export function brokerStatement(lines:TextLine[]):ExtractedDocument {
   const moomoo=imprint.some(text=>/^Moomoo\b/i.test(text));
   if(tiger===moomoo||!imprint.some(text=>/\b(?:statement|trade confirmation|monthly report)\b/i.test(text))||
     !lines.some(line=>namedColumns(line,fillsHeader)||namedColumns(line,holdings)||
-      namedColumns(line,cashHeader)||namedColumns(line,cashHeader.slice(0,-1)))) throw new UnsupportedLayout();
-  const broker=tiger?'Tiger':'Moomoo',range=period(field(lines,'Statement Period:')),zone=timeZone(lines);
+      cashColumns(line))) throw new UnsupportedLayout();
+  const ranges=new Set(lines.flatMap(line=>{
+    const match=/^(?:statement|reporting) period\s*:\s*(.+)$/i.exec(lineText(line));
+    return match?[match[1].replace(/\s+[-–—]\s+/,' to ')]:[];
+  }));
+  if(ranges.size!==1) throw new Error('invalidStatementPeriod');
+  const broker=tiger?'Tiger':'Moomoo',range=period([...ranges][0]),zone=timeZone(lines);
   const groups=new Map<string,LocatedText[]>();
   let account='',page=0,position=0;
   for(const line of lines) {
     if(page!==line.page) {page=line.page;position=0;}
     position++;
-    const heading=/^Account ID:\s*(.+)$/.exec(lineText(line));
+    const heading=/^Account (?:ID|Number|No\.?)\s*:\s*(.+)$/i.exec(lineText(line));
     if(heading) account=heading[1];
-    if(!account) continue;
+    if(!account) {
+      if(cashColumns(line)||namedColumns(line,fillsHeader)||namedColumns(line,holdings)) throw new Error('missingStatementAccount');
+      continue;
+    }
     const previous=groups.get(account)??[];
     previous.push({...line,locator:`P${page}:R${position}`});groups.set(account,previous);
   }
   if(!groups.size||groups.size>21) throw new UnsupportedLayout();
-  const [brokerage,...brokerageSections]=[...groups.values()].map(group=>brokingAccount(group,broker,range,zone));
+  const [brokerage,...brokerageSections]=[...groups].map(([id,group])=>brokingAccount(group,broker,id,range,zone));
   const available=brokerageSections.length?{}:postableCash(brokerage);
   return {parser:available.report?brokerCashParser:broker.toLowerCase()+'-statement-text-v1',brokerage,
     brokerageSections:brokerageSections.length?brokerageSections:undefined,...available};

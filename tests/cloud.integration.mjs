@@ -147,7 +147,8 @@ test('D1 Worker authentication, migration, guarded batches, replay, recovery and
             console.log('Product API response',new URL(response.url()).pathname,response.status(),data?.error??'');
           }
         });
-        await page.clock.setFixedTime(new Date('2026-11-27T10:00:00.000Z'));
+        const statementDate=new Date('2026-11-27T10:00:00.000Z');
+        await page.clock.setFixedTime(statementDate);
         const nav=async key=>{
           await page.locator('nav a[href="#'+key+'"]').click();
           assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth-document.documentElement.clientWidth),0,key+' overflows the viewport');
@@ -319,7 +320,8 @@ test('D1 Worker authentication, migration, guarded batches, replay, recovery and
         await page.unroute('**/api/v2/markets/quotes?*');
         await page.unroute('**/api/v2/markets/tiger-account/status');
         await page.unroute('**/api/v2/markets/tiger-account/snapshot');
-        await page.clock.setFixedTime(new Date());
+        // The default report is month-to-date. Return to the fixture month after quote checks.
+        await page.clock.setFixedTime(statementDate);
 
         await nav('assets');
         await page.getByRole('button',{name:/Daily account/}).click();

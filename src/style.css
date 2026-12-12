@@ -486,3 +486,13 @@ html[lang=zh-Hans] .finance-heading h1,html[lang=zh-Hans] .section-heading h2 {l
 
 .security-results {list-style:none;padding:0;margin:0}
 .security-results .row {width:100%;text-align:start;min-height:44px}
+
+.statement-summary {min-width:0;overflow-wrap:anywhere}
+.statement-summary dl {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.7rem .85rem;margin:.65rem 0}
+.statement-summary dt {font-size:.78rem;color:var(--muted)}
+.statement-summary dd {margin:.15rem 0 0;font-size:.96rem;font-weight:600;font-variant-numeric:tabular-nums}
+.statement-summary .unified-evidence-row {padding-inline:0}
+.draft-file {grid-template-columns:minmax(0,1fr)}
+.draft-file .draft-heading {display:flex;align-items:center;justify-content:space-between;gap:.5rem}
+.draft-file .draft-heading p {min-width:0}
+.draft-file .draft-heading button {flex-shrink:0}

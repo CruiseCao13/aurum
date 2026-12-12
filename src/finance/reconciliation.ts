@@ -106,10 +106,15 @@ function bankAliases(book:Book,evidence:Evidence,items:Located[]) {
 function payrollMatch(doc:EvidenceDocument,candidates:Located[]) {
   const detail=doc.payroll;
   if(!detail) return undefined;
-  const matches=candidates.filter(({row})=>(row.account===detail.account||row.sourceAccount===detail.account)&&row.currency===detail.slip.currency&&
-    (row.reference===detail.slip.bankReference||row.referenceKind==='observed'||
-      doc.exchange?.payrollDetail&&detail.slip.bankReference.startsWith('unmatched/'))&&row.type==='salary'&&
-    row.amount===detail.slip.net&&Math.abs(difference(detail.slip.paidOn.date,row.posted))<=7);
+  const noReference=doc.parser==='smrt-payroll-items-v2'&&detail.slip.bankReference==='unmatched/'+doc.id;
+  const matches=candidates.filter(({row})=>{
+    if((row.account!==detail.account&&row.sourceAccount!==detail.account)||row.currency!==detail.slip.currency||
+       row.type!=='salary'||row.amount!==detail.slip.net) return false;
+    if(noReference) return row.posted===detail.slip.paidOn.date;
+    return (row.reference===detail.slip.bankReference||row.referenceKind==='observed'||
+      doc.exchange?.payrollDetail&&detail.slip.bankReference.startsWith('unmatched/'))&&
+      Math.abs(difference(detail.slip.paidOn.date,row.posted))<=7;
+  });
   return matches.length===1?matches[0]:undefined;
 }
 

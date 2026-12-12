@@ -37,13 +37,13 @@ const actionSchema=z.discriminatedUnion('action',[
   z.strictObject({action:z.literal('confirm-payroll'),id,account:z.string().startsWith('account/').max(100),slip:payroll}),
   z.strictObject({action:z.literal('confirm-mapped'),id,mapping:mappingInput}),
   z.strictObject({action:z.literal('disable-broker-rule'),document:fileId,locator:id}),
-  z.strictObject({action:z.literal('confirm-bank'),id,edits:bankEdits,overlaps}),
+  z.strictObject({action:z.literal('confirm-bank'),id,edits:bankEdits,overlaps,includeOpening:z.boolean().optional()}),
   z.strictObject({action:z.literal('confirm-broker'),id,mappings:brokerMappings,edits:brokerCorrections.optional()}),
   z.strictObject({action:z.literal('apply-rule'),id,items:z.array(id).min(1).max(ruleBatchLimit)}),
   z.strictObject({action:z.literal('undo-rule-run'),id}),
   z.strictObject({action:z.literal('unmatch-transfer'),flow:id}),
   z.strictObject({action:z.literal('rematch-transfer'),keys:z.array(id).min(2).max(12)}),
-  z.strictObject({action:z.literal('confirm'),id,overlaps}),
+  z.strictObject({action:z.literal('confirm'),id,overlaps,includeOpening:z.boolean().optional()}),
   z.strictObject({action:z.enum(['reverse','anchor','undo','delete','disable-rule']),id}),
   z.strictObject({action:z.enum(['match-overlap','keep-overlap']),id,target:id.optional()}),
   z.strictObject({action:z.literal('resolve'),id,choice:z.enum(['expense','income','transfer','loan','defer']),counter:id.optional(),
@@ -167,7 +167,17 @@ export class UnifiedEvidence {
         document={id:draft.id,name:draft.name,importedAt:at,format:'image',status:'unsupported',parser:'none'};
       }
     } catch {throw new HttpError(422,'invalid_evidence');}
-    if(account) {
+    if(document.parser==='smrt-payroll-items-v2') {
+      const wallet=account&&await this.ledger.account(account);
+      const detail=document.payroll;
+      if(!wallet||!account.startsWith('account/')||wallet.role!=='asset'||wallet.componentOf||wallet.security||wallet.profile?.archived||
+        !['bank','savings','cash'].includes(wallet.profile?.kind??'cash')||
+        document.format!=='pdf'||!detail||detail.institution!=='SMRT'||detail.slip.id!=='pdf/'+document.id||
+        detail.slip.currency!==wallet.currency||document.rows||document.report||document.brokerage||document.wealth)
+        throw new HttpError(422,'statement_account_mismatch');
+      try {payrollTotals(detail.slip);} catch {throw new HttpError(422,'invalid_evidence');}
+      document={...document,payroll:{...detail,account:account.slice(8)}};
+    } else if(account) {
       const wallet=await this.ledger.account(account);
       const sourceAliases=new Set(document.rows?.map(row=>row.account));
       if(!wallet||wallet.role!=='asset'||wallet.componentOf||wallet.security||wallet.profile?.archived||!account.startsWith('account/')||
@@ -182,8 +192,8 @@ export class UnifiedEvidence {
     const existing=evidence.documents.find(doc=>doc.id===document.id);
     const existingBatch=existing&&evidence.batches.find(item=>item.documents.includes(existing.id));
     const upgrade=Boolean(existing&&existingBatch&&!existingBatch.events.length&&existingBatch.status!=='reversed'&&
-      document.status==='parsed'&&cleanStatement(document)&&
-      (existing.status==='unsupported'||existing.statementCheck?.mismatch.length)&&
+      document.status==='parsed'&&((cleanStatement(document)&&(existing.status==='unsupported'||existing.statementCheck?.mismatch.length))||
+        (existing.status==='unsupported'&&document.parser==='smrt-payroll-items-v2'))&&
       !evidence.links.some(link=>link.document===document.id));
     const original=await this.original(document.id);
     if(original&&!upgrade) throw new HttpError(409,'duplicate_original');
@@ -216,7 +226,13 @@ export class UnifiedEvidence {
     if(!input.success) throw new HttpError(422,'invalid_evidence_action');
     const evidence=await this.evidence();
     const at=new Date().toISOString(),item=input.data;
-    let book=await this.ledger.matchingBook(evidence,item.action==='anchor'?evidence.documents.find(doc=>doc.id===item.id):undefined);
+    const includeOpening=(item.action==='confirm'||item.action==='confirm-bank')&&item.includeOpening;
+    const openingBatch=includeOpening?evidence.batches.find(entry=>entry.id===item.id&&entry.status==='pending'):undefined;
+    const openingId=item.action==='anchor'?item.id:openingBatch?.documents.length===1?openingBatch.documents[0]:undefined;
+    const openingDoc=openingId?evidence.documents.find(doc=>doc.id===openingId):undefined;
+    if(includeOpening&&(!openingDoc?.report||!openingDoc.rows?.length||openingDoc.brokerage||
+      !['dbs-posb-text-v1',geometryBankParser].includes(openingDoc.parser))) throw new HttpError(422,'invalid_evidence_action');
+    let book=await this.ledger.matchingBook(evidence,openingDoc);
     const batch=item.action==='delete'||item.action==='reverse'?evidence.batches.find(entry=>entry.id===item.id):undefined;
     if(batch) {
       const brokered=evidence.documents.find(doc=>batch.documents.includes(doc.id)&&doc.brokerMappings);
@@ -300,7 +316,7 @@ export class UnifiedEvidence {
         if(!doc) throw new Error('bank_correction_invalid');
         const corrected=correctBankRows(doc,item.edits);
         const amended={...evidence,documents:evidence.documents.map(entry=>entry.id===doc.id?corrected:entry)};
-        book=await this.ledger.matchingBook(amended);
+        book=await this.ledger.matchingBook(amended,openingDoc);
         result=confirmBatch(book,amended,item.id,at,false);
         verifyBalanceBatch=item.id;
       }
@@ -328,6 +344,17 @@ export class UnifiedEvidence {
           }
         }
         await this.verifyBalancePosting(result.evidence,verifyBalanceBatch,result.book.events.slice(book.events.length));
+        // A first statement can establish a balance only after its movements have
+        // reconciled. Commit the opening and the rows together or neither.
+        if(includeOpening&&openingDoc?.report) {
+          const report=openingDoc.report;
+          const established=book.events.some(event=>event.posted&&event.posted<report.from&&
+            event.postings.some(line=>line.account==='account/'+report.account));
+          if(!established&&BigInt(report.opening)!==0n) {
+            try {result=acceptAnchor(result.book,result.evidence,openingDoc.id,at);}
+            catch {throw new Error('statement_reconciliation_failed');}
+          }
+        }
       }
     } catch(error) {
       if(error instanceof Error&&(['statement_reconciliation_failed','invalid_overlap_review','invalid_transfer_review','invalid_rule_preview'].includes(error.message)||error.message.startsWith('broker_')||error.message.startsWith('bank_correction_')||error.message.startsWith('mapping_'))) throw new HttpError(422,error.message);

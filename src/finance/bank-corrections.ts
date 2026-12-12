@@ -1,16 +1,7 @@
-import {z} from 'zod';
-import {isDate} from '../core.ts';
-import {rowLocator,type EvidenceDocument} from './evidence.ts';
+import {rowLocator,type BankEdits,type EvidenceDocument} from './evidence.ts';
 import {cleanStatement} from './history.ts';
 
-const units=z.string().regex(/^-?(0|[1-9]\d{0,23})$/);
-export const bankEdits=z.array(z.strictObject({
-  row:z.string().regex(/^P\d+:R\d+$/),date:z.string().refine(isDate),amount:units.refine(text=>BigInt(text)!==0n),balance:units
-})).min(1).max(64);
-export const bankAudit=z.array(bankEdits.element.extend({
-  previous:z.strictObject({date:z.string().refine(isDate),amount:units,balance:units.optional()})
-})).max(64);
-export type BankEdits=z.infer<typeof bankEdits>;
+export {bankEdits,type BankEdits} from './evidence.ts';
 
 export function correctBankRows(doc:EvidenceDocument,edits:BankEdits) {
   const changes=new Map(edits.map(edit=>[edit.row,edit]));
@@ -19,7 +10,8 @@ export function correctBankRows(doc:EvidenceDocument,edits:BankEdits) {
   const {opening,closing,from,to}=doc.report;
   let running=BigInt(opening);
   const audit:NonNullable<EvidenceDocument['bankCorrections']>=[];
-  const mismatch:string[]=[];
+  // Editing rows alone cannot verify conflicting page carry-forwards or printed totals.
+  const mismatch=doc.statementCheck?.mismatch.filter(key=>key!=='closing'&&!/^P\d+:R\d+$/.test(key))??[];
   const rows=doc.rows.map((row,index)=>{
     const location=rowLocator(row,index),edit=changes.get(location);
     if(edit&&(edit.date<from||edit.date>to)) throw new Error('bank_correction_invalid');

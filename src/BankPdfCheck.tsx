@@ -1,3 +1,4 @@
+import {usePdfPassword} from './usePdfPassword.tsx';
 import {redactImport,type ImportTrace} from './finance/import-diagnostics.ts';
 import {scanInBrowser} from './evidence-scans.ts';
 import {useMemo,useRef,useState,type ChangeEvent} from 'react';
@@ -9,6 +10,7 @@ import {parseAmount,type Currency} from './core.ts';
 
 export function BankPdfCheck({zh,format,prior=[]}:{zh:boolean;prior?:EvidenceDocument[];format:(value:bigint,currency:Currency)=>string}) {
   const tr=(en:string,han:string)=>zh?han:en;
+  const {requestPassword,dialog}=usePdfPassword(tr);
   const [checks,setChecks]=useState<StatementCheck[]>([]);
   const [diagnostics,setDiagnostics]=useState<Array<Awaited<ReturnType<typeof redactImport>>>>([]);
   const [busy,setBusy]=useState(false);
@@ -28,7 +30,7 @@ export function BankPdfCheck({zh,format,prior=[]}:{zh:boolean;prior?:EvidenceDoc
         let result:StatementCheck,code:string|undefined;
         const trace:ImportTrace={},stages:EvidenceReadStep[]=[];
         try {
-          const {document,scan,digest}=await prepareEvidenceFile(file,new Date().toISOString(),step=>stages.push(step),new Set(),scanInBrowser,trace);
+          const {document,scan,digest}=await prepareEvidenceFile(file,new Date().toISOString(),step=>stages.push(step),new Set(),scanInBrowser,trace,undefined,requestPassword);
           code=scan?.status==='failed'?scan.code:document?.status==='unsupported'?'unsupported_layout':undefined;
           result=document?.status==='parsed'?{name:file.name,document,digest}:
             {name:file.name,digest,problem:scan?.status==='failed'?tr('This scan could not be read wholly on this device.','此设备未能完整识别扫描件。'):
@@ -37,7 +39,8 @@ export function BankPdfCheck({zh,format,prior=[]}:{zh:boolean;prior?:EvidenceDoc
         } catch(error) {
           code=error instanceof EvidenceReadError?error.message:'file_read_failed';
           result={name:file.name,problem:error instanceof EvidenceReadError&&error.message==='pdf_password'?
-            tr('Open the password-protected PDF first.','请先解锁受密码保护的 PDF。'):
+            tr('Could not unlock this PDF. Select it again to retry.','未能解锁 PDF，请重新选择文件重试。'):
+            code==='pdf_skipped'?tr('Skipped this locked PDF.','已跳过加密 PDF。'):
             tr('The PDF or its statement fields could not be verified.','无法核验 PDF 或账单字段。')};
         }
         const redacted=await redactImport(trace,stages,result.document,code);
@@ -67,6 +70,7 @@ export function BankPdfCheck({zh,format,prior=[]}:{zh:boolean;prior?:EvidenceDoc
       <input className="file-choice" type="file" accept=".pdf,.csv,.png,.jpeg,.jpg,application/pdf,text/csv,image/png,image/jpeg"
         aria-label={tr('Choose statements for local verification','选择本地核验文件')}
         multiple disabled={busy} onChange={event=>void read(event)}/>
+      {dialog}
       {busy&&<p role="status">{tr('Reading statements on this device…','正在此设备读取文件…')}</p>}
       {!!checks.length&&<p>{tr('Readable bank tables','识别到银行流水表')} · {identified}/{checks.length}</p>}
       {!!diagnostics.length&&<button className="secondary compact" disabled={busy} onClick={download}>{tr('Download redacted diagnostics','下载脱敏诊断')}</button>}
