@@ -1,3 +1,4 @@
+import {bankExport,bindBankExport,nativeBankParser} from '../finance/documents/bank-csv.ts';
 import {payroll,payrollTotals} from '../finance/payroll.ts';
 import {manualDocument,manualParser,mappingInput} from '../finance/manual-mapping.ts';
 import {bankEdits,correctBankRows} from '../finance/bank-corrections.ts';
@@ -131,8 +132,9 @@ export class UnifiedEvidence {
     if(!input.success) throw new HttpError(422,'invalid_evidence');
     const {batch,mime,account,scanReview}=input.data;
     const draft=input.data.document;
+    if(draft.parser===nativeBankParser&&(mime!=='text/csv'||!account)) throw new HttpError(422,'invalid_evidence');
     if(draft.exchange||draft.mappingProof||draft.parser===manualParser||draft.bankCorrections||draft.brokerMappings||draft.brokerCorrections||draft.parser==='broker-booked-v1'||draft.scanReview||draft.rows?.some(row=>row.review||row.category||
-      ![geometryBankParser,brokerCashParser].includes(draft.parser)&&(row.observedBalance!==undefined||row.referenceKind))) throw new HttpError(422,'invalid_evidence');
+      ![geometryBankParser,brokerCashParser,nativeBankParser].includes(draft.parser)&&(row.observedBalance!==undefined||row.referenceKind))) throw new HttpError(422,'invalid_evidence');
     if(draft.extraction==='ocr'&&(!scanReview||!['application/pdf','image/png','image/jpeg'].includes(mime)||
       scanReview.count!==draft.rows?.length||scanReview.opening!==draft.report?.opening||scanReview.closing!==draft.report?.closing||
       !draft.rows||draft.rows.some(row=>row.observedBalance===undefined)||!cleanStatement(draft))) throw new HttpError(422,'scan_review_required');
@@ -153,8 +155,15 @@ export class UnifiedEvidence {
     }
     const at=new Date().toISOString();
     let document:EvidenceDocument={...draft,importedAt:at,scanReview:draft.extraction&&scanReview?{...scanReview,at}:undefined};
+    const csvWallet=draft.parser===nativeBankParser&&account?await this.ledger.account(account):undefined;
     try {
-      if(mime==='text/csv') {
+      if(draft.parser===nativeBankParser) {
+        const parsed=await bankExport(decoder.decode(bytes),draft.id);
+        if(!parsed||!csvWallet||!['bank','cash','savings'].includes(csvWallet.profile?.kind??'cash')||
+          !draft.rows?.length||draft.rows.some(row=>row.currency!==csvWallet.currency)) throw new Error('invalid_evidence');
+        document=bindBankExport({id:draft.id,name:draft.name,importedAt:at,format:'csv',status:'unsupported',parser:'none'},
+          parsed,csvWallet.currency);
+      } else if(mime==='text/csv') {
         // The authoritative rows for normalized CSV come from the original bytes.
         const text=decoder.decode(bytes);
         document=draft.status==='unsupported'?{id:draft.id,name:draft.name,importedAt:at,format:'csv',status:'unsupported',parser:'none'}:
@@ -193,12 +202,12 @@ export class UnifiedEvidence {
     const existingBatch=existing&&evidence.batches.find(item=>item.documents.includes(existing.id));
     const upgrade=Boolean(existing&&existingBatch&&!existingBatch.events.length&&existingBatch.status!=='reversed'&&
       document.status==='parsed'&&((cleanStatement(document)&&(existing.status==='unsupported'||existing.statementCheck?.mismatch.length))||
-        (existing.status==='unsupported'&&document.parser==='smrt-payroll-items-v2'))&&
+        (existing.status==='unsupported'&&[nativeBankParser,'smrt-payroll-items-v2'].includes(document.parser)))&&
       !evidence.links.some(link=>link.document===document.id));
     const original=await this.original(document.id);
     if(original&&!upgrade) throw new HttpError(409,'duplicate_original');
     if((!existing||upgrade)&&evidence.batches.some(item=>item.id===batch)) throw new HttpError(409,'duplicate_batch');
-    if(document.report&&[geometryBankParser,brokerCashParser].includes(document.parser)) {
+    if(document.parser===nativeBankParser||document.report&&[geometryBankParser,brokerCashParser].includes(document.parser)) {
       const active=new Set(evidence.batches.filter(item=>item.status==='confirmed').flatMap(item=>item.documents));
       bankOverlap(evidence.documents.filter(doc=>active.has(doc.id)&&doc.id!==document.id))(document);
     }

@@ -783,3 +783,28 @@ test('broker PDFs post dividend, withholding tax and fee to the selected investm
     } finally {await db.delete();}
   }
 });
+
+test('native CSV re-parses the original before binding the selected wallet and saving two identical purchases',async()=>{
+  const db=new LocalDatabase('native-csv-'+crypto.randomUUID());
+  try {
+    const vault=await LocalVault.open(db,sql,migrations,phrase,true);
+    assert.equal((await send(vault,'/commands',{accounts:[account],events:[]},0)).status,200);
+    const {document,bytes,currencySource}=await prepareEvidenceFile(
+      new File([readFileSync('tests/fixtures/monthly/posb.csv')],'bank.csv'),at);
+    assert.ok(document&&currencySource);
+    const {bindBankExport}=await import('../src/finance/documents/bank-csv.ts');
+    const draft=bindBankExport(document,currencySource,'SGD');
+    draft.rows![0].amount='-1';
+    const body={document:draft,batch:'cash',bytes:base64(new Uint8Array(bytes)),mime:'text/csv'};
+    assert.equal((await send(vault,'/evidence/stage',body,1)).status,422);
+    const staged=await send(vault,'/evidence/stage',{...body,account:account.id},1);
+    assert.equal(staged.status,200,await staged.text());
+    const result=await send(vault,'/evidence/action',{action:'confirm',id:'cash'},2);
+    assert.equal(result.status,200,await result.text());
+    const packet=await vault.exportPacket();
+    assert.equal(packet.book.events.length,3);
+    const {balancesOn}=await import('../src/finance/journal.ts');
+    assert.equal(balancesOn(packet.book).get(account.id),34935n);
+    assert.equal((await send(vault,'/evidence/stage',{...body,account:account.id,batch:'copy'},3)).status,409);
+  } finally {await db.delete();}
+});

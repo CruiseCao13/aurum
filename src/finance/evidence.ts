@@ -1,3 +1,4 @@
+import {bankExport,bindBankExport,type BankExport} from './documents/bank-csv.ts';
 import {assertMapping,manualParser,mappingProof} from './manual-mapping.ts';
 import {csvStructure,pdfStructure,type ImportTrace} from './import-diagnostics.ts';
 import {watchlistSchema} from './security-search.ts';
@@ -168,7 +169,7 @@ async function beforeDeadline<T>(work:Promise<T>,ms:number,code:string) {
 
 export async function prepareEvidenceFile(file:EvidenceFile,at:string,step:(step:EvidenceReadStep)=>void=()=>{},
   known:ReadonlySet<string>=new Set(),ocr?:EvidenceScan,trace?:ImportTrace,capture?:(rows:string[][])=>void,
-  requestPassword?:RequestPdfPassword):Promise<{bytes:ArrayBuffer;digest:string;document:EvidenceDocument|null;scan?:ScanPreview;reason?:PdfReviewReason}> {
+  requestPassword?:RequestPdfPassword):Promise<{bytes:ArrayBuffer;digest:string;document:EvidenceDocument|null;scan?:ScanPreview;reason?:PdfReviewReason;currencySource?:BankExport}> {
   if (!file.size || file.size > maxEvidenceFile) throw new EvidenceReadError('file_size');
   step('read');
   let bytes:ArrayBuffer;
@@ -176,6 +177,7 @@ export async function prepareEvidenceFile(file:EvidenceFile,at:string,step:(step
   catch(error) {throw error instanceof EvidenceReadError?error:new EvidenceReadError('file_read_failed');}
   if (bytes.byteLength !== file.size) throw new EvidenceReadError('file_read_failed');
   if(trace) trace.bytesRead=true;
+  let currencySource:BankExport|undefined;
   const digest=await fileDigest(bytes);
   if (known.has(digest)) return {bytes,digest,document:null};
   try {
@@ -254,8 +256,11 @@ export async function prepareEvidenceFile(file:EvidenceFile,at:string,step:(step
       } else if (text.startsWith(bankHeader)) {
         document = {...base,format:'csv',parser:'aurum-bank-v1',status:'parsed',rows:bankRows(text)};
       } else if (/\.csv$/i.test(file.name)) {
-        if(!capture) throw new Error('invalidEvidence');
         document={...base,format:'csv',parser:'none',status:'unsupported'};
+        const native=await bankExport(text,digest).catch(()=>undefined);
+        if(native?.currency) document=bindBankExport(document,native,native.currency);
+        else if(native) currencySource=native;
+        else if(!capture) throw new Error('invalidEvidence');
       } else document = {...base,format:'unsupported',parser:'none',status:'unsupported'};
     }
     if(scan?.status==='read'&&document.status==='unsupported') {
@@ -263,7 +268,7 @@ export async function prepareEvidenceFile(file:EvidenceFile,at:string,step:(step
       const parsed=await extractScan(scan.summary.lines);
       if(parsed) document={...document,...parsed,extraction:'ocr',status:'parsed'};
     }
-    return {bytes,digest,document:documentSchema.parse(document),scan,reason};
+    return {bytes,digest,document:documentSchema.parse(document),scan,reason,currencySource};
   } catch(error) {
     throw error instanceof EvidenceReadError?error:new EvidenceReadError('file_layout_invalid');
   }

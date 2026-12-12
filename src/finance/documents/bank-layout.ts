@@ -1,3 +1,4 @@
+import {classify,statementDescription,accountAlias} from './bank-common.ts';
 import {currencies,isDate,type Currency} from '../../core.ts';
 import {geometryBankParser,type BankRow} from '../evidence.ts';
 import type {ExtractedDocument} from './bank.ts';
@@ -16,11 +17,6 @@ const footer=/^(?:messages? for|end of (?:statement|transactions?)|page \d+(?: o
 // Ported from Seah Ying Cong's MIT-licensed bank_statement_parser: a continuation
 // ends at a non-transaction marker. Preserve dates and balance cells separately.
 const descriptionBoundary=/^(?:sub-total|subtotal|total|new transactions)\b/i;
-function statementDescription(value:string) {
-  return value.normalize('NFKC').replace(/[\p{Cc}\p{Cf}]/gu,' ').trim().replace(/\s+/g,' ')
-    .replace(/\b(?:\d[ -]?){12,19}\b/g,'[redacted]').slice(0,180);
-}
-
 function headingRole(label:string):Role|undefined {
   const cleaned=label.normalize('NFKC').toLowerCase().replace(/\p{Script=Han}/gu,'').replace(/\([^)]*\)/g,'').replace(/[：:.]/g,'').trim();
   if(/^(?:transaction|transac\w*)(?: ?date)?$/.test(cleaned)) return 'activity';
@@ -177,16 +173,6 @@ function statementRange(lines:TextLine[]):Range {
   return {from:to.slice(0,7)+'-01',to};
 }
 
-function classify(description:string,signed:bigint):BankRow['type'] {
-  if(signed>0n&&/^(?:(?:GIRO|IBG|GIRO CREDIT|INWARD GIRO)[ :/-]+)?(?:SALARY|PAYROLL|WAGES|SALA)\b/i.test(description)) return 'salary';
-  if(signed>0n&&/^INTEREST(?: EARNED| CREDIT)?\b/i.test(description)) return 'interest';
-  if(signed>0n&&/^(?:DEBIT )?CARD REFUND\b/i.test(description)) return 'refund';
-  if(signed<0n&&/^(?:POINT[ -]OF[ -]SALE|POS PURCHASE|(?:DEBIT )?CARD PURCHASE|NETS PURCHASE)\b/i.test(description)) return 'expense';
-  if(signed<0n&&/^(?:MONTHLY )?(?:ACCOUNT FEE|SERVICE CHARGE|BANK CHARGE)\b/i.test(description)) return 'fee';
-  if(/^(?:INTERNAL TRANSFER|TRANSFER(?: TO| FROM)?|FAST TRANSFER|FUNDS TRANSFER|INTERBANK TRANSFER)\b/i.test(description)) return 'transfer';
-  return 'unknown';
-}
-
 export function geometryBankStatement(lines:TextLine[]):ExtractedDocument {
   const whole=lines.map(lineText);
   const imprint=lines.filter(line=>line.page===1).slice(0,26).flatMap(line=>line.cells.map(item=>item.text));
@@ -334,7 +320,6 @@ export function geometryBankStatement(lines:TextLine[]):ExtractedDocument {
 export async function protectBankAccount(result:ExtractedDocument) {
   if(result.parser!==geometryBankParser||!result.report) return result;
   const {account,institution}=result.report;
-  const hash=new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(institution.replace(/^POSB$/,'DBS')+':'+account)));
-  const alias='pdf-'+Array.from(hash.slice(0,12),part=>part.toString(16).padStart(2,'0')).join('');
+  const alias=await accountAlias(institution,account);
   return {...result,report:{...result.report,account:alias},rows:result.rows?.map(row=>({...row,account:alias}))};
 }
