@@ -75,3 +75,32 @@ export function BrokerStatementReview({doc,chart,tr,value,onChange,rules=[]}:{do
     </details>)}
   </div>;
 }
+
+export function BrokerActivity({doc,tr,format,masked}:{doc:EvidenceDocument;tr:Translate;masked:boolean;
+  format:(value:bigint,currency:import('./core.ts').Currency)=>string}) {
+  return <>{brokerStatements(doc).map(statement=><div key={statement.account}>
+    <small>{statement.from} – {statement.to} · {statement.broker} · {statement.account}</small>
+    {statement.cash?.map(section=><div className="statement-summary" key={section.currency}>
+      <dl><div><dt>{tr('Opening cash','期初现金')}</dt><dd>{format(BigInt(section.opening),section.currency)}</dd></div>
+        <div><dt>{tr('Closing cash','期末现金')}</dt><dd>{format(BigInt(section.closing),section.currency)}</dd></div></dl>
+    </div>)}
+    {!!statement.fills.length&&<details className="unified-evidence-row">
+      <summary>{tr('Trades','成交明细')} · {statement.fills.length}</summary>
+      <ul className="statement-lines">{statement.fills.map(fill=><li key={fill.locator}>
+        <time>{fill.activity.date} · {fill.side==='buy'?tr('Buy','买入'):tr('Sell','卖出')} · {fill.symbol}</time>
+        <span>{masked?'••••':fill.quantity+' × '+fill.currency+' '+fill.price}</span>
+        <small>{tr('Fees','费用')} · {format(BigInt(fill.fee),fill.currency)}</small>
+      </li>)}</ul>
+    </details>}
+    {!!statement.positions.length&&<details className="unified-evidence-row">
+      <summary>{tr('Statement positions','账单持仓')} · {statement.positions.length}</summary>
+      <ul className="statement-lines">{statement.positions.map(position=><li key={position.locator}>
+        <span>{position.symbol} · {masked?'••••':position.opening+' → '+position.closing}</span>
+        <strong>{format(BigInt(position.marketValue),position.currency)}</strong>
+      </li>)}</ul>
+    </details>}
+    {!statement.cash?.length&&<p className="muted">
+      {tr('Holdings evidence only. Cash postings require a matching settlement table.','仅作持仓凭证。需要对应的现金结算明细才能记入现金账本。')}
+    </p>}
+  </div>)}</>;
+}

@@ -149,6 +149,8 @@ export async function postBrokerBatch(book:Book,evidence:Evidence,batchId:string
           if(event.trade!.side==='buy') lots.push({quantity:qty(event.trade!.quantity),cost:BigInt(posting.units)});
           else consume(lots,qty(event.trade!.quantity));
         }
+        const mark=statement.positions.find(item=>item.symbol===fill.symbol&&item.currency===cash.currency);
+        requireProof(mark&&lots.reduce((sum,lot)=>sum+lot.quantity,0n)===qty(mark.opening),'broker_cost_unavailable');
         state.set(positionId,{position,lots});if(!accountIndex.has(positionId)) accounts.set(positionId,position);
       }
       const {position,lots}=state.get(positionId)!;

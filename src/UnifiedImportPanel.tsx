@@ -8,7 +8,7 @@ import {ManualStatementMapping} from './ManualStatementMapping.tsx';
 import type {MappingInput} from './finance/manual-mapping.ts';
 import {BankFieldReview,canCorrectBank} from './BankFieldReview.tsx';
 import {correctBankRows,type BankEdits} from './finance/bank-corrections.ts';
-import {BrokerStatementReview,brokerSelection,brokerTargets,emptyBrokerChoice,type BrokerChoice} from './BrokerStatementReview.tsx';
+import {BrokerActivity,BrokerStatementReview,brokerSelection,brokerTargets,emptyBrokerChoice,type BrokerChoice} from './BrokerStatementReview.tsx';
 import {LedgerOriginal} from './LedgerOriginal.tsx';
 import {CheckCircle2,FileText,Upload} from 'lucide-react';
 import {useEffect,useRef,useState,type ChangeEvent} from 'react';
@@ -38,7 +38,7 @@ const encode=(buffer:ArrayBuffer)=>{
 };
 const mimes:Record<string,string>={pdf:'application/pdf',csv:'text/csv',json:'application/json',png:'image/png',jpg:'image/jpeg',jpeg:'image/jpeg'};
 
-export function UnifiedImportPanel({revision,refresh,zh,format,chart,newAccount,openStatus}:{revision:number;refresh:()=>Promise<void>;zh:boolean;format:(n:bigint,c:Currency)=>string;chart:JournalAccount[];newAccount?:()=>void;openStatus:()=>void}) {
+export function UnifiedImportPanel({revision,masked=false,refresh,zh,format,chart,newAccount,openStatus}:{revision:number;masked?:boolean;refresh:()=>Promise<void>;zh:boolean;format:(n:bigint,c:Currency)=>string;chart:JournalAccount[];newAccount?:()=>void;openStatus:()=>void}) {
   const [context,setContext]=useState<ReviewView|null>(null);
   const [skipSuggestions,setSkipSuggestions]=useState<Record<string,boolean>>({});
   const [ruleSelection,setRuleSelection]=useState<Record<string,string[]>>({});
@@ -546,6 +546,7 @@ export function UnifiedImportPanel({revision,refresh,zh,format,chart,newAccount,
           (draft.doc.wealth?'OCBC':draft.doc.format==='image'?tr('Image original','图片原件'):tr('Layout not recognized','未识别版式'))}
           {draft.doc.rows?.length?' · '+draft.doc.rows.length+tr(' transactions',' 笔交易'):''}</small>
         <StatementSummary doc={preview(draft)} format={format} tr={tr}/>
+        {draft.doc.brokerage&&<BrokerActivity doc={draft.doc} format={format} tr={tr} masked={masked}/>}
         {draft.doc.payroll&&<PayrollDetails slip={draft.doc.payroll.slip} tr={tr} format={format}/>}
         {confirmed.has(draft.doc.id)&&context?.originals.includes(draft.doc.id)&&draft.doc.status==='parsed'&&
           context.evidence.documents.some(doc=>doc.id===draft.doc.id&&doc.status==='parsed')&&
@@ -647,6 +648,7 @@ export function UnifiedImportPanel({revision,refresh,zh,format,chart,newAccount,
                 tr((doc.rows?.length??0)+' extracted transaction rows','提取 '+(doc.rows?.length??0)+' 笔交易'):
                 doc.format==='image'?tr('Image original. No transaction will be created.','图片原件，不会生成流水。'):tr('Needs manual review','需人工核对')}</p>
               {doc.exchange?.issue?.length? <p className="finance-note">{doc.exchange.issue.map(code=>exchangeIssue(code,tr)).join(' · ')}</p>:null}
+              {doc.brokerage&&<BrokerActivity doc={doc} format={format} tr={tr} masked={masked}/>}
               {doc.payroll&&!doc.exchange?.payrollDetail&&<PayrollDetails slip={doc.payroll.slip} format={format} tr={tr}
                 linked={context.evidence.links.some(link=>link.document===doc.id&&link.locator==='P1')}/>}
               {doc.exchange?.payrollDetail&&<details className="unified-evidence-row">
@@ -664,7 +666,7 @@ export function UnifiedImportPanel({revision,refresh,zh,format,chart,newAccount,
               {canMap&&!drafts.some(draft=>draft.id===batch.id)&&showMapper(batch.id,doc)}
               {doc.mappingProof&&<p className="muted">{doc.mappingProof.grade==='format'?tr('Format only · no balance check','仅格式校验 · 未对账'):
                 doc.mappingProof.grade==='totals'?tr('Totals and count checked','合计与笔数校验通过'):tr('Printed balances checked','原件余额检查通过')}</p>}
-              {!doc.mappingProof&&doc.rows?.length&&!doc.report&&<p className="muted">{tr('Format only · no balance check','仅格式校验 · 未对账')}</p>}
+              {!doc.mappingProof&&doc.parser!=='broker-booked-v1'&&doc.rows?.length&&!doc.report&&<p className="muted">{tr('Format only · no balance check','仅格式校验 · 未对账')}</p>}
               {batch.status==='pending'&&!drafts.some(draft=>draft.id===batch.id)&&bankReview(batch.id,doc)}
               {batch.status==='pending'&&!drafts.some(draft=>draft.id===batch.id)&&overlapReview(doc.id)}
               {!!doc.bankCorrections?.length&&<details className="unified-evidence-row">

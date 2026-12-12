@@ -402,7 +402,7 @@ export function IncrementalWorkspace({demo,local}:{demo:(exit:()=>void)=>ReactNo
         </>}
         {tab==='capture'&&<>
           <button className="panel capture-choice" aria-label={tr('Manual entry','手动记账')} onClick={()=>open('entry')}><span className="visual-icon"><NotebookPen size={21}/></span><span><strong>{tr('Manual entry','手动记账')}</strong><small>{tr('Income, spending and transfers','收入、支出及转账')}</small></span><ChevronRight size={18}/></button>
-          <UnifiedImportPanel revision={view.revision} refresh={refresh} zh={zh} format={format} chart={chart}
+          <UnifiedImportPanel masked={prefs.masked} revision={view.revision} refresh={refresh} zh={zh} format={format} chart={chart}
             newAccount={()=>open('account')} openStatus={()=>{setOpenReadiness(true);navigate('settings');}}/>
         </>}
         {tab==='markets'&&<WorkspaceMarkets tr={tr} masked={prefs.masked} format={format} legacyWatchlist={prefs.watchlist} clearLegacyWatchlist={()=>changePrefs({watchlist:[]})} refresh={refresh}

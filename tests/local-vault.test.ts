@@ -821,3 +821,53 @@ test('native CSV re-parses the original before binding the selected wallet and s
     assert.equal((await send(vault,'/evidence/stage',{...body,account:account.id,batch:'copy'},3)).status,409);
   } finally {await db.delete();}
 });
+
+test('bank and broker exports settle both funding legs, buys and a partial sale without spending twice',async()=>{
+  const {balancesOn}=await import('../src/finance/journal.ts');
+  for(const issuer of ['Tiger','Moomoo']) {
+    const db=new LocalDatabase('monthly-portfolio-'+crypto.randomUUID());
+    try {
+      const vault=await LocalVault.open(db,sql,migrations,phrase,true);
+      const bank={...account,currency:'USD' as const,profile:{kind:'bank' as const}};
+      const wallet={...bank,id:accountKey('broker'),profile:{kind:'investment' as const,institution:issuer},
+        ownership:{...account.ownership,purpose:'investment'}};
+      const equity=systemAccount('equity','USD','opening');
+      const opening=pair({id:'initial',posted:'2026-09-30',recordedAt:at,sourceKeys:[]},'opening',bank,equity,50000n);
+      assert.equal((await send(vault,'/commands',{accounts:[bank,wallet,equity],events:[opening]},0)).status,200);
+      const brokerLabel=issuer==='Tiger'?'Tiger Brokers':'Moomoo';
+      const csv=['Account Details For:,DBS Savings Account 000-000000-0','Currency:,USD',
+        'Transaction Date,Reference,Debit Amount,Credit Amount,Transaction Ref1,Transaction Ref2,Transaction Ref3',
+        '20 Oct 2026,REC,,40.00,FAST TRANSFER FROM '+brokerLabel+',,',
+        '05 Oct 2026,PAY,400.00,,FAST TRANSFER TO '+brokerLabel+',,'].join('\n');
+      const bankFile=new File([csv],'dbs.csv');
+      const brokerFile=new File([readFileSync('tests/fixtures/monthly/'+issuer.toLowerCase()+'-trades.pdf')],'trades.pdf');
+      let revision=1;
+      for(const file of issuer==='Tiger'?[bankFile,brokerFile]:[brokerFile,bankFile]) {
+        const {document,bytes}=await prepareEvidenceFile(file,at);
+        const isBank=file===bankFile;
+        assert.ok(document);
+        const body={batch:file.name,document,mime:isBank?'text/csv':'application/pdf',
+          bytes:base64(new Uint8Array(bytes)),account:isBank?bank.id:undefined};
+        const staged=await send(vault,'/evidence/stage',body,revision++);
+        assert.equal(staged.status,200,await staged.text());
+        const action=isBank?{action:'confirm',id:file.name}:{action:'confirm-broker',id:file.name,
+          mappings:[{statement:document.brokerage!.account,currency:'USD',wallet:wallet.id}]};
+        const result=await send(vault,'/evidence/action',action,revision++);
+        assert.equal(result.status,200,await result.text());
+      }
+      const packet=await vault.exportPacket();
+      assert.equal(balancesOn(packet.book).get(bank.id),14000n);
+      assert.equal(balancesOn(packet.book).get(wallet.id),26850n);
+      assert.equal(packet.book.events.filter(item=>item.trade).length,2);
+      const review=await (await send(vault,'/evidence')).json();
+      assert.equal(review.transfers.matched.length,2);
+      assert.equal(review.exceptions.length,0);
+      const report=await (await send(vault,'/reports?from=2026-10-01&to=2026-10-31')).json();
+      const usd=report.currencies.find((row:{currency:string})=>row.currency==='USD');
+      assert.deepEqual([usd.income,usd.expenses],['0','0']);
+      const [position]=report.brokerage;
+      assert.deepEqual([position.symbol,position.quantity,position.marketValue,position.cost,position.realized],
+        ['DEMO.ETF','1','11200','10050','900']);
+    } finally {await db.delete();}
+  }
+});
