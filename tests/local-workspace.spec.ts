@@ -484,3 +484,47 @@ test('batch purchase review edits repeated merchants once and can undo without p
   await expect(choice).toHaveValue('');
   expect(await page.evaluate(()=>document.documentElement.scrollWidth-document.documentElement.clientWidth)).toBe(0);
 });
+
+test('cross-bank candidates show both sides before posting and need explicit pairing',async({page})=>{
+  test.setTimeout(90000);
+  await page.goto('/?ledger=local');
+  await page.getByLabel('Ledger password',{exact:true}).fill(password);
+  await page.getByLabel('Repeat ledger password').fill(password);
+  await page.getByRole('button',{name:'Create private ledger'}).click();
+  const dialog=page.getByRole('dialog');
+  for(const account of ['Test sender','Test receiver']) {
+    if(account==='Test receiver') await nav(page,'Assets');
+    await page.getByRole('button',{name:account==='Test sender'?'Add your first account':'Add account',exact:true}).first().click();
+    await dialog.getByLabel('Account name').fill(account);
+    await dialog.getByRole('button',{name:'Save account'}).click();
+    await expect(dialog).toHaveCount(0);
+  }
+  await nav(page,'Capture');
+  const makeFile=(name:string,rows:string[])=>({name,mimeType:'text/csv',buffer:Buffer.from([bankHeader,...rows].join('\n'))});
+  const extra=Array.from({length:16},(_,i)=>'POSB,wallet-a,MISC-'+i+',2025-12-30,2025-12-30,,SGD,-0.01,unknown,TEST EXTRA '+i+',,');
+  await page.getByLabel('Choose files',{exact:true}).setInputFiles([
+    makeFile('from.csv',[...extra,'POSB,wallet-a,OUT,2025-12-31,2025-12-31,,SGD,-10.00,transfer,FAST TRANSFER OUT,,']),
+    makeFile('to.csv',['OCBC,wallet-b,IN,2026-01-02,2026-01-02,,SGD,10.00,transfer,INCOMING TRANSFER,,'])
+  ]);
+  for(const [file,account] of [['from.csv','Test sender'],['to.csv','Test receiver']]) {
+    await page.locator('.draft-file').filter({hasText:file}).getByLabel('Statement account').selectOption({label:account+' · SGD'});
+  }
+  const hint=page.locator('.transfer-candidates');
+  await hint.getByText(/Possible transfers before import/).click();
+  await expect(hint).toContainText('Days until receipt · 2');
+  await expect(hint).toContainText('Test receiver');
+  await expect(hint.getByRole('button')).toHaveCount(0);
+  await page.getByRole('button',{name:'Confirm import',exact:true}).click();
+  await expect(page.locator('.statement-status')).toContainText('Confirmed statements: 2');
+  await page.getByLabel('Review type').selectOption('unknown');
+  await expect(page.getByText('Matching entries · 16')).toBeVisible();
+  await page.getByLabel('Search date, account or description').fill('EXTRA 13');
+  await expect(page.getByText('Matching entries · 1',{exact:true})).toBeVisible();
+  await hint.getByText(/Review transfer candidates/).click();
+  await hint.getByRole('button',{name:'Confirm this pair'}).click();
+  await expect(page.locator('.statement-status')).toContainText('Ledger updated.');
+  await expect(hint).toHaveCount(0);
+  await page.getByText('Transfer matches',{exact:true}).click();
+  await expect(page.getByRole('button',{name:'Undo this match'})).toBeVisible();
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth-document.documentElement.clientWidth)).toBe(0);
+});
