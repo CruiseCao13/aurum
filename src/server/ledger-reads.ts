@@ -1,3 +1,4 @@
+import {accountHistory,cashAccount,entryBalances,type BalanceHistory,type Coverage,type ChartHistory} from '../finance/balance-history.ts';
 import {attributeSecurity} from '../finance/investment-attribution.ts';
 import {datedMarketData,type MarketObservation} from '../finance/market-history.ts';
 import {z} from 'zod';
@@ -69,29 +70,57 @@ export class LedgerReads {
       return {id:item.id,date:item.date,currency,net:missing.length?null:String(calculated.total),missing};
     });
   }
-  async wealthHistory(currency:Currency,range:WealthRange,today=singaporeDate()) {
+  async wealthHistory(currency:Currency,range:WealthRange,today=singaporeDate(),includeBalances=false):Promise<ChartHistory> {
     const before=await this.ledger.assertReadable();
     const session=this.storage.withSession('first-primary');
     const chart=(await session.prepare('SELECT payload FROM ledger_chart ORDER BY id').all<{payload:string}>()).results
       .map(row=>JSON.parse(row.payload) as JournalAccount)
       .filter(row=>!row.componentOf&&row.ownership?.scope!=='excluded'&&['asset','liability','transit','suspense'].includes(row.role));
     const history=dailyWealth(chart,currency,today,range);
+    const wallets=includeBalances?chart.filter(cashAccount):[];
+    const balances=new Map(wallets.map(item=>[item.id,[] as DailyPosting[]]));
     const accounts=JSON.stringify(chart.map(row=>row.id));
     let account='',day='';
     if(chart.length) for(;;) {
       const page=(await session.prepare(`SELECT account,day,units FROM ledger_day WHERE (day,account)>(?,?)
         AND day<=? AND account IN (SELECT value FROM json_each(?)) ORDER BY day,account LIMIT 1024`)
         .bind(day,account,today,accounts).all<DailyPosting>()).results;
-      for(const row of page) history.add(row);
+      for(const row of page) {
+        history.add(row);
+        balances.get(row.account)?.push(row);
+      }
       if(page.length<1024) break;
       ({account,day}=page.at(-1)!);
     }
-    const result=await this.exchangeCoverage(history.finish(),chart);
+    const spans=new Map<string,Coverage[]>();
+    const result:ChartHistory=await this.exchangeCoverage(history.finish(),chart,spans);
+    if(includeBalances) {
+      result.balances=wallets.flatMap(item=>accountHistory(item,balances.get(item.id)!,today,spans.get(item.id.slice(8)))??[]);
+      await this.addEntryBalances(result.balances);
+    }
     if((await this.ledger.assertReadable()).revision!==before.revision) throw new HttpError(409,'revision_conflict');
     return result;
   }
 
-  private async exchangeCoverage(history:WealthHistory,chart:JournalAccount[]) {
+  private async addEntryBalances(lines:BalanceHistory[]) {
+    const ids=lines.filter(line=>!line.statement&&line.points.length===1).map(line=>line.account);
+    if(!ids.length) return;
+    const rows=await this.storage.withSession('first-primary').prepare(`SELECT l.account, e.posted AS day, p.value->>'$.units' AS units
+      FROM ledger_line l JOIN ledger_event e ON e.seq=l.seq, json_each(e.payload,'$.postings') p
+      WHERE l.account IN (SELECT value FROM json_each(?)) AND p.value->>'$.account'=l.account
+        AND e.reverses IS NULL AND NOT EXISTS(SELECT 1 FROM ledger_event r WHERE r.reverses=e.id)
+      ORDER BY e.seq LIMIT 1001`).bind(JSON.stringify(ids)).all<DailyPosting>();
+    // An incomplete event list must never be plotted as a whole day.
+    if(rows.results.length>1000) return;
+    const changes=new Map(ids.map(id=>[id,[] as DailyPosting[]]));
+    for(const row of rows.results) changes.get(row.account)?.push(row);
+    for(const line of lines) {
+      const entries=entryBalances(line,changes.get(line.account)??[]);
+      if(entries) line.entries=entries;
+    }
+  }
+
+  private async exchangeCoverage(history:WealthHistory,chart:JournalAccount[],spans:Map<string,Coverage[]>) {
     if(!history.points.length) return history;
     const evidence=await new UnifiedEvidence(this.storage,this.ledger).evidence();
     const confirmed=new Set(evidence.batches.filter(batch=>batch.status==='confirmed').flatMap(batch=>batch.documents));
@@ -99,7 +128,6 @@ export class LedgerReads {
     const sources=evidence.documents.filter(doc=>(doc.exchange||doc.parser==='sg-bank-columns-v2')&&doc.report&&accounts.has('account/'+doc.report.account)&&confirmed.has(doc.id));
     if(!sources.length) return history;
     const checked=await this.ledger.evidenceBalances(sources);
-    const spans=new Map<string,Array<{from:string;to:string}>>();
     for(const doc of sources) {
       const report=doc.report!;
       const checks=checked.get(doc.id);

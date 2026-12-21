@@ -871,3 +871,41 @@ test('bank and broker exports settle both funding legs, buys and a partial sale 
     } finally {await db.delete();}
   }
 });
+
+test('confirmed old bank PDF with transfers has a native balance history even with no recent net points',async()=>{
+  const db=new LocalDatabase('chart-'+crypto.randomUUID());
+  try {
+    const vault=await LocalVault.open(db,sql,migrations,phrase,true);
+    assert.equal((await send(vault,'/commands',{accounts:[account],events:[]},0)).status,200);
+    const bytes=readFileSync('tests/fixtures/dbs-recovery/payroll-deposits.pdf');
+    const {document}=await prepareEvidenceFile(new File([bytes],'bank.pdf'),at);
+    const get=async(query:string)=>await (await send(vault,'/wealth-history?currency=SGD&'+query)).json();
+    const opt='range=ALL&include=balances';
+    const staged=await send(vault,'/evidence/stage',{batch:'batch',account:account.id,document,bytes:base64(bytes),mime:'application/pdf'},1);
+    assert.equal(staged.status,200,await staged.text());
+    assert.deepEqual((await get(opt)).balances,[]);
+    const confirmed=await send(vault,'/evidence/action',{action:'confirm',id:'batch',includeOpening:true},2);
+    assert.equal(confirmed.status,200,await confirmed.text());
+    const legacy=await get('range=ALL');
+    const full=await get(opt);
+    assert.equal(legacy.balances,undefined);
+    assert.deepEqual(legacy.points,full.points);
+    assert.equal(legacy.points.at(-1).net,null);
+    assert.deepEqual(await get(''),(await get('range=1M')).points);
+    assert.equal(full.balances.length,1);
+    const series=full.balances[0];
+    assert.equal(series.statement,true);
+    assert.equal(series.account,account.id);
+    assert.deepEqual(series.points[0],{date:'2025-06-30',balance:'80000'});
+    assert.deepEqual(series.points.at(-1),{date:'2025-07-31',balance:'279850'});
+    const amounts=new Map<string,string>();
+    let units=BigInt(document!.report!.opening);
+    for(const row of document!.rows!) {
+      units+=BigInt(row.amount);
+      amounts.set(row.posted,String(units));
+    }
+    for(const [date,balance] of amounts)
+      assert.equal(series.points.find((p:{date:string})=>p.date===date)?.balance,balance);
+    assert.equal((await send(vault,'/overview?month=2025-07')).status,200);
+  } finally {await db.delete();}
+});

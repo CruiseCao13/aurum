@@ -171,7 +171,8 @@ export async function ledgerApi(request:Request,path:string,storage:LedgerStorag
     if(path==='/snapshots') return json(await reads.snapshots(currency));
     const period=(query.get('range')??'1M') as WealthRange;
     if(!wealthRanges.includes(period)) throw new HttpError(400,'invalid_range');
-    const history=await reads.wealthHistory(currency,period);
+    const includeBalances=query.get('include')==='balances'&&period==='ALL';
+    const history=await reads.wealthHistory(currency,period,undefined,includeBalances);
     return json(query.has('range')?history:history.points);
   }
   if(request.method==='GET'&&path==='/reports') {
