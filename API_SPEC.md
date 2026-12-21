@@ -82,3 +82,10 @@ The additive `payroll` array groups credited pay by currency and work month. Eac
 `POST /api/v2/restore/verify` 对加密 ZIP 独立试恢复后返回创建时间、计数及绑定文件摘要的证明。长期数据管理使用 `/api/v2/data/` 下的备份偏好、历史、准备、覆盖和重置接口。覆盖和重置须经过近期签发的 Access 所有者会话、完整安全备份及二次确认。旧空库分段恢复仍支持 `If-Match` 以便续接。
 
 账单的预览确认在前端串接加密暂存和入账两个服务端请求。失败后读取权威修订和批次状态再续接。恢复接口在提交后返回完整性结果 `verified`，以及核验成功时的账本总览。重复提交相同确认令牌复用原收据，防止响应丢失导致二次覆盖。
+
+## Incremental ledger reports and targets
+
+* `GET /api/v2/overview?month=YYYY-MM&include=fx` includes today's dated FX observations when there is a chart. The response and rates use one revision. The month selects movements and does not change the valuation date of the current balances.
+* `GET /api/v2/reports` accepts an inclusive range or a year through the current Singapore year. Supplying `currency` requests a closing book valuation with a date and missing-input reasons. Use `confirmedNet` for original-currency presentation. The legacy `net` is an arithmetic subtotal which may exclude unresolved balances.
+* `POST /api/v2/savings-goals` requires the common write intent, idempotency key and expected revision. Supply `month` as YYYY-MM, `currency` and `target` as a positive string of minor units, or null to stop. A change applies until the next change in that currency. The ledger stores up to 600 changes in backed-up evidence metadata. There is no posting. Monthly savings rows include a target and progress in basis points. A range starting mid-month cannot establish progress for that first month.
+* Linked entries must be handled through evidence review. Ordinary corrections and raw reversal commands cannot silently orphan an imported statement or a verified manual match.

@@ -81,3 +81,9 @@ Parsing remains client-side through the same bounded adapters and is confirmed t
 ## 扫描件核验
 
 Tesseract 的词框在设备内转换为银行解析器的行列坐标。可入账候选需要可信数字、原件币种、日期与方向、完整的每笔原件余额及期初期末对账。独立输入的原件流水笔数和期初、期末余额必须一致，核对记录随原件保存。识别不足的扫描保留文字参考和原件。OCR 不创建独立账本。
+
+## Deposit tables and wallet exports
+
+UOB deposit tables require positive issuer evidence, compatible column geometry, a supported currency and bank reconciliation. A native UOB transaction export requires a running balance. A transaction export alone does not certify a full statement period. Exclude card statements, loan accounts and conflicting issuers. OCR candidates remain subject to review. Support for an extracted layout does not establish coverage of all bank products or real scans.
+
+The UTF-8 Alipay and WeChat Pay CSV adapters require recognized issuer metadata, distinct columns and a CNY cash account at the corresponding provider. Only supported completed transactions funded by the wallet balance are eligible. A nickname alone cannot bind an account. Distinct order IDs survive on the same day even when amounts match. Card-funded payments, ambiguous directions, incomplete orders, refunds and unsupported statuses stay outside the ledger with record numbers and reasons. The server parses original bytes again. Check all exclusions against the original and any funding bank, including partially accepted files. There is no Chinese screenshot or XLSX adapter in this change.
