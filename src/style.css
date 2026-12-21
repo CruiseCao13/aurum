@@ -506,3 +506,9 @@ html[lang=zh-Hans] .finance-heading h1,html[lang=zh-Hans] .section-heading h2 {l
 .purchase-group ul {padding-inline-start:1rem}
 .purchase-group li {margin-block:.7rem}
 .purchase-group summary,.purchase-group strong {font-variant-numeric:tabular-nums}
+
+.private-wealth-chart .wealth-fill {stroke:none}
+.private-wealth-chart .wealth-line {stroke-width:2.25}
+.wealth-source {display:block;width:100%;max-width:100%;min-height:44px;margin-top:.3rem;background:var(--field);color:var(--ink);border:1px solid transparent;font-size:1rem;font-weight:600;text-overflow:ellipsis}
+.wealth-chart-label time small {display:block;text-align:end}
+.wealth-caption p {margin:.45rem 0 0}

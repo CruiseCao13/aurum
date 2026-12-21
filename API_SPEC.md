@@ -71,6 +71,10 @@ The additive `payroll` array groups credited pay by currency and work month. Eac
 
 `GET /api/v2/wealth-history?currency=SGD&range=1M` 返回 `{from,to,points:[{date,net}]}`。周期为 `1W`、`1M`、`3M`、`6M`、`YTD`、`1Y`、`ALL`。服务端按新加坡账本日期读取每日余额变动，`net` 为整数最小币种单位或 `null`。同一天只保留日终值。入账日期间没有余额变动时，可沿用前一日的账面余额。首个记录之前留空，缺少汇率、已知期初日期或归属的日期返回 `null`。旧客户端省略 `range` 时继续收到数组。经核验的旧快照仍可在财报查看。
 
+同一接口传入 `range=ALL&include=balances` 时，响应额外包含 `balances`。每个序列包含 `account`、原币 `currency`、是否按账单核对的 `statement` 和 `points: [{date,balance}]`。余额按原币最小单位以十进制整数字符串表示。仅限计入账本、未归档、本人全额拥有的银行、储蓄与现金账户。各账户独立检查账期，缺口用 `null` 断开。若最后一个已核对账期后还有入账，`lastStatementEnd` 给出该账期末日，之后仅列实际入账日的未核对账面余额。净资产序列仍执行原有校验。
+
+无账单覆盖限制且只有一个入账日的账户可额外返回 `entries`，按入账顺序列出各笔后的余额。只计有效、未冲销的分录，最后一笔必须与日终余额相符。单次请求中候选账户的明细合计超过 1,000 条时仅返回日终序列。
+
 加密上传和备份发生配置故障时，错误响应可带固定诊断代码 `detail`。主动诊断 `POST /api/v2/readiness` 需要现有 Access 所有者验证和同源保护。探针使用合成数据检查密钥及 R2 读写。
 
 `POST /api/v2/archives` 可接受标准 UUID v4 的 `Idempotency-Key`，会复用同一加密归档头。逐段 `PUT`/ `GET` 保持原有顺序。客户端在内存续接，同一会话可以恢复网络中断，下载的 ZIP 使用现有 `.ae1` 段布局。授权和访问限制保持不变。

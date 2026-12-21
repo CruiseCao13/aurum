@@ -44,3 +44,13 @@ test('multiple same-day entries must reproduce the closing balance to produce a 
   assert.equal(entryBalances(line,[entry(today,'200'),entry(today,'-51')]),undefined);
   assert.equal(entryBalances(line,[entry('','200'),entry(today,'-50')]),undefined);
 });
+
+test('entries after the last statement are marked as ledger-only and leave intervening days unknown',()=>{
+  const confirmed=[{from:'2026-01-01',to:'2026-01-31'}];
+  const line=accountHistory(bank,[entry('2026-01-09','100'),entry('2026-03-12','20'),entry('2026-04-10','-10')],today,confirmed)!;
+  assert.equal(line.lastStatementEnd,'2026-01-31');
+  assert.deepEqual(line.points.slice(-5),[
+    {date:'2026-01-31',balance:'100'},{date:'2026-02-01',balance:null},
+    {date:'2026-03-12',balance:'120'},{date:'2026-03-13',balance:null},{date:'2026-04-10',balance:'110'}
+  ]);
+});

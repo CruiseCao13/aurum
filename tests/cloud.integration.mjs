@@ -296,6 +296,16 @@ test('D1 Worker authentication, migration, guarded batches, replay, recovery and
       await fresh.reload();
       await nav(fresh,'Assets');
       await expect(fresh.locator('main')).toContainText('2,798.50');
+      await nav(fresh,'Overview');
+      const trends=fresh.locator('.private-wealth-chart');
+      await expect(trends).toHaveAttribute('data-series','balance');
+      await trends.getByLabel('Trend source').selectOption({label:'Test payroll bank · SGD'});
+      await expect(trends.locator('.wealth-line')).toBeVisible();
+      await expect(trends.locator('.wealth-chart-label strong')).toContainText('2,798.50');
+      await expect(trends.locator('.wealth-chart-label time')).toHaveAttribute('datetime','2025-07-31');
+      await button(trends,'ALL').click();
+      await trends.getByRole('slider').press('Home');
+      await expect(trends.locator('.wealth-chart-label strong')).toContainText('800.00');
       console.log('Seven-page restricted POSB payroll PDF posted 76 movements, reconciled, replayed and persisted.');
       await fresh.context().close();
       console.log('Five-file monthly import, separate browser profiles, encrypted originals, stable totals and server restart verified.');

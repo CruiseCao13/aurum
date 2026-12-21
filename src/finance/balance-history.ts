@@ -7,6 +7,7 @@ export type BalanceHistory={
   account:string;currency:Currency;statement:boolean;
   points:{date:string;balance:string|null}[];
   entries?:string[];
+  lastStatementEnd?:string;
 };
 export type ChartHistory=WealthHistory&{balances?:BalanceHistory[]};
 
@@ -32,6 +33,7 @@ export function accountHistory(account:JournalAccount,rows:DailyPosting[],today:
   if(undated&&!coverage) daily.push({date:today,net:String(running)});
   if(undated&&coverage) return;
   const points:BalanceHistory['points']=[];
+  let lastStatementEnd:string|undefined;
   if(coverage) {
     // A verified zero opening may not have generated an opening journal entry.
     // Preserve the exact closing day even when no transaction occurred on it.
@@ -52,10 +54,20 @@ export function accountHistory(account:JournalAccount,rows:DailyPosting[],today:
       }
       points.push({date,balance:wealthPointOn(daily,date)?.net??'0'});
     }
+    // Later ledger entries are visible on their posting days only. The
+    // preceding statement cannot establish coverage of the days between.
+    const end=points.at(-1)?.date;
+    if(end) for(const point of daily) {
+      if(point.date<=end) continue;
+      lastStatementEnd=end;
+      const next=dateAt(dayIndex(points.at(-1)!.date)+1);
+      if(next<point.date) points.push({date:next,balance:null});
+      points.push({date:point.date,balance:point.net});
+    }
   } else {
     for(const p of daily) points.push({date:p.date,balance:p.net});
   }
-  return points.length?{account:account.id,currency:account.currency,statement:!!coverage,points}:undefined;
+  return points.length?{account:account.id,currency:account.currency,statement:!!coverage,points,lastStatementEnd}:undefined;
 }
 
 // Never manufacture an intraday time or an initial zero. Each value is the
@@ -100,7 +112,7 @@ export function preferredBalance(history:ChartHistory,currency:Currency) {
   if(history.points.at(-1)?.net!=null&&hasMovement(history.points)) return;
   const candidates=(history.balances??[]).filter(line=>line.entries||hasMovement(balanceWindow(line).points));
   if(!candidates.length&&history.points.some(p=>p.net!==null)) return;
-  const usable=candidates.length?candidates:[...history.balances??[]];
+  const usable=candidates.length?candidates:[...(history.balances??[])];
   return usable.sort((a,b)=>Number(b.currency===currency)-Number(a.currency===currency)||
     b.points.at(-1)!.date.localeCompare(a.points.at(-1)!.date)||b.points.length-a.points.length)[0];
 }

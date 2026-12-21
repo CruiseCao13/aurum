@@ -349,7 +349,7 @@ export function IncrementalWorkspace({demo,local}:{demo:(exit:()=>void)=>ReactNo
           </section>
           {!!wallets.length&&total===null&&!prefs.masked&&<p className="finance-note">{tr('Some balances need classification, ownership confirmation or exchange rates.','部分余额缺少分类、归属或汇率，暂无法汇总。')}</p>}
           {datedBrokerage&&!prefs.masked&&<p className="finance-note">{tr('Broker statement values are dated. View them under Assets or Markets.','券商估值有结单日期，可在资产或市场查看。')}</p>}
-          {!!wallets.length&&!prefs.masked&&<PrivateWealthChart currency={prefs.currency} revision={view.revision} zh={zh} format={format}/>}
+          {!!wallets.length&&!prefs.masked&&<PrivateWealthChart wallets={wallets} currency={prefs.currency} revision={view.revision} zh={zh} format={format}/>}
           {wallets.length?<>
           <section className="finance-section"><div className="section-heading"><h2>{tr('This month','本月收支')}</h2><button className="text-action" onClick={()=>open('report')}>{tr('Personal statement','个人财报')}<ChevronRight size={16}/></button></div>
             <div className="panel cashflow-grid">
