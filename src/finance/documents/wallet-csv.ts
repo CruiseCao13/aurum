@@ -24,6 +24,9 @@ export async function walletExport(lines:string[][]):Promise<BankExport|undefine
   const wechat=meta.some(text=>/^微信支付账单/.test(text));
   const alipay=meta.some(text=>/^支付宝(?:交易|账单)/.test(text));
   if(wechat===alipay) return;
+  // Never reinterpret an explicitly foreign export as CNY.
+  if(meta.some(text=>/^(?:账单)?币种\s*[:：]/.test(text)&&
+    !/^(?:账单)?币种\s*[:：]\s*(?:人民币|CNY|RMB)$/i.test(text))) throw new Error('invalidWalletCurrency');
   const institution=wechat?'WeChat Pay':'Alipay';
   const columns=lines[start].map(field=>field.normalize('NFKC').trim());
   const field=(...options:string[])=>{

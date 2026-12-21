@@ -57,6 +57,7 @@ export async function bankExport(text:string,digest:string):Promise<BankExport|u
   const isDBS=/\b(?:DBS|POSB)\b/i.test(brand);
   const isUOB=/\b(?:UOB|United Overseas Bank)\b/i.test(brand);
   required([isDBS,isOCBC,isUOB].filter(Boolean).length===1&&(isDBS?dbs:isOCBC?ocbc:uob));
+  required(!/\b(?:credit card|card (?:statement|account)|loan (?:statement|account))\b/i.test(brand));
   const institution=isUOB?'UOB':dbs?(/\bPOSB\b/i.test(label)?'POSB':'DBS'):'OCBC';
   const account=await accountAlias(institution,ident(acct!));
   for(const row of meta) {

@@ -24,6 +24,7 @@ test('wallet exports retain same-price orders, isolate external funding and neve
   const invalid=await parse(wechat.replace('￥10.00','￥1O.00').replace('2025-12-30','2025-02-30'));
   assert.equal(invalid.rows?.length,1);
   assert.equal(invalid.paymentReview?.held.length,4);
+  await assert.rejects(parse(wechat.replace('微信昵称','币种：USD\n微信昵称')));
   await assert.rejects(parse(wechat.replace('ORDER002','ORDER001')));
 });
 
@@ -35,6 +36,7 @@ test('UOB CSV recognizes reverse order, validates running balances, rejects cont
   assert.equal(rows?.institution,'UOB');
   assert.deepEqual(rows?.entries.map(item=>[item.posted,item.amount,item.observedBalance]),[
     ['2025-12-31','-600','9400'],['2026-01-02','125','9525']]);
+  await assert.rejects(bankExport(csv.replace('United Overseas Bank','UOB Credit Card Account'),'fixture'));
   await assert.rejects(bankExport(csv.replace('95.25','95.26'),'fixture'));
   await assert.rejects(bankExport(csv.replace('United','OCBC United'),'fixture'));
 });
