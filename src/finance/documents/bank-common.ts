@@ -53,3 +53,10 @@ export function merchantCategory(row:BankRow) {
   if(/\bINSURANCE PREMIUM\b/.test(merchant)) return 'insurance';
   if(/\b(?:DEPARTMENT STORE|ONLINE SHOPPING)\b/.test(merchant)) return 'shopping';
 }
+
+// An identifier may be repeated on a continuation line. Conflicting values
+// must never let the first occurrence authorize an automatic transfer.
+export function transferReference(description:string) {
+  const refs=new Set(Array.from(description.matchAll(/\b(?:transfer\s+)?ref(?:erence)?\s*[:#]\s*([A-Z0-9_.:-]{3,50})(?=\s|$)/gi),m=>m[1]));
+  return refs.size===1?[...refs][0]:undefined;
+}

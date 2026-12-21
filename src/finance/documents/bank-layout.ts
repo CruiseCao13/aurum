@@ -1,5 +1,5 @@
 import {BankDateError,type DateIssue} from './bank-dates.ts';
-import {classify,statementDescription,accountAlias} from './bank-common.ts';
+import {classify,statementDescription,accountAlias,transferReference} from './bank-common.ts';
 import {currencies,isDate,type Currency} from '../../core.ts';
 import {geometryBankParser,type BankRow} from '../evidence.ts';
 import type {ExtractedDocument} from './bank.ts';
@@ -478,12 +478,7 @@ export function geometryBankStatement(lines:TextLine[],confirmDbs=false,
   const discrepancy=closing-opening-deposits+withdrawals;
   if((confirmDbs||uob)&&(!rows.length||!/\d/.test(id)||discrepancy!==0n||mismatch.length||
     rows.some(row=>row.observedBalance===undefined))) throw new Error('invalidStatementBalance');
-  // Some exports place the shared transfer ID on a continuation line.
-  // Conflicting identifiers cannot authorize an automatic match.
-  for(const row of rows) if(row.type==='transfer') {
-    const refs=new Set(Array.from(row.description.matchAll(/\b(?:transfer\s+)?ref(?:erence)?\s*[:#]\s*([A-Z0-9_.:-]{3,50})(?=\s|$)/gi),m=>m[1]));
-    row.transferRef=refs.size===1?[...refs][0]:undefined;
-  }
+  for(const row of rows) if(row.type==='transfer') row.transferRef=transferReference(row.description);
   return {parser:geometryBankParser,rows,reportLocator,statementCheck:{discrepancy:String(discrepancy),mismatch},
     report:{format:'aurum-balance-v1',institution,account:id,currency,...range,opening:String(opening),closing:String(closing)}};
 }

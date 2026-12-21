@@ -2,7 +2,7 @@ import {walletExport,type HeldPayment} from './wallet-csv.ts';
 import Papa from 'papaparse';
 import {currencies,isDate,type Currency} from '../../core.ts';
 import type {BankRow,EvidenceDocument} from '../evidence.ts';
-import {accountAlias,classify,statementDescription} from './bank-common.ts';
+import {accountAlias,classify,statementDescription,transferReference} from './bank-common.ts';
 import {amount,calendar} from './layout.ts';
 
 export const nativeBankParser='sg-bank-csv-v1';
@@ -20,7 +20,6 @@ function day(text:string) {
 const value=(raw:string)=>!raw||raw==='-'||raw==='0'?0n:amount(raw);
 const ident=(raw:string)=>raw.replace(/\s/g,'').toUpperCase();
 const empty=(line:string[])=>line.every(item=>!item);
-const reference=/\b(?:transfer\s+)?ref(?:erence)?\s*[:#]\s*([a-z0-9_.:-]{3,50})(?=\s|$)/i;
 const accountPattern=/(?:^|\s)([0-9*x•][\d*x• -]{5,30})$/i;
 
 // DBS's Reference column is often a repeated transaction code. Treat it as
@@ -98,7 +97,14 @@ export async function bankExport(text:string,digest:string):Promise<BankExport|u
   required(entries.length);
   for(const row of entries) {
     if(row.type==='unknown') row.type=classify(row.description,BigInt(row.amount));
-    if(row.type==='transfer') row.transferRef=reference.exec(row.description)?.[1];
+    if(row.type==='transfer') {
+      row.transferRef=transferReference(row.description);
+      // DBS Ref1 can contain the complete movement label. Only remove
+      // that label when it is exactly the transfer narrative, never a payee.
+      if(dbs&&row.transferRef&&row.counterparty&&
+        /^(?:FAST |PAYNOW |FUNDS |INTERNAL |INTERBANK )?TRANSFER\s+REF(?:ERENCE)?\s*[:#]\s*[A-Z0-9_.:-]{3,50}$/i.test(row.description))
+        delete row.counterparty;
+    }
   }
   const ordered=(rows:Entry[])=>rows.every((item,index)=>!index||item.posted>=rows[index-1].posted&&
     (running<0||BigInt(rows[index-1].observedBalance!)+BigInt(item.amount)===BigInt(item.observedBalance!)));
