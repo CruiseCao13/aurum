@@ -943,3 +943,41 @@ test('dated currency evidence values idle days only on the quoted dates, includi
     assert.ok(current.fx.every((r:{date:string})=>r.date===posted));
   } finally {await db.delete();}
 });
+
+test('Alipay statement is re-read from original bytes and re-exported wallet orders never double a bank-funded purchase',async()=>{
+  const db=new LocalDatabase('wallet-'+crypto.randomUUID());
+  try {
+    const vault=await LocalVault.open(db,sql,migrations,phrase,true);
+    const cash={...account,currency:'CNY',profile:{kind:'cash',institution:'Alipay'}};
+    const bank={...cash,id:accountKey('bank'),profile:{kind:'bank',institution:'OCBC'}};
+    assert.equal((await send(vault,'/commands',{accounts:[cash,bank],events:[]},0)).status,200);
+    const rows=[
+      '支付宝交易记录明细查询','支付宝账号：[synthetic-wallet]',
+      '交易时间,交易分类,交易对方,对方账号,商品说明,收/支,金额,收/付款方式,交易状态,交易订单号,商家订单号,备注',
+      '2025-11-01 10:01:01,餐饮美食,示例,,商品,支出,12.10,余额,交易成功,EXAMPLE001,,',
+      '2025-11-01 10:02:01,餐饮美食,示例,,商品,支出,12.10,余额,交易成功,EXAMPLE002,,',
+      '2025-11-01 11:00:01,餐饮美食,示例,,商品,支出,12.10,银行卡,交易成功,EXAMPLE003,,'
+    ];
+    let revision=1;
+    for(const [index,content] of [rows.join('\n'),rows.join('\r\n')+'\r\n'].entries()) {
+      const batch='wallet'+index;
+      const {bytes,document}=await prepareEvidenceFile(new File([content],'wallet.csv'),at);
+      assert.equal(document!.paymentReview?.held.length,1);
+      assert.equal(document!.rows!.length,2);
+      document!.rows![0].amount='-99999';
+      document!.paymentReview!.held=[];
+      const stage={document,batch,mime:'text/csv',bytes:base64(new Uint8Array(bytes))};
+      assert.equal((await send(vault,'/evidence/stage',{...stage,account:bank.id},revision)).status,422);
+      const saved=await send(vault,'/evidence/stage',{...stage,account:cash.id},revision++);
+      assert.equal(saved.status,200,await saved.text());
+      const done=await send(vault,'/evidence/action',{action:'confirm',id:batch},revision++);
+      assert.equal(done.status,200,await done.text());
+      const packet=await vault.exportPacket();
+      assert.equal(packet.evidence.documents[index].paymentReview?.held.length,1);
+      assert.equal(packet.book.events.length,2);
+      const report=await (await send(vault,'/reports?year=2025&currency=CNY')).json();
+      assert.equal(report.currencies[0].expenses,'2420');
+      assert.equal(report.valuation.net,'-2420');
+    }
+  } finally {await db.delete();}
+});

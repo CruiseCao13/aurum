@@ -54,6 +54,8 @@ export const documentSchema = z.strictObject({
   id:hash, name:fileName, importedAt:timestamp,
   format:z.enum(['csv','payroll','balance','pdf','image','image-note','unsupported','exchange']),
   brokerage:brokerageSchema.optional(),brokerMappings:brokerMappings.optional(),brokerCorrections:brokerCorrections.optional(),brokerageSections:z.array(brokerageSchema).min(1).max(20).optional(),exchange:exchangeDocument.optional(),
+  paymentReview:z.strictObject({institution:identifier,held:z.array(z.strictObject({row:z.number().int().positive(),
+    reason:z.enum(['external','status','direction','details'])})).max(1000)}).optional(),
   parser:identifier, status:z.enum(['parsed','unsupported']), extraction:z.literal('ocr').optional(),
   scanReview:scanReviewSchema.extend({at:timestamp}).optional(),
   wealth:z.strictObject({asOf:date,positions:z.array(z.strictObject({

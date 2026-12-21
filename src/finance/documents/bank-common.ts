@@ -7,7 +7,7 @@ export function statementDescription(value:string) {
 
 export function classify(description:string,signed:bigint):BankRow['type'] {
   if(signed>0n&&/^(?:(?:GIRO|IBG|GIRO CREDIT|INWARD GIRO)[ :/-]+)?(?:SALARY|PAYROLL|WAGES|SALA)\b/i.test(description)) return 'salary';
-  if(signed<0n&&/^(?:POSB |DBS |OCBC )?(?:VISA (?:DEBIT|PURCHASE)|MASTERCARD PURCHASE|PAY OTHER BK VS\/MC|(?:DEBIT )?CARD TRANSACTION|NETS QR)\b/i.test(description)) return 'expense';
+  if(signed<0n&&/^(?:POSB |DBS |OCBC |UOB )?(?:VISA (?:DEBIT|PURCHASE)|MASTERCARD PURCHASE|PAY OTHER BK VS\/MC|(?:DEBIT )?CARD TRANSACTION|NETS QR)\b/i.test(description)) return 'expense';
   if(signed>0n&&/^(?:BONUS )?INTEREST(?: EARNED| CREDIT)?\b/i.test(description)) return 'interest';
   if(signed>0n&&/^(?:DEBIT )?CARD REFUND\b/i.test(description)) return 'refund';
   if(signed<0n&&/^(?:POINT[ -]OF[ -]SALE|POS PURCHASE|(?:DEBIT )?CARD PURCHASE|NETS PURCHASE)\b/i.test(description)) return 'expense';

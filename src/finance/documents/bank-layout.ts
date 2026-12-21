@@ -228,7 +228,6 @@ export function geometryBankStatement(lines:TextLine[],confirmDbs=false,
   fixes?:ReadonlyMap<string,{field:DateIssue['field'];date:string}>):ExtractedDocument {
   const whole=lines.map(lineText);
   const imprint=lines.filter(line=>line.page===1).slice(0,26).flatMap(line=>line.cells.map(item=>item.text));
-  const ocbc=imprint.some(text=>/^(?:OCBC(?: Bank)?\b|Oversea.Chinese Banking)/i.test(text));
   const headers=new Map<number,Heading[]>();
   for(const index of lines.keys()) {
     const found=tableHeading(lines,index);
@@ -241,14 +240,18 @@ export function geometryBankStatement(lines:TextLine[],confirmDbs=false,
   // issuer imprints. A transfer mentioning a bank is not a bank heading.
   const firstHeader=headerIndices[0];
   const lead=lines.slice(0,firstHeader).map(lineText);
+  const masthead=lines.slice(0,firstHeader).flatMap(line=>line.cells.map(cell=>cell.text));
+  const ocbc=masthead.some(text=>/^(?:OCBC(?: Bank)?\b|Oversea.Chinese Banking)/i.test(text));
+  const uob=masthead.some(text=>/^(?:UOB(?: Bank| One Account| Statement)?(?:$| [–-])|United Overseas Bank\b)/i.test(text));
+  if(uob&&lead.some(text=>/\b(?:card statement|credit card|card account|loan statement)\b/i.test(text))) throw new UnsupportedLayout();
   const payroll=lead.slice(-6).some(text=>payrollTitle.test(text))&&payrollHead.test(whole[firstHeader]);
   const brand=lead.slice(-8).findLast(text=>/^(?:POSB|DBS)\b/i.test(text)&&accountPattern.test(text));
-  const dbs=payroll||!!brand||imprint.some(text=>/^(?:DBS|POSB)(?:\/POSB|\b)/i.test(text))||
+  const dbs=payroll||!!brand||masthead.some(text=>/^(?:DBS|POSB)(?:\/POSB|\b)/i.test(text))||
     lead.some(text=>/^(?:DBS Bank (?:Ltd|Limited)\b|(?:www\.)?(?:dbs|posb)\.com\.sg(?:\/|$))/i.test(text));
   if(confirmDbs) {
-    if(dbs||ocbc||lead.some(text=>/\b(?:OCBC|UOB|HSBC|CITIBANK|STANDARD CHARTERED|MAYBANK|CARD STATEMENT)\b/i.test(text))||
+    if(dbs||ocbc||uob||lead.some(text=>/\b(?:OCBC|UOB|HSBC|CITIBANK|STANDARD CHARTERED|MAYBANK|CARD STATEMENT)\b/i.test(text))||
       !headerIndices.every(index=>joinedDeposit.test(whole[index].replace(/\s+/g,' ').trim()))) throw new UnsupportedLayout();
-  } else if(ocbc===dbs) throw new UnsupportedLayout();
+  } else if([ocbc,dbs,uob].filter(Boolean).length!==1) throw new UnsupportedLayout();
   const firstDate=headers.get(firstHeader)!.find(column=>column.role==='date');
   const valueOnly=firstDate?.text.toLowerCase()==='value date';
   const wealthDeposits=ocbc&&valueOnly&&lead.some(text=>/^transaction activity\b.*\bdeposits\b/i.test(text));
@@ -268,7 +271,7 @@ export function geometryBankStatement(lines:TextLine[],confirmDbs=false,
   const accountBrand=lines.slice(Math.max(0,firstHeader-8),firstHeader)
     .filter(line=>line.page===lines[firstHeader].page&&accountPattern.test(lineText(line)))
     .map(line=>/^(DBS|POSB)\s/i.exec(lineText(line))?.[1].toUpperCase()).filter(Boolean).at(-1);
-  const institution=ocbc?'OCBC':confirmDbs?'DBS/POSB':payroll?'POSB':accountBrand??(imprint.some(text=>/^POSB(?:$|[ \u2013\u2014-])/i.test(text))?'POSB':'DBS');
+  const institution=uob?'UOB':ocbc?'OCBC':confirmDbs?'DBS/POSB':payroll?'POSB':accountBrand??(imprint.some(text=>/^POSB(?:$|[ \u2013\u2014-])/i.test(text))?'POSB':'DBS');
   const accountCodes=new Set<string>();
   const rows:BankRow[]=[];
   const mismatch:string[]=[];
@@ -473,7 +476,7 @@ export function geometryBankStatement(lines:TextLine[],confirmDbs=false,
   const id=[...accountCodes][0];
   if(rows.some(row=>row.account!==id)) throw new Error('multipleBankSections');
   const discrepancy=closing-opening-deposits+withdrawals;
-  if(confirmDbs&&(!rows.length||!/\d/.test(id)||discrepancy!==0n||mismatch.length||
+  if((confirmDbs||uob)&&(!rows.length||!/\d/.test(id)||discrepancy!==0n||mismatch.length||
     rows.some(row=>row.observedBalance===undefined))) throw new Error('invalidStatementBalance');
   // Some exports place the shared transfer ID on a continuation line.
   // Conflicting identifiers cannot authorize an automatic match.

@@ -1,4 +1,5 @@
 import {classifyPurchases,purchaseChoices} from '../finance/purchase-rules.ts';
+import {walletMatches} from '../finance/documents/wallet-csv.ts';
 import {bankExport,bindBankExport,nativeBankParser} from '../finance/documents/bank-csv.ts';
 import {payroll,payrollTotals} from '../finance/payroll.ts';
 import {manualDocument,manualParser,mappingInput} from '../finance/manual-mapping.ts';
@@ -136,6 +137,7 @@ export class UnifiedEvidence {
     const draft=input.data.document;
     if(draft.rows?.some(row=>row.allocation)&&(!input.data.acceptAllocation||!cleanStatement(draft)))
       throw new HttpError(422,'invalid_evidence');
+    if(draft.paymentReview&&mime!=='text/csv') throw new HttpError(422,'invalid_evidence');
     if(draft.parser===nativeBankParser&&(mime!=='text/csv'||!account)) throw new HttpError(422,'invalid_evidence');
     if(draft.exchange||draft.mappingProof||draft.parser===manualParser||draft.bankCorrections||draft.brokerMappings||draft.brokerCorrections||draft.parser==='broker-booked-v1'||draft.scanReview||draft.rows?.some(row=>row.review||row.category||row.savedCategory||
       ![geometryBankParser,brokerCashParser,nativeBankParser].includes(draft.parser)&&(row.observedBalance!==undefined||row.referenceKind))) throw new HttpError(422,'invalid_evidence');
@@ -163,14 +165,17 @@ export class UnifiedEvidence {
     try {
       if(draft.parser===nativeBankParser) {
         const parsed=await bankExport(decoder.decode(bytes),draft.id);
-        if(!parsed||!csvWallet||!['bank','cash','savings'].includes(csvWallet.profile?.kind??'cash')||
+        if(!parsed?.entries.length||!csvWallet||!walletMatches(parsed.institution,csvWallet)||!['bank','cash','savings'].includes(csvWallet.profile?.kind??'cash')||
           !draft.rows?.length||draft.rows.some(row=>row.currency!==csvWallet.currency)) throw new Error('invalid_evidence');
         document=bindBankExport({id:draft.id,name:draft.name,importedAt:at,format:'csv',status:'unsupported',parser:'none'},
           parsed,csvWallet.currency);
       } else if(mime==='text/csv') {
         // The authoritative rows for normalized CSV come from the original bytes.
         const text=decoder.decode(bytes);
-        document=draft.status==='unsupported'?{id:draft.id,name:draft.name,importedAt:at,format:'csv',status:'unsupported',parser:'none'}:
+        const held=draft.status==='unsupported'&&draft.paymentReview?await bankExport(text,draft.id):undefined;
+        if(held?.entries.length) throw new Error('invalid_evidence');
+        document=held&&held.currency?bindBankExport({id:draft.id,name:draft.name,importedAt:at,format:'csv',status:'unsupported',parser:'none'},held,held.currency):
+          draft.status==='unsupported'?{id:draft.id,name:draft.name,importedAt:at,format:'csv',status:'unsupported',parser:'none'}:
           {id:draft.id,name:draft.name,importedAt:at,format:'csv',status:'parsed',parser:'aurum-bank-v1',rows:bankRows(text)};
       } else if(mime==='application/json') {
         const reparsed=await stageBatch(emptyEvidence(),[new File([bytes],'evidence.json')],batch,at,()=>{});
@@ -195,7 +200,7 @@ export class UnifiedEvidence {
       const sourceAliases=new Set(document.rows?.map(row=>row.account));
       if(!wallet||wallet.role!=='asset'||wallet.componentOf||wallet.security||wallet.profile?.archived||!account.startsWith('account/')||
          !document.rows?.length||sourceAliases.size!==1||
-         document.rows.some(row=>row.currency!==wallet.currency)||
+         document.rows.some(row=>row.currency!==wallet.currency||!walletMatches(row.institution,wallet))||
          (document.report&&document.report.account!==document.rows[0].account)) throw new HttpError(422,'statement_account_mismatch');
       const target=account.slice('account/'.length);
       document={...document,rows:document.rows.map(row=>({...row,sourceAccount:row.account===target?undefined:row.account,account:target})),

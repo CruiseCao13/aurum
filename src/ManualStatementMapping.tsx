@@ -64,7 +64,7 @@ export function ManualStatementMapping({source,doc,chart,tr,value,save}:{source?
       <div className="form-grid">
         <label>{tr('First transaction row','首笔流水行')}<input name="first" type="number" inputMode="numeric" min={1} defaultValue={1} required/></label>
         <label>{tr('Last transaction row','末笔流水行')}<input name="last" type="number" inputMode="numeric" min={1}/></label>
-        <label>{tr('Source institution','来源机构')}<select name="institution">{['DBS','POSB','OCBC','Tiger','Moomoo','Other'].map(item=><option key={item}>{item}</option>)}</select></label>
+        <label>{tr('Source institution','来源机构')}<select name="institution">{['DBS','POSB','OCBC','UOB','Tiger','Moomoo','Other'].map(item=><option key={item}>{item}</option>)}</select></label>
         <label>{tr('Currency','币种')}<select value={preferredCurrency} onChange={event=>setCurrency(event.target.value as Currency)}>
           {currencies.map(item=><option key={item}>{item}</option>)}</select></label>
         <label>{tr('Destination account','入账账户')}<select name="account" required>

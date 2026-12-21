@@ -15,7 +15,7 @@ const mappedRow=z.strictObject({date:z.string().refine(isDate),amount:minor.refi
   description:z.string().max(180),reference:z.string().max(100),transferRef:z.string().max(100).optional(),
   type:kind,balance:minor.optional(),sourceLine:z.number().int().min(1).max(10000)});
 export const mappingInput=z.strictObject({account:z.string().startsWith('account/').max(100),
-  institution:z.enum(['DBS','POSB','OCBC','Tiger','Moomoo','Other']),currency:z.enum(currencies),
+  institution:z.enum(['DBS','POSB','OCBC','UOB','Tiger','Moomoo','Other']),currency:z.enum(currencies),
   rows:z.array(mappedRow).min(1).max(250),proof:mappingProof});
 export type MappingInput=z.infer<typeof mappingInput>;
 export const manualParser='manual-source-v1';

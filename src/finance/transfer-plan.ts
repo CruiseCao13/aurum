@@ -118,7 +118,7 @@ export function transferPairs<T extends {row:BankRow}>(items:T[],book:Book) {
     if(!unique) continue;
     const received=receipts[0],a=sent.row,b=received.row;
     const named=(bank:BankRow,broker:BankRow)=>{
-      if(!/^(?:DBS|POSB|DBS\/POSB|OCBC)$/i.test(bank.institution)) return false;
+      if(!/^(?:DBS|POSB|DBS\/POSB|OCBC|UOB)$/i.test(bank.institution)) return false;
       const target=chart.get(accountKey(broker.account))!;
       if((target.profile?.kind??target.ownership?.purpose)!=='investment') return false;
       const tiger=/\bTIGER BROKERS?\b/i.test(bank.description),moomoo=/\b(?:MOOMOO|FUTU SG)\b/i.test(bank.description);
