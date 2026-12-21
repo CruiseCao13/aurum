@@ -1,3 +1,4 @@
+import {goalProgress,type GoalChange} from './savings-goals.ts';
 import {roundRatio,type JournalAccount,type JournalEvent} from './journal.ts';
 import type {Currency} from '../core.ts';
 
@@ -67,8 +68,9 @@ export function summarizedReport(chart:JournalAccount[],balances:Map<string,bigi
   return {from,to,unclassified,currencies:[...currencies].sort(([a],[b])=>a.localeCompare(b)).map(([currency,row])=>{
     const savings=row.income-row.expenses;
     return {currency,...Object.fromEntries(Object.entries(row).map(([key,value])=>[key,String(value)])) as Record<keyof Amounts,string>,
+      confirmedNet:unclassified?null:String(row.assets-row.liabilities),
       net:String(row.assets-row.liabilities),savings:String(savings),
-      savingsBasisPoints:row.income>0n?String(roundRatio(savings*10000n,row.income)):null};
+      savingsBasisPoints:!unclassified&&row.income>0n?String(roundRatio(savings*10000n,row.income)):null};
   }),categories:[...breakdown].map(([key,units])=>{
     const [currency,category]=JSON.parse(key) as [Currency,string];
     return {currency,category,units:String(units)};
@@ -76,7 +78,7 @@ export function summarizedReport(chart:JournalAccount[],balances:Map<string,bigi
 }
 export type FinancialReport=ReturnType<typeof summarizedReport>;
 
-export function monthlySavings(flows:ReportFlow[]) {
+export function monthlySavings(flows:ReportFlow[],goals:GoalChange[]=[],from='',uncertain=false) {
   const groups=new Map<string,{month:string;currency:Currency;income:bigint;expenses:bigint}>();
   for(const row of flows) {
     if(!['salary','income','expenses'].includes(row.kind)) continue;
@@ -86,10 +88,12 @@ export function monthlySavings(flows:ReportFlow[]) {
     else item.income+=BigInt(row.units);
     groups.set(key,item);
   }
-  return [...groups.values()].sort((a,b)=>a.month.localeCompare(b.month)||a.currency.localeCompare(b.currency)).map(row=>({
-    month:row.month,currency:row.currency,income:String(row.income),expenses:String(row.expenses),
-    savings:String(row.income-row.expenses),basisPoints:row.income>0n?String(roundRatio((row.income-row.expenses)*10000n,row.income)):null
-  }));
+  return [...groups.values()].sort((a,b)=>a.month.localeCompare(b.month)||a.currency.localeCompare(b.currency)).map(row=>{
+    const saved=row.income-row.expenses;
+    const actual={month:row.month,currency:row.currency,income:String(row.income),expenses:String(row.expenses),savings:String(saved)};
+    return {...actual,basisPoints:!uncertain&&row.income>0n?String(roundRatio(saved*10000n,row.income)):null,
+      ...goalProgress(goals,actual,!uncertain&&from<=row.month+'-01')};
+  });
 }
 
 export function cashStatement(chart:JournalAccount[],opening:Map<string,bigint>,closing:Map<string,bigint>) {

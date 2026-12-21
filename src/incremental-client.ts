@@ -22,7 +22,7 @@ export async function requestV2<T>(path:string,init?:RequestInit,transport:typeo
 export function ledgerHttp(transport:typeof fetch=workspaceFetch):LedgerPort {
   const request=<T>(path:string,init?:RequestInit)=>requestV2<T>(path,init,transport);
   return {
-    overview:(month)=>request<LedgerView>('overview?'+new URLSearchParams({month})),
+    overview:(month)=>request<LedgerView>('overview?'+new URLSearchParams({month,include:'fx'})),
     activity(input) {
       const query=new URLSearchParams();
       for(const [key,value] of Object.entries(input)) if(value!==undefined) query.set(key,String(value));

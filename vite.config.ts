@@ -11,6 +11,15 @@ export default defineConfig({
   define:{__APP_VERSION__: JSON.stringify(metadata.version)},
   plugins: [{
     name: 'aurum-offline-shell',
+    transformIndexHtml:{order:'pre',handler(html) {
+      if(process.env.VITE_AURUM_IOS==='true') {
+        if(process.env.VITE_AURUM_PRIVATE==='true'||process.env.VITE_AURUM_LOCAL!=='true') throw new Error('iOS requires the local vault build');
+        return html.replace('/src/main.tsx','/src/ios.tsx').replace(/<script>\s*try \{[\s\S]+?<\/script>/,'')
+          .replace('</head>', '<meta name="aurum-build" content="ios-local"></head>');
+      }
+    }},
+  },{
+    name:'aurum-private-shell',
     transformIndexHtml(html) {
       if (process.env.VITE_AURUM_PRIVATE === 'true') {
         const stripped=html.replace(/<script>\s*try \{[\s\S]+?<\/script>/,'');
@@ -19,7 +28,7 @@ export default defineConfig({
       }
     },
     generateBundle(_options, bundle) {
-      if (process.env.VITE_AURUM_PRIVATE === 'true') return;
+      if (process.env.VITE_AURUM_PRIVATE === 'true'||process.env.VITE_AURUM_IOS==='true') return;
       const files = ['/', '/us-securities.json', '/manifest.webmanifest', '/icon-180.png', '/icon-192.png', '/icon-512.png', '/brand/meridian.png', '/brand/hallmark.png', '/brand/bearing.png', '/statement-template.csv', '/samples/round3-bank.csv', '/samples/round3-payroll.json', '/samples/round3-balance.json', ...Object.keys(bundle).map(file => '/' + file)];
       const shell=files.filter(file=>!/^\/assets\/(?:ocr-|tesseract-)/.test(file));
       const version = createHash('sha256').update('ocr-lazy|'+files.join('|')).digest('hex').slice(0,12);

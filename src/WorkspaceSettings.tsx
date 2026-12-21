@@ -18,7 +18,7 @@ export function SettingsAction({icon,title,detail,onClick}:{icon:ReactNode;title
 }
 
 export function WorkspaceSettings({revision,prefs,setPrefs,tr,openDemo,connections,signOut,showReadiness,onReset,localData}:{revision:number;prefs:Preferences;setPrefs:(patch:Partial<Preferences>)=>void;tr:Translate;
-  localData?:ReactNode;openDemo:()=>void;connections:()=>void;signOut:()=>void;showReadiness:boolean;onReset:(view:LedgerView)=>void}) {
+  localData?:ReactNode;openDemo?:()=>void;connections:()=>void;signOut:()=>void;showReadiness:boolean;onReset:(view:LedgerView)=>void}) {
   const [readiness,setReadiness]=useState<Readiness|null>(null);
   const [status,setStatus]=useState('');
   const [working,setWorking]=useState(false);
@@ -86,7 +86,7 @@ export function WorkspaceSettings({revision,prefs,setPrefs,tr,openDemo,connectio
       <details className="settings-detail"><summary><Database size={17}/>{tr('Backup and recovery','备份与恢复')}</summary>
         {localData??<BackupVerificationPanel tr={tr} currency={prefs.currency} onReset={onReset}/>}
       </details>
-      <SettingsAction icon={<FlaskConical size={17}/>} title={tr('Explore demo','体验演示')} detail={tr('Separate sample workspace','独立合成数据工作区')} onClick={openDemo}/>
+      {openDemo&&<SettingsAction icon={<FlaskConical size={17}/>} title={tr('Explore demo','体验演示')} detail={tr('Separate sample workspace','独立合成数据工作区')} onClick={openDemo}/>}
       <SettingsAction icon={<LogOut size={17}/>} title={localData?tr('Lock this ledger','锁定本机账本'):tr('Sign out','退出登录')} onClick={signOut}/>
     </SettingsGroup>
     <p className="workspace-version">Aurum · V{__APP_VERSION__}</p>

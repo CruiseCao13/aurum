@@ -1,3 +1,4 @@
+import {goalChange,setGoal} from '../finance/savings-goals.ts';
 import {payrollReport} from '../finance/payroll-report.ts';
 import {watchlistSchema} from '../finance/security-search.ts';
 import {mergeMarketHistory,parseMarketHistory} from '../finance/market-history.ts';
@@ -85,6 +86,20 @@ export async function ledgerApi(request:Request,path:string,storage:LedgerStorag
     const current=await evidence.evidence();
     return json(await ledger.commit(move,{},undefined,{writes:[await evidence.metadataWrite({...current,watchlist:symbols})]}));
   }
+  if(path==='/savings-goals'&&request.method==='POST') {
+    requireType(request,'application/json');
+    const op=operation(request,path),raw=await bounded(request,1024);
+    const move={id:op.key,revision:op.base,hash:await sha256(raw)};
+    const previous=await ledger.replay(move);
+    if(previous) return json(previous);
+    const evidence=new UnifiedEvidence(storage,ledger);
+    const current=await evidence.evidence();
+    try {
+      const change=goalChange.parse(JSON.parse(decoder.decode(raw)));
+      current.savingsGoals=setGoal(current.savingsGoals??[],change);
+    } catch {throw new HttpError(422,'invalid_savings_goal');}
+    return json(await ledger.commit(move,{},undefined,{writes:[await evidence.metadataWrite(current)]}));
+  }
   if(path==='/market-history'&&request.method==='POST') {
     requireType(request,'application/json');
     const op=operation(request,path),raw=await bounded(request,128*1024);
@@ -155,6 +170,12 @@ export async function ledgerApi(request:Request,path:string,storage:LedgerStorag
   }
   if(request.method==='GET'&&path==='/overview') {
     const view=await ledger.overview(query.get('month')??'');
+    if(query.get('include')==='fx'&&view.chart.length) {
+      const today=singaporeDate();
+      const history=(await new UnifiedEvidence(storage,ledger).evidence()).marketHistory??[];
+      view.fx=history.filter(item=>item.kind==='fx'&&item.date===today);
+      if((await ledger.assertReadable()).revision!==view.revision) throw new HttpError(409,'revision_conflict');
+    }
     return json({api:2,...view},200,{ETag:`"${view.revision}"`});
   }
   if(request.method==='GET'&&path==='/transactions') {
@@ -176,14 +197,17 @@ export async function ledgerApi(request:Request,path:string,storage:LedgerStorag
     return json(query.has('range')?history:history.points);
   }
   if(request.method==='GET'&&path==='/reports') {
-    const annual=query.get('year')==='2026';
+    const annual=query.get('year');
     const today=singaporeDate();
+    if(annual!==null&&(!/^\d{4}$/.test(annual)||annual<'1900'||annual>today.slice(0,4))) throw new HttpError(400,'invalid_range');
     const base=query.get('currency') as Currency|null;
     if(base&&!currencies.includes(base)) throw new HttpError(400,'invalid_currency');
     const reads=new LedgerReads(storage,ledger);
-    const result=await reads.report(annual?'2026-01-01':query.get('from')??'',
-      annual?today<'2026-12-31'?today:'2026-12-31':query.get('to')??'');
+    const revision=(await ledger.assertReadable()).revision;
     const evidence=await new UnifiedEvidence(storage,ledger).evidence();
+    const result=await reads.report(annual?annual+'-01-01':query.get('from')??'',
+      annual?today<annual+'-12-31'?today:annual+'-12-31':query.get('to')??'',base??undefined,evidence.marketHistory,evidence.savingsGoals);
+    if(result.revision!==revision) throw new HttpError(409,'revision_conflict');
     const snapshots=exchangeSnapshots(evidence,result.to);
     const brokerage=combineExchangeHoldings(brokeragePerformance(evidence,result.from,result.to),snapshots);
     const allocation=investmentAllocation(brokerage.map(row=>({...row,
@@ -192,7 +216,7 @@ export async function ledgerApi(request:Request,path:string,storage:LedgerStorag
     const attribution=base?await reads.investmentAttribution(result.from,result.to,base,evidence.marketHistory??[]):[];
     if((await ledger.assertReadable()).revision!==result.revision) throw new HttpError(409,'revision_conflict');
     const payroll=payrollReport(evidence,result.from,result.to);
-    return json({...result,brokerage,...(payroll.length?{payroll}:{}),...(annual?{year:2026}:{}),...(attribution.length?{attribution}:{}),
+    return json({...result,brokerage,...(payroll.length?{payroll}:{}),...(annual?{year:Number(annual)}:{}),...(attribution.length?{attribution}:{}),
       ...(allocation.length?{allocation}:{}),...(returns.length?{investmentReturns:returns}:{}),
       ...(snapshots.length?{brokerageSnapshots:snapshots}:undefined)});
   }

@@ -1,5 +1,6 @@
 import type {Currency} from '../core.ts';
 import {roundRatio,type JournalAccount} from './journal.ts';
+import {datedMarketData,type MarketObservation} from './market-history.ts';
 import {valueOn} from './operations.ts';
 
 export const wealthRanges=['1W','1M','3M','6M','YTD','1Y','ALL'] as const;
@@ -65,21 +66,32 @@ export function wealthAxis(values:bigint[]) {
 
 // Receive account/day projections ordered by day. Keep exact money and one complete balance
 // per posting date, with an extra point at the range boundary when a prior balance exists.
-export function dailyWealth(chart:JournalAccount[],currency:Currency,today:string,range:WealthRange) {
+export function dailyWealth(chart:JournalAccount[],currency:Currency,today:string,range:WealthRange,observations:MarketObservation[]=[]) {
   const book={version:2 as const,accounts:chart,events:[]};
   const balances=new Map<string,bigint>();
   const undated=new Map<string,bigint>();
   const start=wealthRangeStart(range,today);
   const points:WealthPoint[]=[];
-  let date='',unknownOpening=false;
+  const market=datedMarketData(observations);
+  // A quote can change the valuation without a posting. Its validity ends at
+  // midnight, so the day after a quote must also be evaluated.
+  const quoteDays=[...new Set(observations.flatMap(row=>row.kind==='fx'&&(row.item===currency||row.currency===currency)?
+    [row.date,dateAt(dayIndex(row.date)+1)]:[]))].sort();
+  let quoteIndex=0,date='',unknownOpening=false;
   function net(day:string) {
     if(day!==today&&unknownOpening) return null;
-    const value=valueOn(book,day,currency,{quote:()=>undefined},balances).total;
+    const value=valueOn(book,day,currency,market,balances).total;
     return value===null?null:String(value);
   }
   function complete(next:string) {
     if(date&&(start===null||date>=start)) points.push({date,net:net(date)});
     if(start&&date&&date<start&&start<next) points.push({date:start,net:net(start)});
+    while(quoteIndex<quoteDays.length&&quoteDays[quoteIndex]<next) {
+      const day=quoteDays[quoteIndex++];
+      if(!date||day<=date||start&&day<=start) continue;
+      const value=net(day);
+      if(points.at(-1)?.net!==value) points.push({date:day,net:value});
+    }
   }
   return {
     add(row:DailyPosting) {

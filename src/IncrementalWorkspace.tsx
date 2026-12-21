@@ -15,6 +15,8 @@ import {PrivateRestorePanel} from './PrivateRestorePanel.tsx';
 import {asDecimal,currencies,expenseCategories,incomeCategories,isDate,parseAmount,singaporeDate,type Currency} from './core.ts';
 import {accountKinds,roundRatio,systemAccount,type AccountKind,type JournalAccount,type JournalEvent} from './finance/journal.ts';
 import type {BrokerPerformance} from './finance/broker.ts';
+import {datedMarketData} from './finance/market-history.ts';
+import {summarizedReport} from './finance/report.ts';
 import {valueOn} from './finance/operations.ts';
 import type {LedgerCommand,LedgerPage,LedgerView} from './finance/incremental.ts';
 import {describeLedgerError,ledgerHttp,LedgerHttpError,requestV2,unifiedWrite} from './incremental-client.ts';
@@ -46,7 +48,7 @@ function money(units:bigint,code:Currency,numbers:Intl.NumberFormat) {
   return (units<0n?'−':'')+code+' '+numbers.format(BigInt(whole))+'.'+fraction;
 }
 
-export function IncrementalWorkspace({demo,local}:{demo:(exit:()=>void)=>ReactNode;local?:{data:ReactNode;lock:()=>void}}) {
+export function IncrementalWorkspace({demo,local}:{demo?:(exit:()=>void)=>ReactNode;local?:{data:ReactNode;lock:()=>void}}) {
   const [tab,setTab]=useState(currentTab);
   const [prefs,setPrefs]=useState(()=>preferences(Boolean(local)));
   const [view,setView]=useState<LedgerView|null>(null);
@@ -88,7 +90,7 @@ export function IncrementalWorkspace({demo,local}:{demo:(exit:()=>void)=>ReactNo
   const byBrokerAccount=new Map(brokerSnapshots.map(item=>[item.account,item]));
   const datedBrokerage=brokerSnapshots.some(item=>wallets.some(account=>account.id===item.account&&account.ownership?.scope!=='excluded')&&
     !balances.get(item.account));
-  const total=view&&!datedBrokerage?valueOn({version:2,accounts:chart,events:[]},date,prefs.currency,{quote:()=>undefined},balances).total:null;
+  const total=view&&!datedBrokerage?valueOn({version:2,accounts:chart,events:[]},date,prefs.currency,datedMarketData(view.fx??[]),balances).total:null;
   const display=(item:JournalAccount)=>{
     const snapshot=byBrokerAccount.get(item.id);
     const amount=balances.get(item.id)??0n;
@@ -285,6 +287,8 @@ export function IncrementalWorkspace({demo,local}:{demo:(exit:()=>void)=>ReactNo
     return groupDisplay(amounts);
   };
   const groupDisplay=(items:Map<Currency,bigint>)=>items.size?[...items].map(([code,value])=>format(value,code)).join(' · '):'—';
+  const position=summarizedReport(chart,balances,[],date,date);
+  const assetTotals=position.currencies.length?groupDisplay(new Map(position.currencies.map(row=>[row.currency,BigInt(row.assets)]))):groups(eligible.filter(row=>row.role==='asset'));
   const monthly=(kind:'income'|'expense'|'saved'|'investment')=>{
     const amounts=new Map<Currency,bigint>();
     for(const row of view?.monthly??[]) if(kind===row.kind||(kind==='saved'&&row.kind!=='investment')) {
@@ -310,7 +314,7 @@ export function IncrementalWorkspace({demo,local}:{demo:(exit:()=>void)=>ReactNo
     </div>;
   };
   function enterDemo() {location.hash='overview';setDemoOpen(true);}
-  if(demoOpen) return demo(()=>{setDemoOpen(false);navigate('settings');});
+  if(demoOpen&&demo) return demo(()=>{setDemoOpen(false);navigate('settings');});
   if(!view) return <main className="login"><div className="login-card"><BrandIcon large/><div className="wordmark">Aurum</div>
     <h1>{tr('Your wealth workspace','你的财富工作区')}</h1>
     <p role="status">{pending?tr('Opening your workspace…','正在打开工作区…'):tr('Your accounts, statements and reports, together.','账户、账单和财报都在这里。')}</p>
@@ -341,7 +345,7 @@ export function IncrementalWorkspace({demo,local}:{demo:(exit:()=>void)=>ReactNo
           <section className="wealth-hero"><div className="hero-amount"><p className="eyebrow">{tr('Net worth','总净资产')}</p>
             <p className="net-number">{prefs.masked?'••••':!wallets.length?'—':total===null?tr('Incomplete','待补齐'):format(total,prefs.currency)}</p></div>
             {wallets.length?<div className="wealth-breakdown">
-              <div><small>{tr('Assets','资产')}</small><b>{groups(eligible.filter(row=>row.role==='asset'))}</b></div>
+              <div><small>{tr('Assets','资产')}</small><b>{assetTotals}</b></div>
               <div><small>{tr('Liabilities','负债')}</small><b>{groups(eligible.filter(row=>row.role==='liability'))}</b></div>
               <div><small>{tr('Available cash','可用资金')}</small><b>{groups(cash)}</b></div>
             </div>:<div className="wealth-welcome"><p>{tr('Start with the account you use most. Add a balance or bring in a statement.','从最常用的账户开始，录入余额或导入账单。')}</p>
@@ -381,8 +385,8 @@ export function IncrementalWorkspace({demo,local}:{demo:(exit:()=>void)=>ReactNo
             <h2>{tr('Other ways to begin','也可以这样开始')}</h2>
             <div className="panel"><button className="row" onClick={statementImport}><span className="row-icon"><Upload size={18}/></span>
               <span className="row-label"><strong>{tr('Upload a statement','上传账单')}</strong><small>{tr('Preview a file before adding transactions','查看文件预览，再确认入账')}</small></span><ChevronRight size={17}/></button>
-              <button className="row" onClick={enterDemo}><span className="row-icon"><ChartNoAxesCombined size={18}/></span>
-                <span className="row-label"><strong>{tr('Try the demo','体验演示')}</strong><small>{tr('Explore with sample accounts and holdings','使用合成账户和持仓试用')}</small></span><ChevronRight size={17}/></button></div>
+              {demo&&<button className="row" onClick={enterDemo}><span className="row-icon"><ChartNoAxesCombined size={18}/></span>
+                <span className="row-label"><strong>{tr('Try the demo','体验演示')}</strong><small>{tr('Explore with sample accounts and holdings','使用合成账户和持仓试用')}</small></span><ChevronRight size={17}/></button>}</div>
           </section>}
         </>}
         {tab==='assets'&&<>
@@ -407,7 +411,7 @@ export function IncrementalWorkspace({demo,local}:{demo:(exit:()=>void)=>ReactNo
         </>}
         {tab==='markets'&&<WorkspaceMarkets tr={tr} masked={prefs.masked} format={format} legacyWatchlist={prefs.watchlist} clearLegacyWatchlist={()=>changePrefs({watchlist:[]})} refresh={refresh}
           importFiles={statementImport} newAccount={()=>navigate('assets')} revision={view.revision} ledgerBalance={groups(eligible.filter(row=>kindOf(row)==='investment'&&view.balances.some(amount=>amount.account===row.id)))}/>}
-        {tab==='settings'&&<WorkspaceSettings revision={view.revision} prefs={prefs} setPrefs={changePrefs} tr={tr} openDemo={enterDemo}
+        {tab==='settings'&&<WorkspaceSettings revision={view.revision} prefs={prefs} setPrefs={changePrefs} tr={tr} openDemo={demo?enterDemo:undefined}
           connections={()=>navigate('markets')} showReadiness={openReadiness} localData={local?.data} signOut={local?local.lock:()=>open('logout')} onReset={next=>{setView(next);setRecent(null);setReturns([]);setBrokerSnapshots([]);setStatement(null);setConflict(false);}}/>}
       </div>
     </main>
@@ -438,7 +442,7 @@ export function IncrementalWorkspace({demo,local}:{demo:(exit:()=>void)=>ReactNo
             <p className="section-title muted">{statement?tr('No recorded activity.','暂无交易。'):tr('Loading activity…','正在加载交易…')}</p>}
           {statement?.next&&<div className="form"><button className="secondary compact" onClick={()=>void history(actual.id,statement)}>{tr('Load more','加载更多')}</button></div>}
         </div>}
-        {sheet==='report'&&<ReportPanel zh={zh} format={format} masked={prefs.masked} currency={prefs.currency}/>}
+        {sheet==='report'&&<ReportPanel refresh={refresh} zh={zh} format={format} masked={prefs.masked} currency={prefs.currency}/>}
         {sheet==='transactions'&&<TransactionPanel chart={chart} zh={zh} format={format} revision={view.revision} refresh={refresh}/>}
         {sheet==='logout'&&<div className="form"><p>{tr('Sign out of Aurum on this device.','退出此设备上的 Aurum 登录。')}</p>
           <button className="danger" onClick={()=>location.replace('/cdn-cgi/access/logout')}>{tr('Sign out','退出登录')}</button></div>}

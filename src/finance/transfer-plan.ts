@@ -36,7 +36,9 @@ export function planTransfers<T extends {row:BankRow}>(rows:T[],book:Book):Trans
     if (!members.every(({row}) => {
       const account=chart.get(accountKey(row.account));
       return account?.role === 'asset' && account.currency === row.currency && account.ownership?.scope === 'included' &&
-        account.ownership.ppm === 1000000 && account.ownership.beneficial !== 'custodial';
+        account.ownership.ppm === 1000000 && (account.ownership.beneficial === 'personal' ||
+          account.ownership.beneficial==='unknown'&&members.every(item=>item.row.counterparty)) &&
+        !row.review&&!account.componentOf&&!account.security&&!account.profile?.archived&&!account.profile?.deletedAt;
     })) continue;
     const sends=sent.map(item => item.row.posted).sort();
     const receipts=received.map(item => item.row.posted).sort();
@@ -68,7 +70,7 @@ export function transferCandidates<T extends {row:BankRow}>(items:T[],book:Pick<
     const row=item.row,account=chart.get(accountKey(row.account));
     if(row.type!=='transfer'||row.review||row.fx||account?.role!=='asset'||account.currency!==row.currency||
       account.ownership?.scope!=='included'||account.ownership.ppm!==1000000||account.ownership.beneficial!=='personal'||
-      account.profile?.archived||account.security||account.componentOf) continue;
+      account.profile?.archived||account.profile?.deletedAt||account.security||account.componentOf) continue;
     const id=key(row,day(row),BigInt(row.amount));
     const entries=groups.get(id)??[];
     entries.push(item);
@@ -116,7 +118,7 @@ export function transferPairs<T extends {row:BankRow}>(items:T[],book:Book) {
     if(!unique) continue;
     const received=receipts[0],a=sent.row,b=received.row;
     const named=(bank:BankRow,broker:BankRow)=>{
-      if(!/^(?:DBS|POSB|DBS\/POSB|OCBC)$/i.test(bank.institution)) return false;
+      if(!/^(?:DBS|POSB|DBS\/POSB|OCBC|UOB)$/i.test(bank.institution)) return false;
       const target=chart.get(accountKey(broker.account))!;
       if((target.profile?.kind??target.ownership?.purpose)!=='investment') return false;
       const tiger=/\bTIGER BROKERS?\b/i.test(bank.description),moomoo=/\b(?:MOOMOO|FUTU SG)\b/i.test(bank.description);

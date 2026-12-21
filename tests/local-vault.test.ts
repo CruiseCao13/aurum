@@ -8,7 +8,7 @@ import {BrowserLedgerStorage} from '../src/local/sqlite.ts';
 import {LocalDatabase,LocalVault} from '../src/local/vault.ts';
 import {decryptBackup,encryptBackup} from '../src/local/backup.ts';
 import {IncrementalLedger} from '../src/server/incremental.ts';
-import {accountKey,systemAccount} from '../src/finance/journal.ts';
+import {accountKey,systemAccount,reversal} from '../src/finance/journal.ts';
 import {pair} from '../src/finance/operations.ts';
 import {singaporeDate} from '../src/core.ts';
 import {bankHeader,prepareEvidenceFile} from '../src/finance/evidence.ts';
@@ -153,6 +153,14 @@ test('review links a bank row to one manual posting and its payslip, and keeps a
     assert.equal(confirmed.status,200,await confirmed.text());
     assert.equal((await overview()).sequence,1);
     assert.equal((await proof()).evidence.links.filter((link:{event:string})=>link.event===received.id).length,2);
+    for(const body of [{action:'delete',id:received.id},{action:'correct',id:received.id,posted,amount:'1000',memo:'test'}]) {
+      const denied=await send(vault,'/transactions/change',body,rev);
+      assert.equal(denied.status,409);
+      assert.equal((await denied.json()).error,'entry_requires_evidence');
+    }
+    const raw=await send(vault,'/commands',{accounts:[],events:[reversal(received,'direct',posted,at)]},rev);
+    assert.equal(raw.status,409);
+    assert.equal((await overview()).revision,rev);
     await file('overlap.csv',bankHeader+'\n'+row('WAGE-1')+'\n'+row('WAGE-2'),'text/csv','overlap');
     assert.equal((await overview()).sequence,1);
     const second=(await proof()).exceptions.find((item:{reason:string})=>item.reason==='duplicate');
@@ -907,5 +915,104 @@ test('confirmed old bank PDF with transfers has a native balance history even wi
     for(const [date,balance] of amounts)
       assert.equal(series.points.find((p:{date:string})=>p.date===date)?.balance,balance);
     assert.equal((await send(vault,'/overview?month=2025-07')).status,200);
+  } finally {await db.delete();}
+});
+
+test('dated currency evidence values idle days only on the quoted dates, including an inverse and CNY',async()=>{
+  const db=new LocalDatabase('fx-'+crypto.randomUUID());
+  try {
+    const vault=await LocalVault.open(db,sql,migrations,phrase,true);
+    const day='2025-02-01';
+    const currencies=['SGD','USD','CNY'] as const;
+    const wallets=currencies.map(currency=>({...account,currency,id:accountKey(currency)}));
+    const offsets=currencies.map(currency=>systemAccount('equity',currency));
+    const events=wallets.map((bank,i)=>pair({id:'cash'+i,posted:day,sourceKeys:[],recordedAt:at},
+      'opening',bank,offsets[i],[10000n,1000n,5000n][i]));
+    assert.equal((await send(vault,'/commands',{accounts:[...wallets,...offsets],events},0)).status,200);
+    const csv=['kind,date,item,currency,value,source',...['2025-02-02',posted].flatMap(d=>[
+      'fx,'+d+',USD,SGD,1.35,Test USD','fx,'+d+',SGD,CNY,5,Test CNY'])].join('\n');
+    assert.equal((await send(vault,'/market-history',{csv},1)).status,200);
+    const history=await (await send(vault,'/wealth-history?currency=SGD&range=ALL')).json();
+    assert.deepEqual(history.points,[{date:day,net:null},{date:'2025-02-02',net:'12350'},
+      {date:'2025-02-03',net:null},{date:posted,net:'12350'}]);
+    const report=async(to:string)=>(await send(vault,'/reports?currency=SGD&from='+day+'&to='+to)).json();
+    assert.equal((await report(day)).valuation.net,null);
+    assert.equal((await report('2025-02-02')).valuation.net,'12350');
+    const current=await (await send(vault,'/overview?month='+posted.slice(0,7)+'&include=fx')).json();
+    assert.equal(current.fx.length,2);
+    assert.ok(current.fx.every((r:{date:string})=>r.date===posted));
+  } finally {await db.delete();}
+});
+
+test('Alipay statement is re-read from original bytes and re-exported wallet orders never double a bank-funded purchase',async()=>{
+  const db=new LocalDatabase('wallet-'+crypto.randomUUID());
+  try {
+    const vault=await LocalVault.open(db,sql,migrations,phrase,true);
+    const cash={...account,currency:'CNY',profile:{kind:'cash',institution:'Alipay'}};
+    const bank={...cash,id:accountKey('bank'),profile:{kind:'bank',institution:'OCBC'}};
+    assert.equal((await send(vault,'/commands',{accounts:[cash,bank],events:[]},0)).status,200);
+    const rows=[
+      '支付宝交易记录明细查询','支付宝账号：[synthetic-wallet]',
+      '交易时间,交易分类,交易对方,对方账号,商品说明,收/支,金额,收/付款方式,交易状态,交易订单号,商家订单号,备注',
+      '2025-11-01 10:01:01,餐饮美食,示例,,商品,支出,12.10,余额,交易成功,EXAMPLE001,,',
+      '2025-11-01 10:02:01,餐饮美食,示例,,商品,支出,12.10,余额,交易成功,EXAMPLE002,,',
+      '2025-11-01 11:00:01,餐饮美食,示例,,商品,支出,12.10,银行卡,交易成功,EXAMPLE003,,'
+    ];
+    let revision=1;
+    for(const [index,content] of [rows.join('\n'),rows.join('\r\n')+'\r\n'].entries()) {
+      const batch='wallet'+index;
+      const {bytes,document}=await prepareEvidenceFile(new File([content],'wallet.csv'),at);
+      assert.equal(document!.paymentReview?.held.length,1);
+      assert.equal(document!.rows!.length,2);
+      document!.rows![0].amount='-99999';
+      document!.paymentReview!.held=[];
+      const stage={document,batch,mime:'text/csv',bytes:base64(new Uint8Array(bytes))};
+      assert.equal((await send(vault,'/evidence/stage',{...stage,account:bank.id},revision)).status,422);
+      const saved=await send(vault,'/evidence/stage',{...stage,account:cash.id},revision++);
+      assert.equal(saved.status,200,await saved.text());
+      const done=await send(vault,'/evidence/action',{action:'confirm',id:batch},revision++);
+      assert.equal(done.status,200,await done.text());
+      const packet=await vault.exportPacket();
+      assert.equal(packet.evidence.documents[index].paymentReview?.held.length,1);
+      assert.equal(packet.book.events.length,2);
+      const report=await (await send(vault,'/reports?year=2025&currency=CNY')).json();
+      assert.equal(report.currencies[0].expenses,'2420');
+      assert.equal(report.valuation.net,'-2420');
+    }
+  } finally {await db.delete();}
+});
+
+test('dated savings targets follow corrected ledger flows and remain independent by month and currency after restore',async()=>{
+  const db=new LocalDatabase('savings-targets-'+crypto.randomUUID());
+  try {
+    const vault=await LocalVault.open(db,sql,migrations,phrase,true);
+    const january={month:'2025-01',currency:'SGD',target:'20000'};
+    const key=crypto.randomUUID();
+    const path='/savings-goals';
+    assert.equal((await send(vault,path,{...january,month:'2025-13'},0)).status,422);
+    assert.equal((await send(vault,path,{...january,target:'0'},0)).status,422);
+    assert.equal((await send(vault,path,january,0,key)).status,200);
+    assert.equal((await (await send(vault,path,january,0,key)).json()).replayed,true);
+    assert.equal((await send(vault,path,{...january,target:'10000'},0)).status,409);
+    const backup=await vault.exportBackup(phrase);
+    await (await vault.prepareBackup(backup,phrase)).apply(phrase);
+    assert.deepEqual((await vault.exportPacket()).evidence.savingsGoals,[january]);
+    const head=await (await send(vault,'/overview?month=2025-01')).json();
+    let revision=head.revision;
+    for(const change of [{...january,currency:'USD',target:'1'},{...january,month:'2025-02',target:'40000'},
+      {...january,month:'2025-04',target:null}]) {
+      assert.equal((await send(vault,path,change,revision++)).status,200);
+    }
+    const income=systemAccount('income','SGD','salary');
+    const events=['01','02','03','04'].map(month=>pair({id:'payment-'+month,posted:'2025-'+month+'-15',recordedAt:at,sourceKeys:['manual/payment-'+month]},
+      'income',account,income,10000n));
+    const seeded=await send(vault,'/commands',{accounts:[account,income],events},revision++);
+    assert.equal(seeded.status,200,await seeded.text());
+    const read=async(from='2025-01-01')=>(await (await send(vault,'/reports?from='+from+'&to=2025-04-30')).json()).monthlySavings;
+    assert.deepEqual((await read()).map((row:{progress:string|null})=>row.progress),['5000','2500','2500',null]);
+    assert.equal((await read('2025-01-03'))[0].progress,null);
+    const change=await send(vault,'/transactions/change',{id:'payment-01',action:'correct',posted:'2025-01-15',memo:'Adjustment',amount:'30000'},revision);
+    assert.equal(change.status,200,await change.text());
+    assert.equal((await read())[0].progress,'15000');
   } finally {await db.delete();}
 });

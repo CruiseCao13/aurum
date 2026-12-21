@@ -14,7 +14,7 @@ export const kindName=(kind:AccountKind,tr:Translate)=>({
 })[kind];
 export const payOptions=(accounts:JournalAccount[])=>accounts.filter(account=>!account.profile?.archived&&account.role==='asset'&&
   ['bank','cash','savings'].includes(kindOf(account)));
-const providers=['DBS / POSB','OCBC','Tiger','Moomoo'];
+const providers=['DBS / POSB','OCBC','UOB','Alipay','WeChat Pay','Tiger','Moomoo'];
 export type EntryKind='income'|'expense'|'transfer';
 
 export function WorkspaceSheet({title,close,tr,children}:{title:string;close:()=>void;tr:Translate;children:ReactNode}) {
@@ -33,6 +33,7 @@ export function WorkspaceSheet({title,close,tr,children}:{title:string;close:()=
 
 export function AccountForm({account,defaultCurrency,tr,busy,submit}:{account?:JournalAccount;defaultCurrency:Currency;tr:Translate;busy:boolean;submit:(event:FormEvent<HTMLFormElement>,kind:AccountKind)=>void}) {
   const [kind,setKind]=useState<AccountKind>(account?kindOf(account):'bank');
+  const [code,setCode]=useState(account?.currency??defaultCurrency);
   const [institution,setInstitution]=useState(account?.profile?.institution??'');
   const [preset,setPreset]=useState(providers.includes(institution)?institution:institution?'custom':'');
   const [name,setName]=useState(account?.label??'');
@@ -44,6 +45,7 @@ export function AccountForm({account,defaultCurrency,tr,busy,submit}:{account?:J
       const value=event.target.value;
       setPreset(value);setInstitution(value==='custom'?'':value);
       if(!name&&providers.includes(value)) setName(value);
+      if(!account&&['Alipay','WeChat Pay'].includes(value)) {setKind('cash');setCode('CNY');}
       if(!account&&['Tiger','Moomoo'].includes(value)) setKind('investment');
     }}>
       <option value="">{tr('No institution','无所属机构')}</option>
@@ -54,7 +56,7 @@ export function AccountForm({account,defaultCurrency,tr,busy,submit}:{account?:J
     <input name="institution" type="hidden" value={institution}/>
     <label>{tr('Account name','账户名称')}<input name="name" value={name} onChange={event=>setName(event.target.value)} maxLength={80} required placeholder={tr('Everyday account','例如：日常支出')}/></label>
     <div className="form-grid">
-      <label>{tr('Currency','币种')}<select aria-label={tr('Currency','币种')} name="currency" defaultValue={account?.currency??defaultCurrency} disabled={!!account}>
+      <label>{tr('Currency','币种')}<select aria-label={tr('Currency','币种')} name="currency" value={code} onChange={event=>setCode(event.target.value as Currency)} disabled={!!account}>
         {currencies.map(item=><option key={item}>{item}</option>)}
       </select></label>
       {!account&&<label>{tr('Opening balance','期初余额')}<input name="opening" inputMode="decimal" maxLength={18} placeholder="0.00"/></label>}

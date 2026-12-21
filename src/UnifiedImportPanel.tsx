@@ -1,6 +1,7 @@
 import {TransferCandidates} from './TransferCandidates.tsx';
 import {PurchaseReview} from './PurchaseReview.tsx';
 import {purchaseSelections,purchaseRules,type PurchaseCategory} from './finance/purchase-rules.ts';
+import {isWallet,walletMatches} from './finance/documents/wallet-csv.ts';
 import {bindBankExport,nativeBankParser,type BankExport} from './finance/documents/bank-csv.ts';
 import {StatementSummary,PayrollDetails} from './StatementSummary.tsx';
 import {cleanStatement,statementBoundary} from './finance/history.ts';
@@ -72,6 +73,7 @@ export function UnifiedImportPanel({revision,masked=false,refresh,zh,format,char
   const [issueLimit,setIssueLimit]=useState(15);
   const [storageFault,setStorageFault]=useState(false);
   const field=useRef<HTMLInputElement>(null);
+  const photos=useRef<HTMLInputElement>(null);
   const chooser=useRef<ReturnType<typeof setTimeout>|undefined>(undefined);
   const active=useRef(false);
   const tr=(en:string,han:string)=>zh?han:en;
@@ -124,13 +126,14 @@ export function UnifiedImportPanel({revision,masked=false,refresh,zh,format,char
   },[zh]);
 
   useEffect(()=>{
-    const control=field.current;
+    const control=field.current,images=photos.current;
     const cancel=()=>{
       clearTimeout(chooser.current);
       setMessage(zh?'未选择文件。':'No file selected.');
     };
     control?.addEventListener('cancel',cancel);
-    return ()=>{control?.removeEventListener('cancel',cancel);clearTimeout(chooser.current);};
+    images?.addEventListener('cancel',cancel);
+    return ()=>{images?.removeEventListener('cancel',cancel);control?.removeEventListener('cancel',cancel);clearTimeout(chooser.current);};
   },[zh]);
 
   async function synchronize() {
@@ -163,6 +166,7 @@ export function UnifiedImportPanel({revision,masked=false,refresh,zh,format,char
   }
   const itemised=(doc:EvidenceDocument)=>doc.parser==='smrt-payroll-items-v2'&&!!doc.payroll;
   const candidates=(doc:EvidenceDocument)=>chart.filter(item=>item.role==='asset'&&!item.componentOf&&!item.security&&!item.profile?.archived&&
+    (!doc.rows?.length||walletMatches(doc.rows[0].institution,item))&&
     (doc.parser!==nativeBankParser||['bank','savings','cash'].includes(item.profile?.kind??'cash'))&&
     (itemised(doc)?doc.payroll!.slip.currency===item.currency&&['bank','savings','cash'].includes(item.profile?.kind??'cash'):
       !!doc.rows?.length&&doc.rows.every(row=>row.currency===item.currency)));
@@ -214,7 +218,7 @@ export function UnifiedImportPanel({revision,masked=false,refresh,zh,format,char
           (!item.doc.statementCheck||cleanStatement(item.doc))).map(selection)].filter(Boolean));
       return accounts.size===1?available.find(account=>accounts.has(account.id))?.id??'':'';
     }
-    if(!first) return '';
+    if(!first||first.account==='unbound-wallet') return '';
     const mapped=new Set(previousRows.filter(row=>institution(row.institution)===institution(first.institution)&&row.currency===first.currency&&
       (row.sourceAccount??row.account)===first.account).map(row=>'account/'+row.account));
     const key=sourceKey(draft.doc);
@@ -224,7 +228,7 @@ export function UnifiedImportPanel({revision,masked=false,refresh,zh,format,char
     }
     if(mapped.size) return mapped.size===1?available.find(item=>mapped.has(item.id))?.id??'':'';
     const issuer=institution(first.institution);
-    if(key&&first.account.startsWith('pdf-')&&['DBS / POSB','OCBC'].includes(issuer)) {
+    if(key&&first.account.startsWith('pdf-')&&['DBS / POSB','OCBC','UOB'].includes(issuer)) {
       const eligible=bankWallets.filter(wallet=>wallet.currency===first.currency&&
         institution(wallet.profile?.institution??'')===issuer);
       if(eligible.length===1&&!previousRows.some(row=>row.sourceAccount&&'account/'+row.account===eligible[0].id&&
@@ -233,6 +237,18 @@ export function UnifiedImportPanel({revision,masked=false,refresh,zh,format,char
         return eligible[0].id;
     }
     return available.find(item=>item.id==='account/'+first.account)?.id??'';
+  }
+  function paymentReview(doc:EvidenceDocument) {
+    const pending=doc.paymentReview;
+    if(!pending) return null;
+    const labels={external:tr('Check the funding account or card statement','核对支付渠道或对应银行卡账单'),
+      status:tr('Check transaction status or refund','核对交易状态或退款'),
+      direction:tr('Check the direction of payment','核对收支方向'),
+      details:tr('Check the date, amount and order ID','核对日期、金额及订单号')};
+    return <details className="unified-evidence-row">
+      <summary>{pending.institution} · {pending.held.length} {tr('rows held outside the ledger','条记录未计入账本，请核对')}</summary>
+      {pending.held.map(({row,reason})=><p key={row}>{tr('Record ','记录 ')}{row} · {labels[reason]}</p>)}
+    </details>;
   }
   function preview(draft:Draft) {
     const edits=bankEdits[draft.id];
@@ -384,7 +400,8 @@ export function UnifiedImportPanel({revision,masked=false,refresh,zh,format,char
         file_layout_invalid:tr('This file format could not be verified','无法核对文件格式')
       };
       for(const [index,file] of files.entries()) {
-        const mime=mimes[file.name.split('.').at(-1)?.toLowerCase()??''];
+        const mime=mimes[file.name.split('.').at(-1)?.toLowerCase()??'']??
+          (['image/jpeg','image/png','application/pdf'].includes(file.type)?file.type:undefined);
         const position=' · '+(index+1)+'/'+files.length;
         if(!mime) {unread.push(file.name+' · '+tr('Unsupported file type','不支持该文件类型'));continue;}
         try {
@@ -681,6 +698,9 @@ export function UnifiedImportPanel({revision,masked=false,refresh,zh,format,char
       </div>}
       <input ref={field} className="file-choice" id="statement-files" aria-label={tr('Choose files','选择文件')} type="file" multiple
         accept=".pdf,.csv,.json,.png,.jpg,.jpeg,application/pdf,text/csv,application/json,image/png,image/jpeg" disabled={busy} onClick={choosing} onChange={upload}/>
+      <button type="button" className="secondary compact" disabled={busy} onClick={()=>photos.current?.click()}>
+        {tr('Choose screenshots from Photos','从相册选择截图')}</button>
+      <input ref={photos} hidden type="file" multiple accept="image/png,image/jpeg" disabled={busy} onClick={choosing} onChange={upload}/>
       <p className="message statement-status" role="status">{message}</p>
       {failed&&<p className="message error statement-errors" role="alert">{failed}</p>}
       {storageFault&&<button className="text-action" onClick={openStatus}>{tr('Open workspace status','查看工作区状态')}</button>}
@@ -705,6 +725,10 @@ export function UnifiedImportPanel({revision,masked=false,refresh,zh,format,char
           (draft.bankCandidate?tr('Bank table found','已找到银行流水表'):draft.doc.wealth?'OCBC':draft.doc.format==='image'?tr('Image original','图片原件'):tr('Layout not recognized','未识别版式'))}
           {draft.doc.rows?.length?' · '+draft.doc.rows.length+tr(' transactions',' 笔交易'):''}</small>
         {boundaryWarning(draft)}
+        {paymentReview(draft.doc)}
+        {isWallet(draft.doc.rows?.[0]?.institution??'')&&<p className="muted">{tr(
+          'Only wallet balance movements are included. Select the matching CNY wallet and check the transaction dates.',
+          '仅列钱包余额变动。请选择该平台对应的人民币钱包，并核对交易日期。')}</p>}
         <StatementSummary doc={preview(draft)} format={format} tr={tr}/>
         {draft.doc.brokerage&&<BrokerActivity doc={draft.doc} format={format} tr={tr} masked={masked}/>}
         {draft.doc.payroll&&<PayrollDetails slip={draft.doc.payroll.slip} tr={tr} format={format}/>}
@@ -773,7 +797,7 @@ export function UnifiedImportPanel({revision,masked=false,refresh,zh,format,char
           <button type="button" className="text-action" onClick={()=>downloadLayout(draft)}>
             {tr('Download redacted layout','下载脱敏版式')}</button>
         </>}
-        {!draft.currencySource&&!draft.bankCandidate&&draft.doc.status==='unsupported'&&draft.doc.format!=='image'&&!hasMapping(draft.id)&&
+        {!draft.currencySource&&!draft.bankCandidate&&!draft.doc.paymentReview&&draft.doc.status==='unsupported'&&draft.doc.format!=='image'&&!hasMapping(draft.id)&&
           <p className="muted">{tr('Saving an original alone does not post transactions.','仅保存原件不会入账。')}</p>}
         {!!preview(draft).statementCheck?.mismatch.length&&<p className="message error">{tr('The statement has a balance discrepancy. Review it before confirming.','账单余额无法对平，请核对后确认。')}</p>}
         {draft.scan?.status==='read'&&<details className="unified-evidence-row" open>
@@ -842,6 +866,7 @@ export function UnifiedImportPanel({revision,masked=false,refresh,zh,format,char
             return <div key={doc.id}>
               {context.originals.includes(doc.id)?<LedgerOriginal className="secondary compact" id={doc.id} name={doc.name}>{tr('Download original','下载原件')}</LedgerOriginal>:
                 <p className="muted">{tr('Original unavailable','原件缺失')}</p>}
+              {paymentReview(doc)}
               {canMap&&doc.format==='pdf'&&context.originals.includes(doc.id)&&
                 <button type="button" className="secondary compact" disabled={busy||drafts.length>=maxBatchFiles||drafts.some(item=>item.doc.id===doc.id)}
                   onClick={()=>reread(doc)}>{tr('Read saved PDF again','重新识别已存 PDF')}</button>}

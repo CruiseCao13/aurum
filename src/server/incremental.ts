@@ -23,21 +23,22 @@ function add(map:Map<string,bigint>,id:string,units:bigint) {map.set(id,(map.get
 
 export function ledgerProjection(book:Book,entries:JournalEvent[]) {
   const byAccount=new Map(book.accounts.map(account=>[account.id,account]));
-  const byEvent=new Map(book.events.map(event=>[event.id,event]));
   const totals=new Map<string,bigint>(),days=new Map<string,bigint>(),months=new Map<string,bigint>();
   for(const event of entries) {
-    const original=event.reverses?byEvent.get(event.reverses)!:event;
-    const invested=event.postings.some(line=>byAccount.get(line.account)?.ownership?.purpose==='investment');
     for(const line of event.postings) {
-      const units=BigInt(line.units),account=byAccount.get(line.account)!;
+      const units=BigInt(line.units);
       add(totals,line.account,units);
       add(days,key(line.account,event.posted??''),units);
-      if(!event.posted||original.kind==='exchange'||original.kind==='trade'||!['income','expense'].includes(account.role)) continue;
-      const kind:FlowKind=invested||account.id.endsWith('/income/dividend')?'investment':account.role as 'income'|'expense';
-      add(months,key(event.posted.slice(0,7),account.currency,kind),-units);
     }
   }
   const financial=flowValues(book.accounts,entries,book.events);
+  // Use the same classifications for monthly cards and period reports.
+  // The existing monthly index stores outflows with a negative sign.
+  for(const row of financial) {
+    if(row.kind==='realized') continue;
+    const kind:FlowKind=row.kind==='expenses'?'expense':row.kind==='investmentCash'?'investment':'income';
+    add(months,key(row.day.slice(0,7),row.currency,kind),BigInt(row.units)*(kind==='expense'?-1n:1n));
+  }
   return {byAccount,totals,days,months,financial};
 }
 
@@ -126,6 +127,20 @@ export class IncrementalLedger {
     const parse=commandSchema.safeParse(input);
     if(!parse.success && !restore?.final && !extra) throw new HttpError(422,'invalid_command');
     const command=extra?.legacy??(parse.success?parse.data:{accounts:[],events:[]});
+    // Only evidence operations can atomically update links with their reversals.
+    // Protect both the manual change endpoint and direct journal commands.
+    if(!restore&&!extra) {
+      const targets=new Set(command.events.flatMap(event=>event.reverses?[event.reverses]:[]));
+      if(targets.size) {
+        const raw=await this.db.prepare('SELECT payload FROM ledger_evidence').first<string>('payload');
+        const proof=await unpackMetadata(raw!) as Evidence;
+        if(proof.links.some(link=>targets.has(link.event))||
+          proof.batches.some(batch=>batch.events.some(id=>targets.has(id)))||
+          proof.decisions.some(item=>item.event&&targets.has(item.event))||
+          proof.transferReviews?.some(item=>item.events.some(id=>targets.has(id))))
+          throw new HttpError(409,'entry_requires_evidence');
+      }
+    }
     const writes=command.accounts.length||command.events.length?await this.plan(command,head.sequence,Boolean(restore)):[];
     if(restore?.final) await this.verifyTransit();
     const statements=[this.db.prepare('INSERT INTO ledger_receipt VALUES(?,?,?,?)').bind(move.id,head.revision+1,move.hash,head.mode),
@@ -217,7 +232,7 @@ export class IncrementalLedger {
     if(head.mode==='restoring'||Number(legacy.results[0].revision)>0) throw new HttpError(409,'workspace_unavailable');
     const proof=await unpackMetadata(String(evidence.results[0].payload)) as Evidence;
     return {through:head.sequence,revision:head.revision,accounts:parseRows<JournalAccount>(chart.results as Row[]).sort((a,b)=>Number(Boolean(a.componentOf))-Number(Boolean(b.componentOf))),
-      evidence:proof.documents.length||proof.marketHistory?.length||proof.watchlist!==undefined?proof:undefined,legacy:parseRows<unknown>(metadata.results as Row[])[0],
+      evidence:proof.documents.length||proof.marketHistory?.length||proof.watchlist!==undefined||proof.savingsGoals?.length?proof:undefined,legacy:parseRows<unknown>(metadata.results as Row[])[0],
       originals:files.results.length?files.results as unknown as FileRecord[]:undefined};
   }
   restoredOriginal(record:FileRecord,revision:number) {

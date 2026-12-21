@@ -143,3 +143,16 @@ test('a payslip without a bank reference only links a unique same-day salary',as
     assert.equal(next.evidence.links.filter(link=>link.document===doc.id).length,links);
   }
 });
+
+test('UOB deposit table requires an unambiguous issuer, account, currency and reconciled printed balances in text or OCR',async()=>{
+  const rows=edit(lines,['POSB - Synthetic test statement','United Overseas Bank Limited']);
+  const bank=await extractDocumentLines(rows);
+  assert.equal(bank?.report?.institution,'UOB');
+  assert.equal(bank?.report?.closing,'45154');
+  assert.ok(bank?.report?.account.startsWith('pdf-'));
+  for(const line of rows) for(const cell of line.cells) cell.confidence=96;
+  assert.deepEqual((await extractScan(rows))?.rows,bank?.rows);
+  assert.equal(await extractScan(edit(rows,['2.19','2.18'])),null);
+  rows.unshift({...rows[0],cells:[{text:'OCBC Bank',x:10,confidence:99}]});
+  assert.equal(await extractScan(rows),null);
+});

@@ -7,7 +7,7 @@ export function statementDescription(value:string) {
 
 export function classify(description:string,signed:bigint):BankRow['type'] {
   if(signed>0n&&/^(?:(?:GIRO|IBG|GIRO CREDIT|INWARD GIRO)[ :/-]+)?(?:SALARY|PAYROLL|WAGES|SALA)\b/i.test(description)) return 'salary';
-  if(signed<0n&&/^(?:POSB |DBS |OCBC )?(?:VISA (?:DEBIT|PURCHASE)|MASTERCARD PURCHASE|PAY OTHER BK VS\/MC|(?:DEBIT )?CARD TRANSACTION|NETS QR)\b/i.test(description)) return 'expense';
+  if(signed<0n&&/^(?:POSB |DBS |OCBC |UOB )?(?:VISA (?:DEBIT|PURCHASE)|MASTERCARD PURCHASE|PAY OTHER BK VS\/MC|(?:DEBIT )?CARD TRANSACTION|NETS QR)\b/i.test(description)) return 'expense';
   if(signed>0n&&/^(?:BONUS )?INTEREST(?: EARNED| CREDIT)?\b/i.test(description)) return 'interest';
   if(signed>0n&&/^(?:DEBIT )?CARD REFUND\b/i.test(description)) return 'refund';
   if(signed<0n&&/^(?:POINT[ -]OF[ -]SALE|POS PURCHASE|(?:DEBIT )?CARD PURCHASE|NETS PURCHASE)\b/i.test(description)) return 'expense';
@@ -52,4 +52,11 @@ export function merchantCategory(row:BankRow) {
   if(/\b(?:CLINIC|HOSPITAL|DENTAL|PHARMACY)\b/.test(merchant)) return 'medical';
   if(/\bINSURANCE PREMIUM\b/.test(merchant)) return 'insurance';
   if(/\b(?:DEPARTMENT STORE|ONLINE SHOPPING)\b/.test(merchant)) return 'shopping';
+}
+
+// An identifier may be repeated on a continuation line. Conflicting values
+// must never let the first occurrence authorize an automatic transfer.
+export function transferReference(description:string) {
+  const refs=new Set(Array.from(description.matchAll(/\b(?:transfer\s+)?ref(?:erence)?\s*[:#]\s*([A-Z0-9_.:-]{3,50})(?=\s|$)/gi),m=>m[1]));
+  return refs.size===1?[...refs][0]:undefined;
 }
