@@ -1,0 +1,10 @@
+{
+  "appId": "app.aurum.personal",
+  "appName": "Aurum",
+  "webDir": "www",
+  "loggingBehavior": "none",
+  "ios": {
+    "webContentsDebuggingEnabled": false,
+    "contentInset": "automatic"
+  }
+}

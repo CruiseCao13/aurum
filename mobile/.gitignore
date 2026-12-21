@@ -1,0 +1,6 @@
+www/
+*.mobileprovision
+*.p12
+*.p8
+*.xcarchive
+DerivedData/

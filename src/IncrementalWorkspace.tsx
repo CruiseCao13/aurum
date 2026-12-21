@@ -48,7 +48,7 @@ function money(units:bigint,code:Currency,numbers:Intl.NumberFormat) {
   return (units<0n?'−':'')+code+' '+numbers.format(BigInt(whole))+'.'+fraction;
 }
 
-export function IncrementalWorkspace({demo,local}:{demo:(exit:()=>void)=>ReactNode;local?:{data:ReactNode;lock:()=>void}}) {
+export function IncrementalWorkspace({demo,local}:{demo?:(exit:()=>void)=>ReactNode;local?:{data:ReactNode;lock:()=>void}}) {
   const [tab,setTab]=useState(currentTab);
   const [prefs,setPrefs]=useState(()=>preferences(Boolean(local)));
   const [view,setView]=useState<LedgerView|null>(null);
@@ -314,7 +314,7 @@ export function IncrementalWorkspace({demo,local}:{demo:(exit:()=>void)=>ReactNo
     </div>;
   };
   function enterDemo() {location.hash='overview';setDemoOpen(true);}
-  if(demoOpen) return demo(()=>{setDemoOpen(false);navigate('settings');});
+  if(demoOpen&&demo) return demo(()=>{setDemoOpen(false);navigate('settings');});
   if(!view) return <main className="login"><div className="login-card"><BrandIcon large/><div className="wordmark">Aurum</div>
     <h1>{tr('Your wealth workspace','你的财富工作区')}</h1>
     <p role="status">{pending?tr('Opening your workspace…','正在打开工作区…'):tr('Your accounts, statements and reports, together.','账户、账单和财报都在这里。')}</p>
@@ -385,8 +385,8 @@ export function IncrementalWorkspace({demo,local}:{demo:(exit:()=>void)=>ReactNo
             <h2>{tr('Other ways to begin','也可以这样开始')}</h2>
             <div className="panel"><button className="row" onClick={statementImport}><span className="row-icon"><Upload size={18}/></span>
               <span className="row-label"><strong>{tr('Upload a statement','上传账单')}</strong><small>{tr('Preview a file before adding transactions','查看文件预览，再确认入账')}</small></span><ChevronRight size={17}/></button>
-              <button className="row" onClick={enterDemo}><span className="row-icon"><ChartNoAxesCombined size={18}/></span>
-                <span className="row-label"><strong>{tr('Try the demo','体验演示')}</strong><small>{tr('Explore with sample accounts and holdings','使用合成账户和持仓试用')}</small></span><ChevronRight size={17}/></button></div>
+              {demo&&<button className="row" onClick={enterDemo}><span className="row-icon"><ChartNoAxesCombined size={18}/></span>
+                <span className="row-label"><strong>{tr('Try the demo','体验演示')}</strong><small>{tr('Explore with sample accounts and holdings','使用合成账户和持仓试用')}</small></span><ChevronRight size={17}/></button>}</div>
           </section>}
         </>}
         {tab==='assets'&&<>
@@ -411,7 +411,7 @@ export function IncrementalWorkspace({demo,local}:{demo:(exit:()=>void)=>ReactNo
         </>}
         {tab==='markets'&&<WorkspaceMarkets tr={tr} masked={prefs.masked} format={format} legacyWatchlist={prefs.watchlist} clearLegacyWatchlist={()=>changePrefs({watchlist:[]})} refresh={refresh}
           importFiles={statementImport} newAccount={()=>navigate('assets')} revision={view.revision} ledgerBalance={groups(eligible.filter(row=>kindOf(row)==='investment'&&view.balances.some(amount=>amount.account===row.id)))}/>}
-        {tab==='settings'&&<WorkspaceSettings revision={view.revision} prefs={prefs} setPrefs={changePrefs} tr={tr} openDemo={enterDemo}
+        {tab==='settings'&&<WorkspaceSettings revision={view.revision} prefs={prefs} setPrefs={changePrefs} tr={tr} openDemo={demo?enterDemo:undefined}
           connections={()=>navigate('markets')} showReadiness={openReadiness} localData={local?.data} signOut={local?local.lock:()=>open('logout')} onReset={next=>{setView(next);setRecent(null);setReturns([]);setBrokerSnapshots([]);setStatement(null);setConflict(false);}}/>}
       </div>
     </main>

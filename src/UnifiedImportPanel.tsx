@@ -73,6 +73,7 @@ export function UnifiedImportPanel({revision,masked=false,refresh,zh,format,char
   const [issueLimit,setIssueLimit]=useState(15);
   const [storageFault,setStorageFault]=useState(false);
   const field=useRef<HTMLInputElement>(null);
+  const photos=useRef<HTMLInputElement>(null);
   const chooser=useRef<ReturnType<typeof setTimeout>|undefined>(undefined);
   const active=useRef(false);
   const tr=(en:string,han:string)=>zh?han:en;
@@ -125,13 +126,14 @@ export function UnifiedImportPanel({revision,masked=false,refresh,zh,format,char
   },[zh]);
 
   useEffect(()=>{
-    const control=field.current;
+    const control=field.current,images=photos.current;
     const cancel=()=>{
       clearTimeout(chooser.current);
       setMessage(zh?'未选择文件。':'No file selected.');
     };
     control?.addEventListener('cancel',cancel);
-    return ()=>{control?.removeEventListener('cancel',cancel);clearTimeout(chooser.current);};
+    images?.addEventListener('cancel',cancel);
+    return ()=>{images?.removeEventListener('cancel',cancel);control?.removeEventListener('cancel',cancel);clearTimeout(chooser.current);};
   },[zh]);
 
   async function synchronize() {
@@ -398,7 +400,8 @@ export function UnifiedImportPanel({revision,masked=false,refresh,zh,format,char
         file_layout_invalid:tr('This file format could not be verified','无法核对文件格式')
       };
       for(const [index,file] of files.entries()) {
-        const mime=mimes[file.name.split('.').at(-1)?.toLowerCase()??''];
+        const mime=mimes[file.name.split('.').at(-1)?.toLowerCase()??'']??
+          (['image/jpeg','image/png','application/pdf'].includes(file.type)?file.type:undefined);
         const position=' · '+(index+1)+'/'+files.length;
         if(!mime) {unread.push(file.name+' · '+tr('Unsupported file type','不支持该文件类型'));continue;}
         try {
@@ -695,6 +698,9 @@ export function UnifiedImportPanel({revision,masked=false,refresh,zh,format,char
       </div>}
       <input ref={field} className="file-choice" id="statement-files" aria-label={tr('Choose files','选择文件')} type="file" multiple
         accept=".pdf,.csv,.json,.png,.jpg,.jpeg,application/pdf,text/csv,application/json,image/png,image/jpeg" disabled={busy} onClick={choosing} onChange={upload}/>
+      <button type="button" className="secondary compact" disabled={busy} onClick={()=>photos.current?.click()}>
+        {tr('Choose screenshots from Photos','从相册选择截图')}</button>
+      <input ref={photos} hidden type="file" multiple accept="image/png,image/jpeg" disabled={busy} onClick={choosing} onChange={upload}/>
       <p className="message statement-status" role="status">{message}</p>
       {failed&&<p className="message error statement-errors" role="alert">{failed}</p>}
       {storageFault&&<button className="text-action" onClick={openStatus}>{tr('Open workspace status','查看工作区状态')}</button>}

@@ -14,16 +14,19 @@ const database=new LocalDatabase();
 let session:LocalVault|undefined;
 let engine:ReturnType<typeof initSqlJs>|undefined;
 
+const native=import.meta.env.VITE_AURUM_IOS==='true';
 installLocalTransport(async(input,init)=>{
-  const url=new URL(input instanceof Request?input.url:String(input),location.origin);
-  if(url.origin!==location.origin||!url.pathname.startsWith('/api/v2/')) return Response.json({error:'local_not_available'},{status:404});
+  const url=new URL(input instanceof Request?input.url:String(input),location.href);
+  if(url.protocol!==location.protocol||url.host!==location.host||!url.pathname.startsWith('/api/v2/')) return Response.json({error:'local_not_available'},{status:404});
   if(!session) return Response.json({error:'local_locked'},{status:423});
-  const request=new Request(input instanceof Request?input:url,init);
+  // Custom WebKit schemes can have an opaque origin. This Request is only
+  // dispatched to LocalVault in memory. No network request is made.
+  const request=new Request(native?'https://local.invalid'+url.pathname+url.search:input instanceof Request?input:url,init);
   if(request.signal.aborted) throw new DOMException('Aborted','AbortError');
   return session.dispatch(url.pathname.slice('/api/v2'.length),request);
 });
 
-export default function LocalWorkspace({demo}:{demo:(exit:()=>void)=>ReactNode}) {
+export default function LocalWorkspace({demo}:{demo?:(exit:()=>void)=>ReactNode}) {
   const [vault,setVault]=useState<LocalVault>(),[exists,setExists]=useState<boolean>(),[error,setError]=useState('');
   const [busy,setBusy]=useState(false),[generation,setGeneration]=useState(0);
   const zh=navigator.language.startsWith('zh');
@@ -36,7 +39,7 @@ export default function LocalWorkspace({demo}:{demo:(exit:()=>void)=>ReactNode})
     void database.exists().then(setExists,()=>setError(tr('Browser storage is unavailable.','浏览器存储暂不可用。')));
     const hide=(event:PageTransitionEvent)=>{if(event.persisted) lock();};
     window.addEventListener('pagehide',hide);
-    if(import.meta.env.PROD&&import.meta.env.VITE_AURUM_PRIVATE!=='true'&&'serviceWorker' in navigator) void navigator.serviceWorker.register('/sw.js').catch(()=>{});
+    if(!native&&import.meta.env.PROD&&import.meta.env.VITE_AURUM_PRIVATE!=='true'&&'serviceWorker' in navigator) void navigator.serviceWorker.register('/sw.js').catch(()=>{});
     return ()=>{window.removeEventListener('pagehide',hide);session?.lock();session=undefined;};
   },[]);
   async function submit(event:FormEvent<HTMLFormElement>) {
@@ -80,6 +83,7 @@ function LocalDataPanel({vault,onRestored}:{vault:LocalVault;onRestored:()=>void
   const tr=(en:string,cn:string)=>zh?cn:en;
   const [message,setMessage]=useState(''),[fault,setFault]=useState(''),[busy,setBusy]=useState(false);
   const [file,setFile]=useState<File>(),[preview,setPreview]=useState<Awaited<ReturnType<LocalVault['prepareBackup']>>>();
+  const [ready,setReady]=useState<File>();
   const [recovery,setRecovery]=useState(false),[reviewPrevious,setReviewPrevious]=useState(false);
   useEffect(()=>{void vault.hasRecovery().then(setRecovery,()=>{});},[vault]);
   function perform(event:FormEvent<HTMLFormElement>,work:(phrase:string)=>Promise<void>) {
@@ -97,14 +101,28 @@ function LocalDataPanel({vault,onRestored}:{vault:LocalVault;onRestored:()=>void
   }
   return <div className="form">
     <form className="form" onSubmit={event=>perform(event,async phrase=>{
+      setReady(undefined);
       const archive=await vault.exportBackup(phrase);
-      saveDownload(archive,'Aurum-'+new Date().toISOString().slice(0,10)+'.zip');
+      const name='Aurum-'+new Date().toISOString().slice(0,10)+'.zip';
+      if(native) setReady(new File([archive],name,{type:'application/zip'}));
+      else saveDownload(archive,name);
       setMessage(tr('Encrypted backup ready to save in Files.','加密备份已生成，可保存到「文件」。'));
     })}>
       <label>{tr('New backup password','新备份密码')}<input type="password" name="phrase" minLength={12} maxLength={256}
         autoComplete="new-password" required disabled={busy}/></label>
       <button type="submit" className="secondary compact" disabled={busy}>{tr('Download encrypted backup','下载加密备份')}</button>
     </form>
+    {ready&&<button type="button" className="secondary compact" onClick={async()=>{
+      try {
+        if(!navigator.canShare?.({files:[ready]})) throw new Error('share_unavailable');
+        await navigator.share({files:[ready]});
+        setReady(undefined);setMessage('');
+      } catch(reason) {
+        if(reason instanceof DOMException&&reason.name==='AbortError') return;
+        setFault(tr('Saving failed. Keep this ledger on the device until you can verify a backup.',
+          '保存失败。请保留本机账本，直到完成备份验证。'));
+      }
+    }}>{tr('Save encrypted ZIP to Files','将加密 ZIP 保存到「文件」')}</button>}
     <label>{tr('Select a local backup','选择本机备份')}<input className="file-choice" type="file" accept=".aurum,.zip,application/zip,application/octet-stream" disabled={busy}
       onChange={event=>{
         const current=event.currentTarget,chosen=current.files?.[0];
