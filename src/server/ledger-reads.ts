@@ -1,3 +1,5 @@
+import {valueOn} from '../finance/operations.ts';
+import type {Evidence} from '../finance/evidence.ts';
 import {accountHistory,cashAccount,entryBalances,type BalanceHistory,type Coverage,type ChartHistory} from '../finance/balance-history.ts';
 import {attributeSecurity} from '../finance/investment-attribution.ts';
 import {datedMarketData,type MarketObservation} from '../finance/market-history.ts';
@@ -76,7 +78,8 @@ export class LedgerReads {
     const chart=(await session.prepare('SELECT payload FROM ledger_chart ORDER BY id').all<{payload:string}>()).results
       .map(row=>JSON.parse(row.payload) as JournalAccount)
       .filter(row=>!row.componentOf&&row.ownership?.scope!=='excluded'&&['asset','liability','transit','suspense'].includes(row.role));
-    const history=dailyWealth(chart,currency,today,range);
+    const evidence=await new UnifiedEvidence(this.storage,this.ledger).evidence();
+    const history=dailyWealth(chart,currency,today,range,evidence.marketHistory);
     const wallets=includeBalances?chart.filter(cashAccount):[];
     const balances=new Map(wallets.map(item=>[item.id,[] as DailyPosting[]]));
     const accounts=JSON.stringify(chart.map(row=>row.id));
@@ -93,7 +96,7 @@ export class LedgerReads {
       ({account,day}=page.at(-1)!);
     }
     const spans=new Map<string,Coverage[]>();
-    const result:ChartHistory=await this.exchangeCoverage(history.finish(),chart,spans);
+    const result:ChartHistory=await this.exchangeCoverage(history.finish(),chart,spans,evidence);
     if(includeBalances) {
       result.balances=wallets.flatMap(item=>accountHistory(item,balances.get(item.id)!,today,spans.get(item.id.slice(8)))??[]);
       await this.addEntryBalances(result.balances);
@@ -120,9 +123,8 @@ export class LedgerReads {
     }
   }
 
-  private async exchangeCoverage(history:WealthHistory,chart:JournalAccount[],spans:Map<string,Coverage[]>) {
+  private async exchangeCoverage(history:WealthHistory,chart:JournalAccount[],spans:Map<string,Coverage[]>,evidence:Evidence) {
     if(!history.points.length) return history;
-    const evidence=await new UnifiedEvidence(this.storage,this.ledger).evidence();
     const confirmed=new Set(evidence.batches.filter(batch=>batch.status==='confirmed').flatMap(batch=>batch.documents));
     const accounts=new Set(chart.map(row=>row.id));
     const sources=evidence.documents.filter(doc=>(doc.exchange||doc.parser==='sg-bank-columns-v2')&&doc.report&&accounts.has('account/'+doc.report.account)&&confirmed.has(doc.id));
@@ -178,7 +180,7 @@ export class LedgerReads {
     });
   }
 
-  async report(from:string,to:string) {
+  async report(from:string,to:string,base?:Currency,observations:MarketObservation[]=[]) {
     if(!day.safeParse(from).success||!day.safeParse(to).success||from>to) throw new HttpError(400,'invalid_range');
     const session=this.storage.withSession('first-primary');
     const before=await this.ledger.assertReadable();
@@ -229,7 +231,10 @@ export class LedgerReads {
     const previous=summarizedReport(accounts,opening,[],from,from);
     const current=summarizedReport(accounts,balances,flows,from,to,previous.currencies.map(row=>row.currency));
     const byCurrency=new Map(previous.currencies.map(row=>[row.currency,row.net]));
-    return {revision:before.revision,...current,cashFlow:cashStatement(accounts,opening,balances),monthlySavings:monthlySavings(flows),wealth:current.currencies.map(row=>{
+    const measured=base?valueOn({version:2,accounts,events:[]},to,base,datedMarketData(observations),balances):undefined;
+    const valuation=measured?{currency:base,asOf:to,net:measured.total?.toString()??null,
+      missing:[...new Set(measured.issues.map(issue=>issue.split(':')[0]))]}:undefined;
+    return {revision:before.revision,...current,...(valuation?{valuation}:{}),cashFlow:cashStatement(accounts,opening,balances),monthlySavings:monthlySavings(flows),wealth:current.currencies.map(row=>{
       const opening=byCurrency.get(row.currency)??'0';
       const change=BigInt(row.net)-BigInt(opening);
       const uncertain=Boolean(current.unclassified||previous.unclassified);

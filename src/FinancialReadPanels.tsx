@@ -143,7 +143,7 @@ export function TransactionPanel({chart,zh,format,revision,refresh}:{chart:Journ
 }
 
 type Attribution=NonNullable<ReturnType<typeof attributeSecurity>>;
-type OverviewReport=FinancialReport&{payroll?:PayBreakdown[];year?:number;cashFlow:ReturnType<typeof cashStatement>;monthlySavings:ReturnType<typeof monthlySavings>;
+type OverviewReport=FinancialReport&{valuation?:{currency:Currency;asOf:string;net:string|null};payroll?:PayBreakdown[];year?:number;cashFlow:ReturnType<typeof cashStatement>;monthlySavings:ReturnType<typeof monthlySavings>;
   attribution?:Array<Attribution&{account:string}>;revision:number;allocation?:ReturnType<typeof investmentAllocation>;investmentReturns?:ReturnType<typeof brokerStatementReturns>;brokerage:BrokerPerformance[];brokerageSnapshots?:ExchangeSnapshot[];
   wealth:Array<{currency:Currency;opening:string;change:string|null;other:string|null}>};
 function offsetMonth(day:string,shift:number) {
@@ -180,11 +180,12 @@ export function ReportPanel({zh,format,masked,currency}:{zh:boolean;format:Forma
     const form=new FormData(event.currentTarget);
     const quarter=today.slice(0,5)+String(Math.floor((Number(today.slice(5,7))-1)/3)*3+1).padStart(2,'0')+'-01';
     const month=today.slice(0,7)+'-01';
-    const from=period==='quarter'?quarter:period==='lastQuarter'?offsetMonth(quarter,-3):period==='lastMonth'?offsetMonth(month,-1):period==='2026'?'2026-01-01':period==='year'?today.slice(0,4)+'-01-01':period==='month'?today.slice(0,7)+'-01':String(form.get('from'));
+    const annual=/^\d{4}$/.test(period);
+    const from=period==='quarter'?quarter:period==='lastQuarter'?offsetMonth(quarter,-3):period==='lastMonth'?offsetMonth(month,-1):annual?period+'-01-01':period==='year'?today.slice(0,4)+'-01-01':period==='month'?today.slice(0,7)+'-01':String(form.get('from'));
     const before=(date:string)=>new Date(Date.parse(date)-86400000).toISOString().slice(0,10);
-    const to=period==='lastQuarter'?before(quarter):period==='lastMonth'?before(month):period==='custom'?String(form.get('to')):period==='2026'&&today>'2026-12-31'?'2026-12-31':today;
+    const to=period==='lastQuarter'?before(quarter):period==='lastMonth'?before(month):period==='custom'?String(form.get('to')):annual&&today>period+'-12-31'?period+'-12-31':today;
     try {
-      const statement=await requestV2<OverviewReport>('reports?'+new URLSearchParams(period==='2026'?{year:'2026',currency}:{from,to,currency}));
+      const statement=await requestV2<OverviewReport>('reports?'+new URLSearchParams(annual?{year:period,currency}:{from,to,currency}));
       setReport(statement);setSnapshots([]);setComparison(null);
       if(compare!=='none') {
         const shift=compare==='year'?-12:-1;
@@ -236,7 +237,8 @@ export function ReportPanel({zh,format,masked,currency}:{zh:boolean;format:Forma
         <option value="month">{tr('This month','本月')}</option>
         <option value="lastMonth">{tr('Last month','上月')}</option>
         <option value="quarter">{tr('This quarter','本季度')}</option><option value="lastQuarter">{tr('Last quarter','上季度')}</option>
-        <option value="year">{tr('This year','本年')}</option><option value="2026">{tr('2026 annual statement','2026 年度财报')}</option><option value="custom">{tr('Custom dates','自定义')}</option>
+        <option value="year">{tr('This year','本年')}</option>{Array.from({length:11},(_,index)=>Number(today.slice(0,4))-index).map(year=>
+          <option key={year} value={year}>{year}{tr(' annual statement',' 年度财报')}</option>)}<option value="custom">{tr('Custom dates','自定义')}</option>
       </select></label>
       {period==='custom'&&<div className="form-grid"><label>{tr('From','开始')}<input type="date" name="from" required/></label>
         <label>{tr('To','结束')}<input type="date" name="to" required/></label></div>}
@@ -271,15 +273,20 @@ export function ReportPanel({zh,format,masked,currency}:{zh:boolean;format:Forma
         {report.year&&<h3 className="section-title">{report.year} {tr('Annual statement','年度个人财报')}</h3>}
         <h3 className="section-title">{tr('Aurum personal statement','Aurum 个人财报')}</h3>
         <p className="section-title muted">{report.from} — {report.to}</p>
+        {report.valuation&&report.currencies.length>1&&<div className="row">
+          <span>{tr('Closing ledger value','期末账面净值')} · {report.valuation.currency}</span>
+          <strong>{report.valuation.net===null?tr('Incomplete','待补齐'):format(BigInt(report.valuation.net),report.valuation.currency)}</strong>
+        </div>}
+        {report.valuation?.net===null&&report.currencies.length>1&&<p className="message">{tr('Check closing-date FX rates, ownership and pending entries.','请核对期末当日汇率、归属和待分类流水。')}</p>}
         {report.unclassified>0&&<p className="message">{tr('Some amounts require classification or ownership confirmation.','部分金额仍需确认分类或所有权。')}</p>}
         {report.currencies.map(row=><div key={row.currency}>
           <h4 className="section-title">{row.currency}</h4>
           {([
             [brokerSnapshots.length?tr('Ledger assets','账本资产'):tr('Assets','资产'),row.assets],
-            [tr('Liabilities','负债'),row.liabilities],[brokerSnapshots.length?tr('Ledger net assets','账本净资产'):tr('Net assets','净资产'),row.net],
+            [tr('Liabilities','负债'),row.liabilities],[brokerSnapshots.length?tr('Ledger net assets','账本净资产'):tr('Net assets','净资产'),row.confirmedNet],
             [tr('Income','收入'),row.income],[tr('Of which salary','其中工资'),row.salary],[tr('Expenses','支出'),row.expenses],[tr('Net savings','净储蓄'),row.savings],
             [tr('Investment cash flow','投资现金流'),row.investmentCash],[tr('Ledger realized investment result','账本已实现投资损益'),row.realized]
-          ] as const).map(([label,units])=><div className="row" key={label}><span>{label}</span><strong className="row-value">{format(BigInt(units),row.currency)}</strong></div>)}
+          ] as const).map(([label,units])=><div className="row" key={label}><span>{label}</span><strong className="row-value">{units==null?tr('Incomplete','待补齐'):format(BigInt(units),row.currency)}</strong></div>)}
           <div className="row"><span>{tr('Savings rate','储蓄率')}</span><strong className="row-value">{masked?'••••':row.savingsBasisPoints===null?'—':formatRate(row.savingsBasisPoints)}</strong></div>
         </div>)}
         {report.payroll?.map(data=><PayrollReport key={data.currency} data={data} tr={tr} format={format} masked={masked}/>)}
@@ -327,7 +334,6 @@ export function ReportPanel({zh,format,masked,currency}:{zh:boolean;format:Forma
             <LedgerOriginal className="secondary compact" id={row.source}>{row.sourceKind==='exchange'?tr('Source package','来源数据包'):tr('Source statement','原始结单')}</LedgerOriginal>
           </div>
         </details>)}
-        {report.year&&<>
           <h4 className="section-title">{tr('Cash movements by currency','现金流量表（原币）')}</h4>
           {report.cashFlow.length?report.cashFlow.map(row=><div className="row" key={row.currency}>
             <span>{row.currency}<small>{tr('Opening cash','期初现金')} {format(BigInt(row.opening),row.currency)} ·
@@ -337,9 +343,8 @@ export function ReportPanel({zh,format,masked,currency}:{zh:boolean;format:Forma
           <h4 className="section-title">{tr('Monthly savings rate','月度储蓄率')}</h4>
           {report.monthlySavings.map(row=><div className="row" key={row.month+row.currency}>
             <span>{row.month} · {row.currency}<small>{tr('Savings','净储蓄')} {format(BigInt(row.savings),row.currency)}</small></span>
-            <strong>{row.basisPoints===null?'—':asDecimal(BigInt(row.basisPoints))+'%'}</strong>
+            <strong>{masked?'••••':row.basisPoints===null?'—':asDecimal(BigInt(row.basisPoints))+'%'}</strong>
           </div>)}
-        </>}
         {report.attribution?.length?<h4 className="section-title">{tr('Investment price and FX attribution','投资价格与汇率归因')}</h4>:null}
         {report.attribution?.map(row=><details className="unified-evidence-row" key={row.account}>
           <summary>{row.symbol} · {row.currency}</summary>

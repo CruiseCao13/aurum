@@ -8,7 +8,7 @@ import {BrowserLedgerStorage} from '../src/local/sqlite.ts';
 import {LocalDatabase,LocalVault} from '../src/local/vault.ts';
 import {decryptBackup,encryptBackup} from '../src/local/backup.ts';
 import {IncrementalLedger} from '../src/server/incremental.ts';
-import {accountKey,systemAccount} from '../src/finance/journal.ts';
+import {accountKey,systemAccount,reversal} from '../src/finance/journal.ts';
 import {pair} from '../src/finance/operations.ts';
 import {singaporeDate} from '../src/core.ts';
 import {bankHeader,prepareEvidenceFile} from '../src/finance/evidence.ts';
@@ -153,6 +153,14 @@ test('review links a bank row to one manual posting and its payslip, and keeps a
     assert.equal(confirmed.status,200,await confirmed.text());
     assert.equal((await overview()).sequence,1);
     assert.equal((await proof()).evidence.links.filter((link:{event:string})=>link.event===received.id).length,2);
+    for(const body of [{action:'delete',id:received.id},{action:'correct',id:received.id,posted,amount:'1000',memo:'test'}]) {
+      const denied=await send(vault,'/transactions/change',body,rev);
+      assert.equal(denied.status,409);
+      assert.equal((await denied.json()).error,'entry_requires_evidence');
+    }
+    const raw=await send(vault,'/commands',{accounts:[],events:[reversal(received,'direct',posted,at)]},rev);
+    assert.equal(raw.status,409);
+    assert.equal((await overview()).revision,rev);
     await file('overlap.csv',bankHeader+'\n'+row('WAGE-1')+'\n'+row('WAGE-2'),'text/csv','overlap');
     assert.equal((await overview()).sequence,1);
     const second=(await proof()).exceptions.find((item:{reason:string})=>item.reason==='duplicate');
@@ -907,5 +915,31 @@ test('confirmed old bank PDF with transfers has a native balance history even wi
     for(const [date,balance] of amounts)
       assert.equal(series.points.find((p:{date:string})=>p.date===date)?.balance,balance);
     assert.equal((await send(vault,'/overview?month=2025-07')).status,200);
+  } finally {await db.delete();}
+});
+
+test('dated currency evidence values idle days only on the quoted dates, including an inverse and CNY',async()=>{
+  const db=new LocalDatabase('fx-'+crypto.randomUUID());
+  try {
+    const vault=await LocalVault.open(db,sql,migrations,phrase,true);
+    const day='2025-02-01';
+    const currencies=['SGD','USD','CNY'] as const;
+    const wallets=currencies.map(currency=>({...account,currency,id:accountKey(currency)}));
+    const offsets=currencies.map(currency=>systemAccount('equity',currency));
+    const events=wallets.map((bank,i)=>pair({id:'cash'+i,posted:day,sourceKeys:[],recordedAt:at},
+      'opening',bank,offsets[i],[10000n,1000n,5000n][i]));
+    assert.equal((await send(vault,'/commands',{accounts:[...wallets,...offsets],events},0)).status,200);
+    const csv=['kind,date,item,currency,value,source',...['2025-02-02',posted].flatMap(d=>[
+      'fx,'+d+',USD,SGD,1.35,Test USD','fx,'+d+',SGD,CNY,5,Test CNY'])].join('\n');
+    assert.equal((await send(vault,'/market-history',{csv},1)).status,200);
+    const history=await (await send(vault,'/wealth-history?currency=SGD&range=ALL')).json();
+    assert.deepEqual(history.points,[{date:day,net:null},{date:'2025-02-02',net:'12350'},
+      {date:'2025-02-03',net:null},{date:posted,net:'12350'}]);
+    const report=async(to:string)=>(await send(vault,'/reports?currency=SGD&from='+day+'&to='+to)).json();
+    assert.equal((await report(day)).valuation.net,null);
+    assert.equal((await report('2025-02-02')).valuation.net,'12350');
+    const current=await (await send(vault,'/overview?month='+posted.slice(0,7)+'&include=fx')).json();
+    assert.equal(current.fx.length,2);
+    assert.ok(current.fx.every((r:{date:string})=>r.date===posted));
   } finally {await db.delete();}
 });

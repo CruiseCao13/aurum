@@ -1,5 +1,5 @@
 import type {Currency} from '../core.ts';
-import {balancesOn, exactDecimal, roundRatio, systemAccount, type Book, type JournalAccount, type JournalEvent} from './journal.ts';
+import {balancesOn, decimal, exactDecimal, roundRatio, systemAccount, type Book, type JournalAccount, type JournalEvent} from './journal.ts';
 
 export interface Batch {accounts: JournalAccount[]; events: JournalEvent[]}
 export type Header = Pick<JournalEvent,'id'|'recordedAt'|'sourceKeys'|'dates'|'memo'> & {posted:string};
@@ -85,9 +85,10 @@ export function valueOn(book: Book,date:string,currency:Currency,fx:RateProvider
     const amount = roundRatio(original*BigInt(share ?? 1000000),1000000n);
     if (account.currency === currency) {known += amount;continue;}
     const quote = fx.quote(account.currency,currency,date);
-    if (!quote || quote.from !== account.currency || quote.to !== currency || quote.asOf !== date) {
+    if (!quote || !quote.source.trim() || quote.from !== account.currency || quote.to !== currency || quote.asOf !== date) {
       issues.add('fx:'+account.currency);continue;
     }
+    if ('ratio' in quote&&!decimal.safeParse(quote.ratio).success) {issues.add('fx:'+account.currency);continue;}
     const ratio = 'ratio' in quote ? exactDecimal(quote.ratio) : {coefficient:quote.numerator,scale:quote.denominator};
     if (ratio.coefficient <= 0n || ratio.scale <= 0n) {issues.add('fx:'+account.currency);continue;}
     known += roundRatio(amount*ratio.coefficient,ratio.scale);

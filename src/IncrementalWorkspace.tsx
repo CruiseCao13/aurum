@@ -15,6 +15,8 @@ import {PrivateRestorePanel} from './PrivateRestorePanel.tsx';
 import {asDecimal,currencies,expenseCategories,incomeCategories,isDate,parseAmount,singaporeDate,type Currency} from './core.ts';
 import {accountKinds,roundRatio,systemAccount,type AccountKind,type JournalAccount,type JournalEvent} from './finance/journal.ts';
 import type {BrokerPerformance} from './finance/broker.ts';
+import {datedMarketData} from './finance/market-history.ts';
+import {summarizedReport} from './finance/report.ts';
 import {valueOn} from './finance/operations.ts';
 import type {LedgerCommand,LedgerPage,LedgerView} from './finance/incremental.ts';
 import {describeLedgerError,ledgerHttp,LedgerHttpError,requestV2,unifiedWrite} from './incremental-client.ts';
@@ -88,7 +90,7 @@ export function IncrementalWorkspace({demo,local}:{demo:(exit:()=>void)=>ReactNo
   const byBrokerAccount=new Map(brokerSnapshots.map(item=>[item.account,item]));
   const datedBrokerage=brokerSnapshots.some(item=>wallets.some(account=>account.id===item.account&&account.ownership?.scope!=='excluded')&&
     !balances.get(item.account));
-  const total=view&&!datedBrokerage?valueOn({version:2,accounts:chart,events:[]},date,prefs.currency,{quote:()=>undefined},balances).total:null;
+  const total=view&&!datedBrokerage?valueOn({version:2,accounts:chart,events:[]},date,prefs.currency,datedMarketData(view.fx??[]),balances).total:null;
   const display=(item:JournalAccount)=>{
     const snapshot=byBrokerAccount.get(item.id);
     const amount=balances.get(item.id)??0n;
@@ -285,6 +287,8 @@ export function IncrementalWorkspace({demo,local}:{demo:(exit:()=>void)=>ReactNo
     return groupDisplay(amounts);
   };
   const groupDisplay=(items:Map<Currency,bigint>)=>items.size?[...items].map(([code,value])=>format(value,code)).join(' · '):'—';
+  const position=summarizedReport(chart,balances,[],date,date);
+  const assetTotals=position.currencies.length?groupDisplay(new Map(position.currencies.map(row=>[row.currency,BigInt(row.assets)]))):groups(eligible.filter(row=>row.role==='asset'));
   const monthly=(kind:'income'|'expense'|'saved'|'investment')=>{
     const amounts=new Map<Currency,bigint>();
     for(const row of view?.monthly??[]) if(kind===row.kind||(kind==='saved'&&row.kind!=='investment')) {
@@ -341,7 +345,7 @@ export function IncrementalWorkspace({demo,local}:{demo:(exit:()=>void)=>ReactNo
           <section className="wealth-hero"><div className="hero-amount"><p className="eyebrow">{tr('Net worth','总净资产')}</p>
             <p className="net-number">{prefs.masked?'••••':!wallets.length?'—':total===null?tr('Incomplete','待补齐'):format(total,prefs.currency)}</p></div>
             {wallets.length?<div className="wealth-breakdown">
-              <div><small>{tr('Assets','资产')}</small><b>{groups(eligible.filter(row=>row.role==='asset'))}</b></div>
+              <div><small>{tr('Assets','资产')}</small><b>{assetTotals}</b></div>
               <div><small>{tr('Liabilities','负债')}</small><b>{groups(eligible.filter(row=>row.role==='liability'))}</b></div>
               <div><small>{tr('Available cash','可用资金')}</small><b>{groups(cash)}</b></div>
             </div>:<div className="wealth-welcome"><p>{tr('Start with the account you use most. Add a balance or bring in a statement.','从最常用的账户开始，录入余额或导入账单。')}</p>

@@ -127,11 +127,25 @@ export function append(book: Book, accounts: JournalAccount[], events: JournalEv
     if (event.kind === 'opening' && !roles.has('equity')) throw new Error('invalidOpening');
     if ((event.kind === 'income' && !roles.has('income')) || (event.kind === 'expense' && !roles.has('expense'))) throw new Error('invalidClassification');
     if (event.kind === 'transfer' && (totals.size !== 1 || [...roles].some(role => role !== 'asset' && role !== 'liability'))) throw new Error('invalidTransfer');
+    if (event.kind !== 'exchange' && event.fx) throw new Error('invalidExchange');
     if (event.kind === 'exchange') {
       const fx = event.fx;
-      if (!fx || !event.flow || fx.from === fx.to || BigInt(fx.sent) <= 0n || BigInt(fx.received) <= 0n ||
+      if (!fx || !fx.source.trim() || !event.flow || fx.from === fx.to || BigInt(fx.sent) <= 0n || BigInt(fx.received) <= 0n ||
         exactDecimal(fx.rate).coefficient <= 0n || totals.size !== 2 || !totals.has(fx.from) || !totals.has(fx.to) ||
         !roles.has('exchange') || !roles.has('transit')) throw new Error('invalidExchange');
+      const rate=exactDecimal(fx.rate);
+      const sent=BigInt(fx.sent),received=BigInt(fx.received),booked=BigInt(fx.bookProceeds??fx.received);
+      const expected=new Map<string,bigint>([
+        [systemAccount('transit',fx.from,'transit/'+event.flow).id,-sent],
+        [systemAccount('transit',fx.to,'transit/'+event.flow).id,received],
+        [systemAccount('exchange',fx.from).id,sent],[systemAccount('exchange',fx.to).id,-booked]
+      ]);
+      if(booked!==received) {
+        const gain=received>booked;
+        expected.set(systemAccount(gain?'income':'expense',fx.to,'exchange-variance/'+(gain?'gain':'loss')).id,booked-received);
+      }
+      if(booked<=0n||roundRatio(sent*rate.coefficient,rate.scale)!==received||event.postings.length!==expected.size||
+        event.postings.some(line=>expected.get(line.account)!==BigInt(line.units))) throw new Error('invalidExchange');
     }
     for (const source of event.sourceKeys) sources.add(source);
     byId.set(event.id,event);

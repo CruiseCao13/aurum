@@ -67,6 +67,7 @@ export function summarizedReport(chart:JournalAccount[],balances:Map<string,bigi
   return {from,to,unclassified,currencies:[...currencies].sort(([a],[b])=>a.localeCompare(b)).map(([currency,row])=>{
     const savings=row.income-row.expenses;
     return {currency,...Object.fromEntries(Object.entries(row).map(([key,value])=>[key,String(value)])) as Record<keyof Amounts,string>,
+      confirmedNet:unclassified?null:String(row.assets-row.liabilities),
       net:String(row.assets-row.liabilities),savings:String(savings),
       savingsBasisPoints:row.income>0n?String(roundRatio(savings*10000n,row.income)):null};
   }),categories:[...breakdown].map(([key,units])=>{
