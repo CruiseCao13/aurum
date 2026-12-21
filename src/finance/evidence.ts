@@ -3,6 +3,7 @@ import {BankDateError} from './documents/bank-dates.ts';
 import {bankExport,bindBankExport,type BankExport} from './documents/bank-csv.ts';
 import {assertMapping,manualParser,mappingProof} from './manual-mapping.ts';
 import {csvStructure,pdfStructure,type ImportTrace} from './import-diagnostics.ts';
+import {savingsGoals} from './savings-goals.ts';
 import {watchlistSchema} from './security-search.ts';
 import {marketHistorySchema} from './market-history.ts';
 import Papa from 'papaparse';
@@ -76,6 +77,7 @@ export const evidenceSchema = z.strictObject({
   version:z.literal(1),
   marketHistory:marketHistorySchema.optional(),
   watchlist:watchlistSchema.optional(),
+  savingsGoals:savingsGoals.optional(),
   documents:z.array(documentSchema),
   batches:z.array(z.strictObject({
     id:identifier, at:timestamp, documents:z.array(hash).min(1),

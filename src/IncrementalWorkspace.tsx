@@ -442,7 +442,7 @@ export function IncrementalWorkspace({demo,local}:{demo?:(exit:()=>void)=>ReactN
             <p className="section-title muted">{statement?tr('No recorded activity.','暂无交易。'):tr('Loading activity…','正在加载交易…')}</p>}
           {statement?.next&&<div className="form"><button className="secondary compact" onClick={()=>void history(actual.id,statement)}>{tr('Load more','加载更多')}</button></div>}
         </div>}
-        {sheet==='report'&&<ReportPanel zh={zh} format={format} masked={prefs.masked} currency={prefs.currency}/>}
+        {sheet==='report'&&<ReportPanel refresh={refresh} zh={zh} format={format} masked={prefs.masked} currency={prefs.currency}/>}
         {sheet==='transactions'&&<TransactionPanel chart={chart} zh={zh} format={format} revision={view.revision} refresh={refresh}/>}
         {sheet==='logout'&&<div className="form"><p>{tr('Sign out of Aurum on this device.','退出此设备上的 Aurum 登录。')}</p>
           <button className="danger" onClick={()=>location.replace('/cdn-cgi/access/logout')}>{tr('Sign out','退出登录')}</button></div>}

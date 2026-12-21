@@ -47,5 +47,16 @@ test('a CNY wallet retains excluded card payments for review and keeps both inde
   await expect(page.getByText(/Check the funding account or card statement/)).toBeVisible();
   await page.getByRole('navigation').getByRole('link',{name:'Overview'}).click();
   await expect(page.locator('.net-number')).toContainText('Incomplete');
+  await page.getByRole('button',{name:'Personal statement',exact:true}).click();
+  const sheet=page.getByRole('dialog');
+  await sheet.getByRole('combobox',{name:'Period'}).selectOption('2025');
+  await sheet.getByRole('button',{name:'Generate statement'}).click();
+  await sheet.getByText('Monthly savings goal',{exact:true}).click();
+  await sheet.getByRole('combobox',{name:'Goal currency'}).selectOption('CNY');
+  await sheet.getByLabel('Effective month').fill('2025-11');
+  await sheet.getByLabel('Monthly target').fill('100.00');
+  await sheet.getByRole('button',{name:'Save goal'}).click();
+  await expect(sheet.getByText('Monthly goal saved.')).toBeVisible();
+  await expect(sheet.getByText(/Goal .*100.00.*24.20%/)).toBeVisible();
   expect(outbound).toEqual([]);
 });

@@ -232,7 +232,7 @@ export class IncrementalLedger {
     if(head.mode==='restoring'||Number(legacy.results[0].revision)>0) throw new HttpError(409,'workspace_unavailable');
     const proof=await unpackMetadata(String(evidence.results[0].payload)) as Evidence;
     return {through:head.sequence,revision:head.revision,accounts:parseRows<JournalAccount>(chart.results as Row[]).sort((a,b)=>Number(Boolean(a.componentOf))-Number(Boolean(b.componentOf))),
-      evidence:proof.documents.length||proof.marketHistory?.length||proof.watchlist!==undefined?proof:undefined,legacy:parseRows<unknown>(metadata.results as Row[])[0],
+      evidence:proof.documents.length||proof.marketHistory?.length||proof.watchlist!==undefined||proof.savingsGoals?.length?proof:undefined,legacy:parseRows<unknown>(metadata.results as Row[])[0],
       originals:files.results.length?files.results as unknown as FileRecord[]:undefined};
   }
   restoredOriginal(record:FileRecord,revision:number) {

@@ -8,6 +8,7 @@ import {currencies,singaporeDate,valuation,type Currency,type Fx} from '../core.
 import {eventSchema,type JournalAccount,type JournalEvent} from '../finance/journal.ts';
 import {dailyWealth,wealthPointOn,type DailyPosting,type WealthHistory,type WealthRange} from '../finance/wealth-history.ts';
 import {day,eventId} from '../finance/incremental.ts';
+import type {GoalChange} from '../finance/savings-goals.ts';
 import {cashStatement,flowValues,monthlySavings,summarizedReport,type ReportFlow} from '../finance/report.ts';
 import type {LedgerStorage} from './ledger-storage.ts';
 import type {IncrementalLedger} from './incremental.ts';
@@ -180,7 +181,7 @@ export class LedgerReads {
     });
   }
 
-  async report(from:string,to:string,base?:Currency,observations:MarketObservation[]=[]) {
+  async report(from:string,to:string,base?:Currency,observations:MarketObservation[]=[],goals:GoalChange[]=[]) {
     if(!day.safeParse(from).success||!day.safeParse(to).success||from>to) throw new HttpError(400,'invalid_range');
     const session=this.storage.withSession('first-primary');
     const before=await this.ledger.assertReadable();
@@ -234,7 +235,7 @@ export class LedgerReads {
     const measured=base?valueOn({version:2,accounts,events:[]},to,base,datedMarketData(observations),balances):undefined;
     const valuation=measured?{currency:base,asOf:to,net:measured.total?.toString()??null,
       missing:[...new Set(measured.issues.map(issue=>issue.split(':')[0]))]}:undefined;
-    return {revision:before.revision,...current,...(valuation?{valuation}:{}),cashFlow:cashStatement(accounts,opening,balances),monthlySavings:monthlySavings(flows),wealth:current.currencies.map(row=>{
+    return {revision:before.revision,...current,...(valuation?{valuation}:{}),cashFlow:cashStatement(accounts,opening,balances),monthlySavings:monthlySavings(flows,goals,from,Boolean(current.unclassified||previous.unclassified)),wealth:current.currencies.map(row=>{
       const opening=byCurrency.get(row.currency)??'0';
       const change=BigInt(row.net)-BigInt(opening);
       const uncertain=Boolean(current.unclassified||previous.unclassified);

@@ -981,3 +981,38 @@ test('Alipay statement is re-read from original bytes and re-exported wallet ord
     }
   } finally {await db.delete();}
 });
+
+test('dated savings targets follow corrected ledger flows and remain independent by month and currency after restore',async()=>{
+  const db=new LocalDatabase('savings-targets-'+crypto.randomUUID());
+  try {
+    const vault=await LocalVault.open(db,sql,migrations,phrase,true);
+    const january={month:'2025-01',currency:'SGD',target:'20000'};
+    const key=crypto.randomUUID();
+    const path='/savings-goals';
+    assert.equal((await send(vault,path,{...january,month:'2025-13'},0)).status,422);
+    assert.equal((await send(vault,path,{...january,target:'0'},0)).status,422);
+    assert.equal((await send(vault,path,january,0,key)).status,200);
+    assert.equal((await (await send(vault,path,january,0,key)).json()).replayed,true);
+    assert.equal((await send(vault,path,{...january,target:'10000'},0)).status,409);
+    const backup=await vault.exportBackup(phrase);
+    await (await vault.prepareBackup(backup,phrase)).apply(phrase);
+    assert.deepEqual((await vault.exportPacket()).evidence.savingsGoals,[january]);
+    const head=await (await send(vault,'/overview?month=2025-01')).json();
+    let revision=head.revision;
+    for(const change of [{...january,currency:'USD',target:'1'},{...january,month:'2025-02',target:'40000'},
+      {...january,month:'2025-04',target:null}]) {
+      assert.equal((await send(vault,path,change,revision++)).status,200);
+    }
+    const income=systemAccount('income','SGD','salary');
+    const events=['01','02','03','04'].map(month=>pair({id:'payment-'+month,posted:'2025-'+month+'-15',recordedAt:at,sourceKeys:['manual/payment-'+month]},
+      'income',account,income,10000n));
+    const seeded=await send(vault,'/commands',{accounts:[account,income],events},revision++);
+    assert.equal(seeded.status,200,await seeded.text());
+    const read=async(from='2025-01-01')=>(await (await send(vault,'/reports?from='+from+'&to=2025-04-30')).json()).monthlySavings;
+    assert.deepEqual((await read()).map((row:{progress:string|null})=>row.progress),['5000','2500','2500',null]);
+    assert.equal((await read('2025-01-03'))[0].progress,null);
+    const change=await send(vault,'/transactions/change',{id:'payment-01',action:'correct',posted:'2025-01-15',memo:'Adjustment',amount:'30000'},revision);
+    assert.equal(change.status,200,await change.text());
+    assert.equal((await read())[0].progress,'15000');
+  } finally {await db.delete();}
+});

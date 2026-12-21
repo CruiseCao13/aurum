@@ -160,7 +160,7 @@ function categoryLabel(value:string,zh:boolean) {
     'self-development':['Personal development','自我提升'],expense:['Other expenses','其他支出']};
   return map[value]?.[zh?1:0]??value;
 }
-export function ReportPanel({zh,format,masked,currency}:{zh:boolean;format:Format;masked:boolean;currency:Currency}) {
+export function ReportPanel({zh,format,masked,currency,refresh}:{refresh:()=>Promise<void>;zh:boolean;format:Format;masked:boolean;currency:Currency}) {
   const [snapshots,setSnapshots]=useState<Array<{id:string;date:string;currency:Currency;net:string|null}>>([]);
   const [report,setReport]=useState<OverviewReport|null>(null)
   const [comparison,setComparison]=useState<OverviewReport|null>(null);
@@ -171,12 +171,14 @@ export function ReportPanel({zh,format,masked,currency}:{zh:boolean;format:Forma
   const [period,setPeriod]=useState('month');
   const [quotes,setQuotes]=useState<{csv:string;rows:MarketObservation[]}>();
   const [quoteStatus,setQuoteStatus]=useState('');
+  const [goalStatus,setGoalStatus]=useState('');
+  const [goalWriting,setGoalWriting]=useState(false);
   const [quoteWriting,setQuoteWriting]=useState(false);
   const today=singaporeDate();
   const tr=(en:string,han:string)=>zh?han:en;
   const brokerSnapshots=report?.brokerageSnapshots??[];
   async function submit(event:FormEvent<HTMLFormElement>) {
-    event.preventDefault();setWaiting(true);setError(false);setCompareUnavailable(false);
+    event.preventDefault();setGoalStatus('');setWaiting(true);setError(false);setCompareUnavailable(false);
     const form=new FormData(event.currentTarget);
     const quarter=today.slice(0,5)+String(Math.floor((Number(today.slice(5,7))-1)/3)*3+1).padStart(2,'0')+'-01';
     const month=today.slice(0,7)+'-01';
@@ -221,9 +223,38 @@ export function ReportPanel({zh,format,masked,currency}:{zh:boolean;format:Forma
       const head=await requestV2<{revision:number}>('overview?month='+today.slice(0,7));
       await unifiedWrite('market-history',head.revision,{csv:quotes.csv});
       setQuotes(undefined);setReport(null);setComparison(null);setSnapshots([]);
+      await refresh();
       setQuoteStatus(tr('Historical prices and rates saved. Generate the statement again.','历史价格与汇率已保存，可重新生成财报。'));
     } catch(error) {setQuoteStatus(describeLedgerError(error,zh));}
     finally {setQuoteWriting(false);}
+  }
+  async function saveGoal(event:FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if(!report||goalWriting||waiting||masked) return;
+    const form=new FormData(event.currentTarget);
+    const month=String(form.get('month')),unit=String(form.get('currency'));
+    let target:string|null=null;
+    if(form.get('stop')!=='on') {
+      try {
+        const amount=parseAmount(String(form.get('amount')));
+        if(amount<=0n) throw new Error();
+        target=String(amount);
+      } catch {setGoalStatus(tr('Enter a positive monthly target.','请填写大于零的月度目标。'));return;}
+    }
+    setGoalStatus('');setGoalWriting(true);
+    let committed=false;
+    try {
+      await unifiedWrite('savings-goals',report.revision,{month,currency:unit,target});
+      committed=true;
+      setComparison(null);
+      const query=new URLSearchParams(report.year?{year:String(report.year),currency}:{from:report.from,to:report.to,currency});
+      setReport(await requestV2<OverviewReport>('reports?'+query));
+      await refresh();
+      setGoalStatus(target===null?tr('Goal stopped.','已停止追踪目标。'):tr('Monthly goal saved.','月度目标已保存。'));
+    } catch(reason) {
+      if(committed) setReport(null);
+      setGoalStatus(committed?tr('Saved. Refresh the statement.','已保存，请重新生成财报。'):describeLedgerError(reason,zh));
+    } finally {setGoalWriting(false);}
   }
   function print() {
     document.body.classList.add('print-financial-report');
@@ -246,7 +277,7 @@ export function ReportPanel({zh,format,masked,currency}:{zh:boolean;format:Forma
         <option value="none">{tr('None','不比较')}</option><option value="month">{tr('Previous month','上月同期')}</option>
         <option value="year">{tr('Previous year','上年同期')}</option>
       </select></label>
-      <button className="primary" disabled={waiting}>{tr('Generate statement','生成财报')}</button>
+      <button className="primary" disabled={waiting||goalWriting}>{tr('Generate statement','生成财报')}</button>
     </form>
     <details className="unified-evidence-row">
       <summary>{tr('Historical prices and exchange rates','历史价格与汇率')}</summary>
@@ -265,6 +296,20 @@ export function ReportPanel({zh,format,masked,currency}:{zh:boolean;format:Forma
         {quoteStatus&&<p role="status">{quoteStatus}</p>}
       </div>
     </details>
+    {goalStatus&&<p className="message" role="status">{goalStatus}</p>}
+    {report&&!masked&&<details className="unified-evidence-row">
+      <summary>{tr('Monthly savings goal','月度储蓄目标')}</summary>
+      <form className="form" onSubmit={saveGoal}>
+        <p>{tr('Applies from this month until the next change in the same currency. Earlier months keep their targets.',
+          '从所选月生效，直到同币种下一次调整。之前月份的目标保持不变。')}</p>
+        <label>{tr('Effective month','生效月份')}<input type="month" name="month" defaultValue={report.to.slice(0,7)} required/></label>
+        <label>{tr('Goal currency','目标币种')}<select name="currency" defaultValue={currency}>
+          {currencies.map(code=><option key={code}>{code}</option>)}</select></label>
+        <label>{tr('Monthly target','每月目标金额')}<input name="amount" inputMode="decimal" autoComplete="off"/></label>
+        <label className="reset-agreement"><input name="stop" type="checkbox"/>{tr('Stop tracking from this month','从该月起停止追踪')}</label>
+        <button className="secondary compact" disabled={goalWriting||waiting}>{tr('Save goal','保存目标')}</button>
+      </form>
+    </details>}
     {error&&<p className="message error" role="alert">{tr('Report unavailable. Try a shorter period.','暂时无法生成，或请缩短日期范围。')}</p>}
     {report&&report.currencies.length===0&&!report.payroll?.length&&report.brokerage.length===0&&snapshots.length===0&&brokerSnapshots.length===0&&
       <p className="section-title muted">{tr('No financial records in this period.','此期间暂无财务记录。')}</p>}
@@ -342,7 +387,12 @@ export function ReportPanel({zh,format,masked,currency}:{zh:boolean;format:Forma
           </div>):<p className="muted">{tr('No reconciled cash balances for this period.','此期间没有可列示的现金余额。')}</p>}
           <h4 className="section-title">{tr('Monthly savings rate','月度储蓄率')}</h4>
           {report.monthlySavings.map(row=><div className="row" key={row.month+row.currency}>
-            <span>{row.month} · {row.currency}<small>{tr('Savings','净储蓄')} {format(BigInt(row.savings),row.currency)}</small></span>
+            <span>{row.month} · {row.currency}
+              <small>{tr('Income','收入')} {format(BigInt(row.income),row.currency)} · {tr('Expenses','支出')} {format(BigInt(row.expenses),row.currency)}</small>
+              <small>{tr('Savings','净储蓄')} {format(BigInt(row.savings),row.currency)}</small>
+              {row.target&&<small>{tr('Goal','目标')} {format(BigInt(row.target),row.currency)} · {masked?'••••':row.progress===null?
+                tr('Review the date range and pending items','请核对期间和待处理项目'):formatRate(row.progress)}</small>}
+            </span>
             <strong>{masked?'••••':row.basisPoints===null?'—':asDecimal(BigInt(row.basisPoints))+'%'}</strong>
           </div>)}
         {report.attribution?.length?<h4 className="section-title">{tr('Investment price and FX attribution','投资价格与汇率归因')}</h4>:null}

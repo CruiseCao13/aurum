@@ -1,3 +1,4 @@
+import {goalChange,setGoal} from '../finance/savings-goals.ts';
 import {payrollReport} from '../finance/payroll-report.ts';
 import {watchlistSchema} from '../finance/security-search.ts';
 import {mergeMarketHistory,parseMarketHistory} from '../finance/market-history.ts';
@@ -84,6 +85,20 @@ export async function ledgerApi(request:Request,path:string,storage:LedgerStorag
     catch {throw new HttpError(422,'invalid_watchlist');}
     const current=await evidence.evidence();
     return json(await ledger.commit(move,{},undefined,{writes:[await evidence.metadataWrite({...current,watchlist:symbols})]}));
+  }
+  if(path==='/savings-goals'&&request.method==='POST') {
+    requireType(request,'application/json');
+    const op=operation(request,path),raw=await bounded(request,1024);
+    const move={id:op.key,revision:op.base,hash:await sha256(raw)};
+    const previous=await ledger.replay(move);
+    if(previous) return json(previous);
+    const evidence=new UnifiedEvidence(storage,ledger);
+    const current=await evidence.evidence();
+    try {
+      const change=goalChange.parse(JSON.parse(decoder.decode(raw)));
+      current.savingsGoals=setGoal(current.savingsGoals??[],change);
+    } catch {throw new HttpError(422,'invalid_savings_goal');}
+    return json(await ledger.commit(move,{},undefined,{writes:[await evidence.metadataWrite(current)]}));
   }
   if(path==='/market-history'&&request.method==='POST') {
     requireType(request,'application/json');
@@ -191,7 +206,7 @@ export async function ledgerApi(request:Request,path:string,storage:LedgerStorag
     const revision=(await ledger.assertReadable()).revision;
     const evidence=await new UnifiedEvidence(storage,ledger).evidence();
     const result=await reads.report(annual?annual+'-01-01':query.get('from')??'',
-      annual?today<annual+'-12-31'?today:annual+'-12-31':query.get('to')??'',base??undefined,evidence.marketHistory);
+      annual?today<annual+'-12-31'?today:annual+'-12-31':query.get('to')??'',base??undefined,evidence.marketHistory,evidence.savingsGoals);
     if(result.revision!==revision) throw new HttpError(409,'revision_conflict');
     const snapshots=exchangeSnapshots(evidence,result.to);
     const brokerage=combineExchangeHoldings(brokeragePerformance(evidence,result.from,result.to),snapshots);
